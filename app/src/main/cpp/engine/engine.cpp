@@ -135,6 +135,10 @@ void Engine::resetWorld() {
 void Engine::stream(bool all) {
     auto g = gen();
     if (!g) return;
+    if (builtGen_ != genId_.load() || probe_.gen != g.get()) {
+        probe_.gen = g.get();
+        probe_.enableHeightCache();
+    }
     if (builtGen_ != genId_.load()) {
         resetWorld();
         auto& v = g->spawnVillage();
@@ -325,6 +329,21 @@ void Engine::onSurfaceChanged(int w, int h) {
     renderer_.resize(width_, height_);
 }
 
+std::string Engine::frameStats() {
+    char buf[200];
+    const int* c = renderer_.catTris;
+    std::snprintf(buf, sizeof buf, "cpu ms: stream %.2f update %.2f submit %.2f | draws %d, tris %dk (op %d cl %d ter %d fol %d clc %d gr %d), shadow %dk x%d",
+                  msStream_, msUpdate_, msRender_, renderer_.drawCalls(), renderer_.triangles() / 1000, c[0] / 1000, c[1] / 1000,
+                  c[2] / 1000, c[3] / 1000, c[4] / 1000, c[5] / 1000, renderer_.shadowTriangles() / 1000, renderer_.shadowRenders());
+    char b2[160];
+    std::snprintf(b2, sizeof b2, "\n    update phases ms: player %.2f atmos %.2f game %.2f npc %.2f weather %.2f audio %.2f particles %.2f",
+                  phaseMs_[0], phaseMs_[1], phaseMs_[2], phaseMs_[3], phaseMs_[4], phaseMs_[5], phaseMs_[6]);
+    char b3[200];
+    std::snprintf(b3, sizeof b3, "\n    particle parts ms: smoke %.2f embers %.2f flies %.2f ash/snow %.2f rain %.2f shrines %.2f ambient %.2f",
+                  partMs_[0], partMs_[1], partMs_[2], partMs_[3], partMs_[4], partMs_[5], partMs_[6]);
+    return std::string(buf) + b2 + b3;
+}
+
 std::string Engine::info() {
     char buf[512];
     size_t verts = 0, near = 0;
@@ -337,8 +356,9 @@ std::string Engine::info() {
     std::snprintf(buf, sizeof buf, "render: %dx%d  quality level %d\nseed %u at %.0f, %.0f\nchunks: %zu (%zu near), %zu verts\nbiome: %s",
                   width_, height_, appliedQuality_, seed_.load(), player_.x, player_.z, chunks_.size(), near, verts,
                   dominant_ >= 0 ? biomes()[dominant_].id.c_str() : "-");
+    std::string stats = frameStats();
     std::lock_guard<std::mutex> lock(infoMutex_);
-    return glInfo_ + "\n" + buf;
+    return glInfo_ + "\n" + buf + "\n" + stats;
 }
 
 void Engine::onDrawFrame() {
@@ -354,15 +374,24 @@ void Engine::onDrawFrame() {
         appliedQuality_ = q;
     }
     const bool wasReady = flags_.load() & STATE_READY;
+    auto ms = [](std::chrono::steady_clock::time_point a) {
+        return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - a).count();
+    };
+    auto t0 = std::chrono::steady_clock::now();
     stream(!wasReady);
+    msStream_ = msStream_ * 0.9f + ms(t0) * 0.1f;
     if (!(flags_.load() & STATE_READY)) {
         haveLast_ = false;  // building the ground under you: don't count it as a frame
         updateAtmosphere(0.f, true);
         return;
     }
+    t0 = std::chrono::steady_clock::now();
     if (paused_.load()) haveLast_ = false;  // no catch-up jump after resuming
     else update(std::min(raw, 0.05f));
+    msUpdate_ = msUpdate_ * 0.9f + ms(t0) * 0.1f;
+    t0 = std::chrono::steady_clock::now();
     renderer_.render(frameParams());
+    msRender_ = msRender_ * 0.9f + ms(t0) * 0.1f;
     // CPU time of this frame up to handing it to the driver (the GPU runs asynchronously)
     float cpu = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - now).count();
     cpuMs_.store(cpuMs_.load() * 0.9f + cpu * 0.1f);
@@ -461,13 +490,25 @@ std::vector<uint32_t> Engine::mapImage(float x, float z, float mpp, int size) {
 
 void Engine::update(float dt) {
     time_ += dt;
+    auto lap = [&, t = std::chrono::steady_clock::now()](int i) mutable {
+        auto n = std::chrono::steady_clock::now();
+        phaseMs_[i] = phaseMs_[i] * 0.9f + std::chrono::duration<float, std::milli>(n - t).count() * 0.1f;
+        t = n;
+    };
     updatePlayer(dt);
+    lap(0);
     updateAtmosphere(dt, false);
+    lap(1);
     updateGame(dt);
+    lap(2);
     updateNpc(dt);
+    lap(3);
     updateWeather(dt);
+    lap(4);
     updateAudio(dt);
+    lap(5);
     updateParticles(dt);
+    lap(6);
 
     float t = time_;
     flicker_ = 0.5f + std::sin(t * 11.3f) * 0.22f + std::sin(t * 6.7f + 1.3f) * 0.16f;
@@ -489,8 +530,8 @@ void Engine::updatePlayer(float dt) {
         player_.pitch = clampf(player_.pitch - lookDY_, -1.15f, 1.15f);
         lookDX_ = lookDY_ = 0;
     }
-    auto g = gen();
-    if (!g) return;
+    if (!probe_.gen) return;
+    const World* g = &probe_;
     const bool dlg = dialogueOpen_.load();
     float ix = moveX_.load();
     float iz = moveY_.load();
@@ -915,7 +956,7 @@ void Engine::updateAudio(float dt) {
     if (step != lastStep_) {
         lastStep_ = step;
         Surface s = prof.ground;
-        if (gen() && gen()->waterDepth(x, z) > 0.05f) s = Surface::Water;
+        if (probe_.gen && probe_.waterDepth(x, z) > 0.05f) s = Surface::Water;
         float speed = std::hypot(player_.vx, player_.vz) / kWalkSpeed;
         p.stepSurface.store((int)s);
         // quiet when strolling, heavier when running
@@ -949,6 +990,11 @@ void Engine::updateParticles(float dt) {
     const float t = time_;
     points_.clear();
 
+    auto plap = [&, t0 = std::chrono::steady_clock::now()](int i) mutable {
+        auto n = std::chrono::steady_clock::now();
+        partMs_[i] = partMs_[i] * 0.9f + std::chrono::duration<float, std::milli>(n - t0).count() * 0.1f;
+        t0 = n;
+    };
     // smoke from the nearest chimneys and fires: each column's seeds come from its position, so it
     // looks the same every time you pass
     for (const auto& src : smokeNear_) {
@@ -965,6 +1011,7 @@ void Engine::updateParticles(float dt) {
         }
     }
 
+    plap(0);
     // embers rising from each fire; in the wastes some also drift up from the ground around you
     const auto& all = biomes();
     float driftW = 0, flyW = 0, ashW = 0;
@@ -974,7 +1021,7 @@ void Engine::updateParticles(float dt) {
         if (all[i].ashFall) ashW += hereWeights_[i];
     }
     const bool drift = driftW > 0.35f;
-    const float groundHere = gen() ? gen()->height(camPos_.x, camPos_.z) : 0.f;
+    const float groundHere = probe_.gen ? probe_.height(camPos_.x, camPos_.z) : 0.f;
     for (size_t i = 0; i < embers_.size(); ++i) {
         auto& e = embers_[i];
         e.life -= dt;
@@ -987,7 +1034,7 @@ void Engine::updateParticles(float dt) {
             } else if (drift) {
                 float a = rng_.range(0, PI * 2), r = rng_.range(2, 16);
                 Vec3 p{camPos_.x + std::cos(a) * r, 0, camPos_.z + std::sin(a) * r};
-                p.y = (gen() ? gen()->height(p.x, p.z) : groundHere) + rng_.range(0.0f, 0.5f);
+                p.y = probe_.height(p.x, p.z) + rng_.range(0.0f, 0.5f);
                 e.p = p;
                 e.v = {rng_.range(-0.2f, 0.2f), rng_.range(0.3f, 0.8f), rng_.range(-0.2f, 0.2f)};
                 e.maxLife = e.life = rng_.range(2.5f, 5.0f);
@@ -1006,6 +1053,7 @@ void Engine::updateParticles(float dt) {
         points_.push_back({e.p.x, e.p.y, e.p.z, e.size, 255, (uint8_t)(120 + 90 * k), 50, (uint8_t)(clampf(a, 0, 1) * 255), 1});
     }
 
+    plap(1);
     // fireflies over the green country at dusk: a cloud of them around you, re-seeded as you move on
     if (flyW > 0.3f) {
         if (std::hypot(camPos_.x - fireflyCentre_.x, camPos_.z - fireflyCentre_.z) > 25.f || fireflies_.empty()) {
@@ -1014,7 +1062,7 @@ void Engine::updateParticles(float dt) {
             for (int i = 0; i < 34; ++i) {
                 float a = rng_.range(0, PI * 2), r = rng_.range(5, 24);
                 Vec3 home{camPos_.x + std::cos(a) * r, 0, camPos_.z + std::sin(a) * r};
-                home.y = (gen() ? gen()->height(home.x, home.z) : groundHere) + rng_.range(0.4f, 1.7f);
+                home.y = (probe_.height(home.x, home.z)) + rng_.range(0.4f, 1.7f);
                 if (home.y < kSeaLevel + 0.5f) continue;
                 fireflies_.push_back({home, rng_.range(0, 10), rng_.range(0.3f, 0.7f), rng_.range(0.4f, 1.4f)});
             }
@@ -1031,6 +1079,7 @@ void Engine::updateParticles(float dt) {
         points_.push_back({p.x, p.y, p.z, 0.075f, 210, 255, 120, (uint8_t)(pulse * 230), 1});
     }
 
+    plap(2);
     // ash snow: a box of flakes that wraps around the camera
     {
         size_t want = (size_t)(smoothstep(0.2f, 0.8f, ashW) * 260);
@@ -1062,6 +1111,7 @@ void Engine::updateParticles(float dt) {
         points_.push_back({p.x, p.y, p.z, fl.size, 244, 247, 255, 215, 0});
     }
 
+    plap(3);
     // rain: streaks fall slanted by the wind; each one that lands leaves a short splash. The ground
     // (or water surface) under the rain box comes from a coarse grid sampled once per frame.
     rainLines_.clear();
@@ -1072,7 +1122,7 @@ void Engine::updateParticles(float dt) {
         for (int j = 0; j < G; ++j)
             for (int i = 0; i < G; ++i) {
                 float x = camPos_.x - span / 2 + i * cellSz, z = camPos_.z - span / 2 + j * cellSz;
-                float gy = gen() ? std::max(gen()->height(x, z), kSeaLevel) : groundHere;
+                float gy = std::max(probe_.height(x, z), kSeaLevel);
                 grid[j][i] = gy;
             }
     auto groundAt = [&](float x, float z) {
@@ -1103,6 +1153,7 @@ void Engine::updateParticles(float dt) {
         rainLines_.push_back({tail.x, tail.y, tail.z, 190, 205, 225, 0});
         rainLines_.push_back({d.p.x, d.p.y, d.p.z, 210, 222, 240, a});
     }
+    plap(4);
     // the embers in their shrines: a hot core, sparks circling it, and a column of sparks rising high
     // enough to be seen over the trees
     forNear(140.f, [&](const World& w) {
@@ -1146,6 +1197,7 @@ void Engine::updateParticles(float dt) {
         }
     }
     creatures_.clear();
+    plap(5);
     if (probe_.gen) ambient_.update(dt, t, camPos_, player_.yaw, probe_, wx_.rain, points_, creatures_, ambientEv_);
 
     for (auto& sp : splashes_) {
@@ -1154,6 +1206,7 @@ void Engine::updateParticles(float dt) {
         float k = clampf(sp.life / 0.22f, 0.f, 1.f);
         points_.push_back({sp.p.x, sp.p.y, sp.p.z, 0.05f + 0.07f * (1 - k), 225, 232, 245, (uint8_t)(k * 150), 0});
     }
+    plap(6);
 }
 
 FrameParams Engine::frameParams() {
@@ -1265,13 +1318,24 @@ void Engine::teleport(float x, float z) {
 }
 void Engine::face(float yaw, float pitch) { player_.yaw = yaw; player_.pitch = pitch; }
 void Engine::simulate(int frames, float dt) {
-    stream(true);
-    if (frames > 0) updateAtmosphere(0.f, true);
-    for (int i = 0; i < frames; ++i) update(dt);
+    auto ms = [](std::chrono::steady_clock::time_point a) {
+        return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - a).count();
+    };
+    auto t0 = std::chrono::steady_clock::now();
+    stream(sync_);
+    msStream_ = msStream_ * 0.9f + ms(t0) * 0.1f;
+    if (frames > 0 && sync_) updateAtmosphere(0.f, true);
+    for (int i = 0; i < frames; ++i) {
+        t0 = std::chrono::steady_clock::now();
+        update(dt);
+        msUpdate_ = msUpdate_ * 0.9f + ms(t0) * 0.1f;
+    }
 }
 void Engine::renderNow() {
     if (!glReady_) return;
+    auto t0 = std::chrono::steady_clock::now();
     renderer_.render(frameParams());
+    msRender_ = msRender_ * 0.9f + std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count() * 0.1f;
     draws_.store(renderer_.drawCalls());
 }
 

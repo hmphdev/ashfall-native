@@ -117,7 +117,13 @@ struct World {
     Vec3 emberPos;
 
     void build(const WorldGen& g, int cx, int cz, int lod, const TexturePak& tex, const MeshPak& meshes);
-    float height(float x, float z) const { return gen->height(x, z); }
+    // Ground height. A chunk asks the generator; the engine's probe (enableHeightCache) answers from a
+    // cache of the 2 m grid the near terrain mesh is built on, interpolated over the same triangles, so
+    // the hundreds of per-frame questions (feet, particles, birds, rain) cost a table lookup and agree
+    // with the ground you see.
+    float height(float x, float z) const { return hcache_.empty() ? gen->height(x, z) : cachedHeight(x, z); }
+    void enableHeightCache() { hcache_.assign(1 << 14, HC{}); }
+    void resetHeightCache() { if (!hcache_.empty()) enableHeightCache(); }
     // Metres from the nearest shore (negative = in the water), estimated by sampling; and the level.
     float shoreDistance(float x, float z, float* level = nullptr) const;
     // How deep the water is here (<= 0: dry ground).
@@ -162,6 +168,10 @@ private:
     MeshBuilder* opaqueTarget_ = &opaque;   // ...and opaque ones
     static void headAndChest(const PakMesh& m, float& head, float& chest);
     std::vector<CircleCollider> scatterKeep_;  // big scatter items, for keepOut
+    struct HC { int32_t ix = INT32_MIN, iz = INT32_MIN; float h = 0; };
+    mutable std::vector<HC> hcache_;
+    float gridHeight(int ix, int iz) const;
+    float cachedHeight(float x, float z) const;
     std::vector<std::pair<Vec3, Vec3>> streets_;  // street segments (for keeping scatter off them)
     float streetDistance(float x, float z) const;
 };

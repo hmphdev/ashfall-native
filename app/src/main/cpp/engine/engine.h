@@ -60,6 +60,9 @@ public:
     int drawCalls() const { return draws_.load(); }
     // A text block for perf reports: GPU, render size, quality, what the world around you draws.
     std::string info();
+    // One line of this frame's costs: CPU ms for streaming / simulation / draw submission, draws,
+    // triangles, shadow map redraws.
+    std::string frameStats();
 
     // ---- the world ----
     // Starts (or switches to) the world of this seed; you appear at its spawn unless a pose is restored.
@@ -171,6 +174,8 @@ private:
     std::atomic<float> fps_{0};
     std::atomic<float> cpuMs_{0};
     std::atomic<int> draws_{0};
+    float msStream_ = 0, msUpdate_ = 0, msRender_ = 0;  // smoothed CPU ms per frame
+    float phaseMs_[7] = {}, partMs_[7] = {};
     std::atomic<float> rainNow_{0};
     std::atomic<float> poseX_{0}, poseZ_{0}, poseYaw_{0};
 

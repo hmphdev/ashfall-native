@@ -36,6 +36,31 @@ bool isClutter(const std::string& f) {
 }
 }  // namespace
 
+float World::gridHeight(int ix, int iz) const {
+    uint32_t h = (uint32_t)ix * 73856093u ^ (uint32_t)iz * 19349663u;
+    HC& e = hcache_[(h ^ (h >> 15)) & (hcache_.size() - 1)];
+    if (e.ix != ix || e.iz != iz) {
+        e.ix = ix;
+        e.iz = iz;
+        e.h = gen->height(ix * 2.f, iz * 2.f);
+    }
+    return e.h;
+}
+
+float World::cachedHeight(float x, float z) const {
+    // the same split as the terrain mesh: each 2 m quad is two triangles along its (i, j)-(i+1, j+1) diagonal
+    const float fx = x * 0.5f, fz = z * 0.5f;
+    const int i = (int)std::floor(fx), j = (int)std::floor(fz);
+    const float u = fx - i, v = fz - j;
+    const float h00 = gridHeight(i, j), h11 = gridHeight(i + 1, j + 1);
+    if (v >= u) {
+        const float h01 = gridHeight(i, j + 1);
+        return h00 + u * (h11 - h01) + v * (h01 - h00);
+    }
+    const float h10 = gridHeight(i + 1, j);
+    return h00 + u * (h10 - h00) + v * (h11 - h10);
+}
+
 const Biome* World::biomeAt(float x, float z) const { return &biomes()[gen->biomes(x, z).top()]; }
 
 void World::addSegment(float x1, float z1, float x2, float z2, float r) {

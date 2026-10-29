@@ -167,8 +167,15 @@ private:
     void lighting(const Atmosphere& a);
 public:
     int drawCalls() const { return draws_; }
+    // this frame: triangles submitted (each pass counts), triangles drawn into the shadow map (0 when it
+    // wasn't redrawn), and how many times the shadow map has been redrawn so far
+    int triangles() const { return tris_; }
+    int shadowTriangles() const { return shadowTris_; }
+    int shadowRenders() const { return shadowRenders_; }
+    // triangles per category this frame: opaque, clutter, terrain, foliage, clutterCut, grass, characters, other
+    int catTris[8] = {};
 private:
-    int draws_ = 0;
+    int draws_ = 0, tris_ = 0, shadowTris_ = 0, shadowRenders_ = 0;
     int debug_ = 0;
     float frustum_[6][4] = {};  // view-frustum planes (xyz normal pointing in, w offset), set per frame
     Vec3 camPos_;

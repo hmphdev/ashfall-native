@@ -201,7 +201,10 @@ int main(int argc, char** argv) {
             if (frames % 150 == 0) {
                 float p[3];
                 engine.pose(p);
-                std::printf("t=%5.1fs at %7.0f %7.0f  %s\n", t, p[0], p[1], engine.placeInfo().c_str());
+                engine.renderNow();
+                glFinish();
+                std::printf("t=%5.1fs at %7.0f %7.0f  %-30s %s\n", t, p[0], p[1], engine.placeInfo().c_str(),
+                            engine.frameStats().c_str());
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
         }
@@ -241,8 +244,8 @@ int main(int argc, char** argv) {
         std::string path = out + "/" + s.name + ".ppm";
         if (path.find('@') != std::string::npos) path.replace(path.find('@'), 1, "");
         writePpm(path, W, H);
-        std::printf("%-18s at %7.0f %7.0f  build %6.0f ms  %6.1f ms/frame (software)  draws %d  %s\n", s.name.c_str(), bx + s.x,
-                    bz + s.z, build, ms, engine.drawCalls(), engine.placeInfo().c_str());
+        std::printf("%-18s at %7.0f %7.0f  build %6.0f ms  %6.1f ms/frame (software)  %s  %s\n", s.name.c_str(), bx + s.x,
+                    bz + s.z, build, ms, engine.placeInfo().c_str(), engine.frameStats().c_str());
     }
     eglTerminate(dpy);
     return 0;

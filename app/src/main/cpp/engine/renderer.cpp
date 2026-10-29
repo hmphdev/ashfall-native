@@ -448,6 +448,7 @@ void Renderer::renderShadows(Vec3 centre) {
 
 void Renderer::drawShadowCaster(GLint modelLoc, const Batch& b, const Mat4& model, GLsizei first, GLsizei count) {
     if (!b.count) return;
+    shadowTris_ += (count < 0 ? b.count : count) / 3;
     glUniformMatrix4fv(modelLoc, 1, GL_FALSE, model.m);
     glBindVertexArray(b.vao);
     const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
@@ -497,6 +498,16 @@ bool Renderer::visible(Vec3 lo, Vec3 hi) const {
 
 void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, int mode, float maxDist) {
     if (!b.count) return;
+    const int before = tris_;
+    struct Tally { Renderer& r; const Batch& b; int before; ~Tally() {
+        int cat = 7;
+        for (const auto& c : r.chunks_) {
+            if (&b == &c.opaque) cat = 0; else if (&b == &c.clutter) cat = 1; else if (&b == &c.terrain) cat = 2;
+            else if (&b == &c.foliage) cat = 3; else if (&b == &c.clutterCut) cat = 4; else if (&b == &c.grass) cat = 5;
+            if (cat != 7) break;
+        }
+        r.catTris[cat] += r.tris_ - before;
+    } } tally{*this, b, before};
     float nm[9];
     Mat4::identity().normalMatrix(nm);
     useLit(mode);
@@ -506,7 +517,7 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
     GLsizei runFirst = 0, runCount = 0;
     auto flush = [&] {
-        if (runCount) glDrawElements(GL_TRIANGLES, runCount, b.indexType, (const void*)(intptr_t)(runFirst * isz)), draws_++;
+        if (runCount) glDrawElements(GL_TRIANGLES, runCount, b.indexType, (const void*)(intptr_t)(runFirst * isz)), draws_++, tris_ += runCount / 3;
         runCount = 0;
     };
     for (const auto& c : cells) {
@@ -544,6 +555,7 @@ void Renderer::drawLit(const Batch& b, const Mat4& model, int mode, GLsizei firs
     const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
     glDrawElements(GL_TRIANGLES, count < 0 ? b.count : count, b.indexType, (const void*)(intptr_t)(first * isz));
     draws_++;
+    tris_ += (count < 0 ? b.count : count) / 3;
 }
 
 void Renderer::useLit(int mode) {
@@ -633,6 +645,9 @@ void Renderer::lighting(const Atmosphere& a) {
 
 void Renderer::render(const FrameParams& f) {
     draws_ = 0;
+    tris_ = 0;
+    shadowTris_ = 0;
+    for (int& c : catTris) c = 0;
     debug_ = f.debug;
     lighting(f.atmos);
     const Atmosphere& atm = atmos_;
@@ -663,7 +678,7 @@ void Renderer::render(const FrameParams& f) {
     // the moving shadow map: redraw when we've walked off its centre or the sun has turned
     if (shadowDirty_ || std::hypot(f.camPos.x - shadowCentre_.x, f.camPos.z - shadowCentre_.z) > kShadowHalf * 0.3f ||
         length(sunDir_ - shadowSun_) > 0.015f)
-        renderShadows(f.camPos);
+        renderShadows(f.camPos), shadowRenders_++;
 
     // chunks near to far (early-Z rejects what's hidden behind nearer things), only the visible ones
     order_.clear();
