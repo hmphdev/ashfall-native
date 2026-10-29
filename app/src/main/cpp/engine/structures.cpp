@@ -84,9 +84,10 @@ Theme makeTheme(const Structure& s, Rng& rng) {
     Theme t;
     const std::string& id = biomes()[s.biome].id;
     t.heraldry = kHeraldry[rng.nextU() % 6];
-    if (id == "desert" || id == "wastes" || id == "beach") {
+    if (id == "desert" || id == "wastes" || id == "beach" || id == "badlands") {
         t.mode = 2;
-        t.plaster = {0xe8c898, 0xdcb888, 0xf0d8a8, 0xd8a878, 0xe8d0b0, 0xe0b890};
+        if (id == "badlands") t.plaster = {0xd88860, 0xe0a070, 0xc87850, 0xe8b080, 0xd09070};
+        else t.plaster = {0xe8c898, 0xdcb888, 0xf0d8a8, 0xd8a878, 0xe8d0b0, 0xe0b890};
         t.roofs = {0xe8c898};
     } else if (id == "snowfields" || id == "snowy_mountains") {
         t.mode = 1;
@@ -94,11 +95,16 @@ Theme makeTheme(const Structure& s, Rng& rng) {
         t.roofs = {0xa8b4c8, 0x98a4b8, 0xb4a8a0};
     } else {
         t.plaster = {0xfff4e6, 0xf6e6cf, 0xefdcc0, 0xf2d6bd, 0xe4e0d4, 0xf8eede};
-        switch (rng.nextU() % 3) {
-            case 0: t.roofs = {0xe8e0d8, 0xd8d8e0, 0xcfd2dc}; break;
-            case 1: t.roofs = {0xe8a088, 0xdc8c70, 0xe8b09a}; break;
-            default: t.roofs = {0xb8c0a0, 0xd0b890, 0xc4a890}; break;
-        }
+        if (id == "savanna") t.roofs = {0xe0c880, 0xd8b870, 0xc8a860};
+        else if (id == "cherry") t.roofs = {0xf0b0c0, 0xe8a0b8, 0xf4c0c8};
+        else if (id == "swamp") t.roofs = {0x90a888, 0x88a090, 0x98a880};
+        else if (id == "jungle") t.roofs = {0x88b070, 0xa0c080, 0x90b878};
+        else
+            switch (rng.nextU() % 3) {
+                case 0: t.roofs = {0xe8e0d8, 0xd8d8e0, 0xcfd2dc}; break;
+                case 1: t.roofs = {0xe8a088, 0xdc8c70, 0xe8b09a}; break;
+                default: t.roofs = {0xb8c0a0, 0xd0b890, 0xc4a890}; break;
+            }
     }
     return t;
 }
@@ -260,8 +266,8 @@ struct Layout {
     // Footprint half extents (world axes) of a house with its door towards `side`, roof and steps included.
     static void houseExtent(const HouseSpec& sp, int side, float& ex, float& ez) {
         const bool swap = side & 1;
-        ex = (swap ? sp.d : sp.w) / 2 + 0.55f;
-        ez = (swap ? sp.w : sp.d) / 2 + 0.55f;
+        ex = (swap ? sp.d : sp.w) / 2 + 0.4f;
+        ez = (swap ? sp.w : sp.d) / 2 + 0.4f;
     }
     int placeHouse(float cx, float cz, int side, const HouseSpec& sp, float gap = 0.3f, float edge = 3.5f) {
         float ex, ez;
@@ -283,7 +289,7 @@ struct Layout {
     // Houses along a street, doors towards it. `want`: only the side facing that direction (0, 0 = both sides).
     // `prime`: the grander, taller houses of a main street. Returns how many went up.
     int lineHouses(float ax, float az, float bx, float bz, float half, float wantX, float wantZ, float skip, float tallP,
-                   float verge = 0.8f, float bigP = 0.f, float edge = 3.5f) {
+                   float verge = 0.8f, float bigP = 0.f, float edge = 2.8f) {
         const float len = std::hypot(bx - ax, bz - az);
         if (len < 4.f) return 0;
         const float tx = (bx - ax) / len, tz = (bz - az) / len;
@@ -754,6 +760,8 @@ void city(Layout& L) {
         const float x1 = vertical ? 0.f : ox - dx * pxh * 0.5f, z1 = vertical ? oz - dz * pzh * 0.5f : 0.f;
         // the street runs along the axis through the gate, into the square
         L.road(x0, z0, x1, z1, 2.3f, true);
+        L.street(x0, z0, g.x + dx * 4.f, g.z + dz * 4.f, 2.3f, true);                 // under the gate
+        L.street(g.x + dx * 3.f, g.z + dz * 3.f, g.x + dx * 22.f, g.z + dz * 22.f, 1.9f, false);  // the road out
     }
     // the square, cobbled: two overlapping slabs for a crisp edge
     {
@@ -766,7 +774,7 @@ void city(Layout& L) {
         float lastX = 0, lastZ = 0;
         for (float t = -R; t <= R + 0.01f; t += 1.f) {
             const float x = ax + dx * t, z = az + dz * t;
-            bool ok = L.inside(x, z, 5.f);
+            bool ok = L.inside(x, z, 3.5f);
             for (const Rect& r : L.taken) if (x > r.x0 - 1.f && x < r.x1 + 1.f && z > r.z0 - 1.f && z < r.z1 + 1.f) ok = false;
             if (ok && runStart > 1e8f) runStart = t;
             if (ok) { lastX = x; lastZ = z; }
@@ -780,8 +788,8 @@ void city(Layout& L) {
     };
     for (int sd = -1; sd <= 1; sd += 2)
         for (int k = 1; k <= 3; ++k) {
-            if (rng.next() < 0.9f) lane(sd * (k * 15.5f + rng.range(-0.8f, 0.8f)), 0, 0, 1);
-            if (rng.next() < 0.9f) lane(0, sd * (k * 14.5f + rng.range(-0.8f, 0.8f)), 1, 0);
+            if (rng.next() < 0.9f) lane(sd * (k * 17.5f), 0, 0, 1);
+            if (rng.next() < 0.9f) lane(0, sd * (k * 16.f), 1, 0);
         }
 
     // ---- the heart of the square
@@ -823,8 +831,25 @@ void city(Layout& L) {
     for (const auto& ln : lines) {
         const float cx = (ln[0] + ln[2]) / 2, cz = (ln[1] + ln[3]) / 2;
         const float dist = std::hypot(cx - ox, cz - oz) / R;
-        L.lineHouses(ln[0], ln[1], ln[2], ln[3], ln[4], 0, 0, 0.06f, lerpf(0.75f, 0.25f, clampf(dist, 0.f, 1.f)), 0.5f, 0.f, 3.5f);
+        L.lineHouses(ln[0], ln[1], ln[2], ln[3], ln[4], 0, 0, 0.06f, lerpf(0.75f, 0.25f, clampf(dist, 0.f, 1.f)), 0.5f, 0.f, 2.8f);
     }
+    // infill: back-lot houses wherever a gap is left, doors towards the nearest street
+    for (float gz = -R; gz < R; gz += 2.5f)
+        for (float gx = -R; gx < R; gx += 2.5f) {
+            const float x = gx + rng.range(0.f, 2.f), z = gz + rng.range(0.f, 2.f);
+            if (!L.inside(x, z, 3.f) || rng.next() < 0.1f) continue;
+            float bd = 1e9f, bx = 0, bz = 0;
+            for (const auto& rp : L.roadPts) {
+                const float d = std::hypot(rp.x - x, rp.z - z);
+                if (d < bd) { bd = d; bx = rp.x; bz = rp.z; }
+            }
+            if (bd > 16.f) continue;
+            const float fx = bx - x, fz = bz - z;
+            const int side = std::fabs(fx) > std::fabs(fz) ? (fx > 0 ? 1 : 3) : (fz > 0 ? 0 : 2);
+            const float dist = std::hypot(x, z) / R;
+            HouseSpec sp = L.spec(rng.next() < lerpf(0.65f, 0.15f, clampf(dist, 0.f, 1.f)), false);
+            L.placeHouse(x, z, side, sp, 0.1f, 3.f);
+        }
     // a lantern every so often along the main streets
     {
         int n = 0;
@@ -1002,7 +1027,7 @@ void ruinChapel(Layout& L) {
         for (int k = 0; k < 2; ++k) {
             float z0 = -Lh + k * Lh, z1 = z0 + Lh;
             Piece& w = L.add(Piece::RUIN_WALL, sd * W, z0);
-            w.a = L.s.x + sd * W; w.b = L.s.z + z1; w.c = rng.range(2.6f, 4.2f); w.d = 0.8f; w.landmark = true;
+            w.a = L.s.x + sd * W; w.b = L.s.z + z1; w.c = rng.range(3.8f, 5.6f); w.d = 0.8f; w.landmark = true;
         }
     }
     {
@@ -1012,7 +1037,7 @@ void ruinChapel(Layout& L) {
     // the front: two stumps either side of the doorway, and a broken lintel
     for (int sd = -1; sd <= 1; sd += 2) {
         Piece& w = L.add(Piece::RUIN_WALL, sd * 1.3f, Lh);
-        w.a = L.s.x + sd * W; w.b = L.s.z + Lh; w.c = rng.range(2.4f, 3.8f); w.d = 0.8f; w.landmark = true;
+        w.a = L.s.x + sd * W; w.b = L.s.z + Lh; w.c = rng.range(3.4f, 5.0f); w.d = 0.8f; w.landmark = true;
         L.block("stone", sd * 1.25f, Lh, 0, 0.8f, 3.6f, 0.9f, 0xb8b0a8);
     }
     L.block("stone", -0.6f, Lh, 0, 1.6f, 0.7f, 0.9f, 0xb8b0a8, 3.6f);
@@ -1040,7 +1065,7 @@ void ruinChapel(Layout& L) {
             if (rng.next() < 0.4f) continue;
             float u0 = k / 3.f, u1 = (k + 1) / 3.f - 0.06f;
             Piece& w = L.add(Piece::RUIN_WALL, lerpf(ax, bx, u0), lerpf(az, bz, u0));
-            w.a = L.s.x + lerpf(ax, bx, u1); w.b = L.s.z + lerpf(az, bz, u1); w.c = rng.range(1.4f, 2.8f); w.d = 0.7f;
+            w.a = L.s.x + lerpf(ax, bx, u1); w.b = L.s.z + lerpf(az, bz, u1); w.c = rng.range(2.2f, 3.6f); w.d = 0.7f;
             w.landmark = k == 1;
         }
     }
@@ -1051,8 +1076,8 @@ void ruinChapel(Layout& L) {
             L.block("stone", -6.f + c * 4.f + rng.range(-0.4f, 0.4f), Lh + 5.f + r * 3.2f, rng.range(-0.3f, 0.3f), 0.6f,
                     rng.range(0.8f, 1.3f), 0.18f, 0xa8a098);
         }
-    L.prop("deadtree_04", 8.5f, 11.5f, rng.range(0, 6), 1.0f, 0.3f);
-    L.prop("deadtree_24", -9.f, 9.5f, rng.range(0, 6), 1.0f, 0.3f);
+    L.prop("deadtree_0", 8.5f, 11.5f, rng.range(0, 6), 1.0f, 0.3f);
+    L.prop("deadtree_2", -9.f, 9.5f, rng.range(0, 6), 1.0f, 0.3f);
     for (int i = 0; i < 3; ++i) L.add(Piece::CAIRN, rng.range(-14.f, 14.f), rng.range(-14.f, 14.f)).a = rng.range(0.7f, 1.1f);
     L.person(1.9f, 2.2f, 2.8f, "mercenary");
 }
@@ -1075,7 +1100,7 @@ void ruinFort(Layout& L) {
             if (rng.next() < 0.15f) continue;
             float u0 = 3.2f + k * 6.f, u1 = u0 + 5.4f;
             Piece& w = L.add(Piece::RUIN_WALL, ax + dx * u0, az + dz * u0);
-            w.a = L.s.x + ax + dx * u1; w.b = L.s.z + az + dz * u1; w.c = rng.range(2.f, 5.2f); w.d = 1.2f; w.landmark = true;
+            w.a = L.s.x + ax + dx * u1; w.b = L.s.z + az + dz * u1; w.c = rng.range(3.4f, 6.4f); w.d = 1.2f; w.landmark = true;
         }
     }
     // the keep's shell
@@ -1083,7 +1108,7 @@ void ruinFort(Layout& L) {
     for (int i = 0; i < 4; ++i) {
         float ax = parts[i][0] * K, az = parts[i][1] * K, bx = parts[i][2] * K, bz = parts[i][3] * K;
         Piece& w = L.add(Piece::RUIN_WALL, ax, az);
-        w.a = L.s.x + bx; w.b = L.s.z + bz; w.c = rng.range(3.4f, 6.2f); w.d = 1.0f; w.landmark = true;
+        w.a = L.s.x + bx; w.b = L.s.z + bz; w.c = rng.range(5.f, 8.f); w.d = 1.0f; w.landmark = true;
     }
     for (int i = 0; i < 5; ++i) {
         Piece& b = L.add(Piece::BEAM, rng.range(-K + 1, K - 1), rng.range(-K + 1, K - 1));
@@ -1094,7 +1119,7 @@ void ruinFort(Layout& L) {
     L.add(Piece::FIRE, 0, 0).a = 1.5f;
     L.add(Piece::CAIRN, 9.f, -4.f).a = 1.1f;
     L.add(Piece::CAIRN, -8.f, 8.f).a = 0.9f;
-    L.prop("deadtree_04", 10.f, 10.f, 1.f, 1.0f, 0.3f);
+    L.prop("deadtree_0", 10.f, 10.f, 1.f, 1.0f, 0.3f);
     L.person(1.8f, 2.4f, 2.8f, "mercenary");
 }
 
@@ -1301,7 +1326,7 @@ void buildAdobe(World& w, BuildContext& c, const Piece& p) {
     const float W = p.a > 0 ? p.a : 4.6f, D = p.b > 0 ? p.b : 4.8f, H = p.c > 0 ? p.c : 2.8f;
     const float y = w.height(p.x, p.z);
     const Mat4 G = Mat4::translation({p.x, y, p.z}) * Mat4::rotY(p.rot);
-    const Material sand = mat(c.L.sandstone, p.color ? p.color : 0xe8c898), dark = mat(c.L.planks, 0x6a4a34),
+    const Material sand = mat(c.L.plaster, p.color ? p.color : 0xe8c898), trim = mat(c.L.sandstone, 0xf0e0c8), dark = mat(c.L.planks, 0x6a4a34),
                    beam = mat(c.L.beam, 0x7a5a40);
     const Material winLit = mat(c.L.flat, 0xffb466, 0.3f, 0, 1.15f, 0.f), winDark = mat(c.L.flat, 0x171b1e, 0.18f, 0.25f, 0.f, 0.f);
     const bool two = H > 4.2f;
@@ -1316,7 +1341,7 @@ void buildAdobe(World& w, BuildContext& c, const Piece& p) {
             const bool alongX = sd < 2;
             const float s = (sd & 1) ? 1.f : -1.f;
             Geo pg = alongX ? geoRoundedBox(cw + 0.1f, 0.5f, 0.3f, 0.06f, 1) : geoRoundedBox(0.3f, 0.5f, cd + 0.1f, 0.06f, 1);
-            w.opaque.add(planarUV(pg, 1.8f), G * Mat4::translation({alongX ? 0.f : s * (cw / 2 - 0.1f), cy + 0.2f, alongX ? oz + s * (cd / 2 - 0.1f) : oz}), sand);
+            w.opaque.add(planarUV(pg, 1.8f), G * Mat4::translation({alongX ? 0.f : s * (cw / 2 - 0.1f), cy + 0.2f, alongX ? oz + s * (cd / 2 - 0.1f) : oz}), trim);
         }
     };
     parapet(W, D, lowH, 0.f);
@@ -1682,10 +1707,10 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
             opaque.add(pu(geoCylinder(r + 0.7f, r + 0.8f, 0.24f, 20), 2.f), G * Mat4::translation({0, 0.1f, 0}), stone);
             opaque.add(pu(geoCylinder(r, r + 0.08f, 0.85f, 20), 2.f), G * Mat4::translation({0, 0.5f, 0}), stone);
             opaque.add(pu(geoCylinder(r + 0.22f, r + 0.22f, 0.14f, 20), 2.f), G * Mat4::translation({0, 0.95f, 0}), stone);
-            opaque.add(geoDisc(r - 0.12f, 20), G * Mat4::translation({0, 0.8f, 0}), mat(std::max(0, c.tex.find("water_ripple")), 0x7ad0e0, 0.15f, 0.f, 0.15f, 0.3f));
+            opaque.add(geoDisc(r - 0.12f, 20), G * Mat4::translation({0, 0.8f, 0}), mat(c.L.flat, 0x58b8d0, 0.15f, 0.f, 0.22f, 0.3f));
             opaque.add(pu(geoCylinder(0.45f, 0.6f, 1.6f, 12), 1.6f), G * Mat4::translation({0, 1.5f, 0}), stone);
             opaque.add(pu(geoCylinder(1.25f, 0.35f, 0.4f, 16), 1.6f), G * Mat4::translation({0, 2.2f, 0}), stone);
-            opaque.add(geoDisc(1.1f, 16), G * Mat4::translation({0, 2.38f, 0}), mat(std::max(0, c.tex.find("water_ripple")), 0x7ad0e0, 0.15f, 0.f, 0.15f, 0.3f));
+            opaque.add(geoDisc(1.1f, 16), G * Mat4::translation({0, 2.38f, 0}), mat(c.L.flat, 0x58b8d0, 0.15f, 0.f, 0.22f, 0.3f));
             opaque.add(pu(geoCylinder(0.18f, 0.28f, 0.9f, 10), 1.6f), G * Mat4::translation({0, 2.75f, 0}), stone);
             opaque.add(pu(geoSphere(0.3f, 10, 8), 1.6f), G * Mat4::translation({0, 3.3f, 0}), stone);
             // a thin jet of water
@@ -1704,7 +1729,7 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
                 Geo bg = geoRoundedBox(2 * PI * r / n + 0.15f, 0.42f + c.rand(0.f, 0.12f), 0.7f, 0.08f, 1);
                 opaque.add(pu(bg, 1.8f), G * Mat4::translation({std::cos(a) * r, 0.18f, std::sin(a) * r}) * Mat4::rotY(PI / 2 - a), stone);
             }
-            opaque.add(geoDisc(r - 0.1f, 24), G * Mat4::translation({0, 0.2f, 0}), mat(std::max(0, c.tex.find("water_ripple")), 0x5fc8d8, 0.15f, 0.f, 0.2f, 0.3f));
+            opaque.add(geoDisc(r - 0.1f, 24), G * Mat4::translation({0, 0.2f, 0}), mat(c.L.flat, 0x3fa8c0, 0.15f, 0.f, 0.25f, 0.3f));
             // reeds
             for (int i = 0; i < 9; ++i) {
                 const float a = c.rand(0, 6.28f);
@@ -1758,8 +1783,8 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
                 opaque.add(geoRoundedBox(0.04f, 0.07f, len * 0.5f, 0.01f), F * Mat4::translation({0, 0.35f * sc, len * 0.22f}) * Mat4::rotX(-0.55f), leaf);
                 for (float side : {-1.f, 1.f})
                     opaque.add(geoRoundedBox(0.5f * sc, 0.03f, len * 0.5f, 0.01f, 1),
-                               F * Mat4::translation({side * 0.12f * sc, 0.5f * sc, len * 0.3f}) * Mat4::rotX(-0.45f) * Mat4::rotZ(side * -0.4f), i % 2 ? leaf : leaf2);
-                opaque.add(geoRoundedBox(0.34f * sc, 0.03f, len * 0.55f, 0.01f, 1), F * Mat4::translation({0, 0.12f * sc, len * 0.75f}) * Mat4::rotX(0.5f), i % 2 ? leaf2 : leaf);
+                               F * Mat4::translation({side * 0.12f * sc, 0.5f * sc, len * 0.3f}) * Mat4::rotX(-0.3f) * Mat4::rotZ(side * -0.5f), i % 2 ? leaf : leaf2);
+                opaque.add(geoRoundedBox(0.34f * sc, 0.03f, len * 0.55f, 0.01f, 1), F * Mat4::translation({0, 0.12f * sc, len * 0.75f}) * Mat4::rotX(0.95f), i % 2 ? leaf2 : leaf);
             }
             for (int i = 0; i < 3; ++i) opaque.add(geoSphere(0.14f * sc, 8, 6), Mat4::translation(pos + Vec3{c.rand(-0.2f, 0.2f), -0.2f, c.rand(-0.2f, 0.2f)}), mat(c.L.flat, 0x7a5a30, 1.f, 0.f, 0.f, 0.6f));
             addCircle(p.x, p.z, 0.3f * sc);
