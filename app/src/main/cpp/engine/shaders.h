@@ -1,0 +1,623 @@
+// GLSL ES 3.00 shaders. Everything is a single forward pass straight into the window surface:
+// tone mapping, fog, vignette and grading run in the material shaders, so there is no full-screen
+// post chain (cheap on tilers like Adreno 6xx).
+#pragma once
+
+namespace ash::shaders {
+
+// Shared colour pipeline: exposure + ACES (three.js fit) + grade + sRGB + dither.
+inline const char* kFinalize = R"(
+uniform float uExposure;
+uniform vec3 uGrade;
+uniform highp vec2 uInvRes;
+
+vec3 acesFilmic(vec3 color) {
+    const mat3 inMat = mat3(0.59719, 0.07600, 0.02840,
+                                  0.35458, 0.90834, 0.13383,
+                                  0.04823, 0.01566, 0.83777);
+    const mat3 outMat = mat3( 1.60475, -0.10208, -0.00327,
+                                   -0.53108,  1.10813, -0.07276,
+                                   -0.07367, -0.00605,  1.07602);
+    vec3 v = inMat * (color * (uExposure / 0.6));
+    vec3 a = v * (v + 0.0245786) - 0.000090537;
+    vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
+    return clamp(outMat * (a / b), 0.0, 1.0);
+}
+
+vec3 finalizeColor(vec3 c) {
+    vec2 uv = gl_FragCoord.xy * uInvRes;
+    float d = distance(uv, vec2(0.5));
+    c *= mix(0.74, 1.0, smoothstep(0.86, 0.22, d));
+    float lum = dot(c, vec3(0.299, 0.587, 0.114));
+    c = mix(c, vec3(lum), 0.06);
+    c *= uGrade;
+    c = acesFilmic(c);
+    c = sqrt(c);  // ~sRGB encode, cheaper than pow on mobile
+    float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    return c + (n - 0.5) / 255.0;
+}
+)";
+
+inline const char* kLitVS = R"(#version 300 es
+invariant gl_Position;  // the foliage prepass and colour pass must produce identical depths
+layout(location = 0) in highp vec3 aPos;
+layout(location = 1) in mediump vec4 aNrm;
+layout(location = 2) in mediump vec4 aCol;
+layout(location = 3) in highp vec2 aUV;
+layout(location = 4) in mediump vec4 aPrm;
+
+uniform highp mat4 uViewProj;
+uniform highp mat4 uModel;
+uniform highp mat4 uModel2;   // head matrix for skinned characters
+uniform mediump mat3 uNrmMat;
+uniform mediump mat3 uNrmMat2;
+uniform int uSkin;            // 1: aPrm.w is a head weight blending uModel -> uModel2 (no wind)
+uniform highp mat4 uBreath;   // skinned characters: local-space breathing, weighted by aCol.a (upper body)
+uniform highp mat4 uShadowVP;
+uniform highp float uTime;
+uniform highp vec3 uCam;
+uniform float uOutline;       // > 0: inverted-hull ink pass (per-vertex width in the normal's w)
+// Clutter LOD: y > 0 enables it; each instance's cull distance is its vertex alpha * 510 m (scaled by
+// x, the quality preset). Beyond it the vertex is thrown outside the clip volume, so the whole
+// instance vanishes before rasterisation: distant grass and clutter cost vertices, never pixels.
+uniform highp vec2 uFade;
+
+out highp vec3 vWorld;
+out mediump vec3 vNrm;
+out mediump vec4 vCol;
+out highp vec3 vUVL;
+out mediump vec3 vPrm;
+out highp vec3 vShadow;
+
+void main() {
+    highp vec4 wp;
+    mediump vec3 n;
+    mediump float wind = aPrm.w;
+    if (uSkin == 1) {
+        highp vec4 lp = vec4(aPos, 1.0);
+        lp.xyz = mix(lp.xyz, (uBreath * lp).xyz, aCol.a);
+        wp = mix(uModel * lp, uModel2 * lp, wind);
+        n = normalize(mix(uNrmMat * aNrm.xyz, uNrmMat2 * aNrm.xyz, wind));
+        wind = 0.0;
+    } else {
+        wp = uModel * vec4(aPos, 1.0);
+        n = normalize(uNrmMat * aNrm.xyz);
+        if (wind > 0.0) {
+            highp float ph = wp.x * 0.35 + wp.z * 0.27;
+            highp float gust = 0.55 + 0.45 * sin(uTime * 0.37 + wp.x * 0.045 + wp.z * 0.03);
+            wp.x += wind * gust * (sin(uTime * 1.7 + ph) * 0.07 + sin(uTime * 3.3 + ph * 1.9) * 0.02);
+            wp.z += wind * gust * (cos(uTime * 1.3 + ph * 1.3) * 0.045);
+        }
+    }
+    if (uOutline > 0.0) {
+        // constant on-screen width: grow with distance, scaled per vertex (0 for eyes, brows, mouth)
+        highp float dist = length(uCam - wp.xyz);
+        wp.xyz += n * (uOutline * aNrm.w * clamp(float(dist), 0.6, 25.0));
+    }
+    vWorld = wp.xyz;
+    vNrm = n;
+    // sRGB -> linear (gamma 2 approximation); characters' alpha is a body weight, not metalness
+    vCol = vec4(aCol.rgb * aCol.rgb, uSkin == 1 ? 0.0 : aCol.a);
+    vUVL = vec3(aUV, floor(aPrm.x * 255.0 + 0.5));
+    vPrm = vec3(aPrm.yz, wind);
+    vShadow = (uShadowVP * vec4(wp.xyz + n * 0.06, 1.0)).xyz;
+    gl_Position = uViewProj * wp;
+    if (uFade.y > 0.0 && aCol.a > 0.0 && length(uCam - wp.xyz) > aCol.a * 510.0 * uFade.x)
+        gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}
+)";
+
+inline const char* kLitFSHead = R"(#version 300 es
+precision mediump float;
+precision mediump sampler2DArray;
+precision mediump sampler2DShadow;
+
+in highp vec3 vWorld;
+in mediump vec3 vNrm;
+in mediump vec4 vCol;
+in highp vec3 vUVL;
+in mediump vec3 vPrm;
+in highp vec3 vShadow;
+
+uniform sampler2DArray uTex;   // sRGB albedo, alpha = roughness (opaque) or coverage (cutout)
+uniform sampler2DArray uNrm;   // RG = tangent-space normal xy
+uniform sampler2DShadow uShadow;
+uniform highp vec3 uCam;
+uniform vec3 uSunDir;
+uniform vec3 uSunCol;
+uniform vec3 uHemiSky;
+uniform vec3 uHemiGround;
+uniform highp vec4 uPLPos[2];
+uniform vec3 uPLCol[2];
+uniform vec3 uFogCol;
+uniform vec3 uFogSunCol;
+uniform vec3 uSkySunDir;
+uniform float uFogDensity;
+uniform highp float uShadowTexel;
+// 0 opaque, 1 cutout A2C, 2 cutout alpha test, 3 decal, 4 additive fx, 5 terrain, 6 ink outline,
+// 7 cutout depth prepass, 8 cutout colour after the prepass (depth EQUAL, no discard).
+// Each mode is compiled as its own program (FIXED_MODE): the dead paths fold away at compile time,
+// so e.g. the prepass is a texture fetch and a compare, and no mode pays the register pressure of the
+// others (one uber-shader with runtime branches measured ~24 ms of a 40 ms frame on an Adreno 610).
+#ifdef FIXED_MODE
+#define uMode FIXED_MODE
+#else
+uniform int uMode;
+#endif
+uniform float uToon; // 0 = smooth (PBR-ish) lighting, 1 = anime cel lighting
+uniform float uFxAlpha;
+uniform int uDebug;
+uniform int uShadowTaps;
+uniform int uNormalMap;
+uniform highp vec4 uTerrain;   // x: groundB slice, y: B uv scale, z: glow (w > 0) or cap (w < 0) slice, w: glow strength
+uniform vec4 uWeather;         // x: wetness 0..1, y: rain, z: lightning flash, w: unused
+uniform vec3 uGlowCol;
+
+out vec4 oColor;
+)";
+
+inline const char* kLitFSBody = R"(
+const float PI = 3.14159265;
+
+float shadowAt(highp vec3 s) {
+    if (s.x <= 0.0 || s.x >= 1.0 || s.y <= 0.0 || s.y >= 1.0 || s.z >= 1.0) return 1.0;
+    if ((uDebug & 128) != 0 || uShadowTaps < 2) return texture(uShadow, s);
+    highp float o = uShadowTexel * 0.85;
+    float sum = texture(uShadow, vec3(s.xy + vec2(-o, -o), s.z))
+              + texture(uShadow, vec3(s.xy + vec2( o, -o), s.z))
+              + texture(uShadow, vec3(s.xy + vec2(-o,  o), s.z))
+              + texture(uShadow, vec3(s.xy + vec2( o,  o), s.z));
+    return sum * 0.25;
+}
+
+vec3 specGGX(vec3 N, vec3 V, vec3 L, float rough, vec3 f0) {
+    vec3 H = normalize(V + L);
+    float nh = max(dot(N, H), 0.0);
+    float nv = max(dot(N, V), 0.02);
+    float nl = max(dot(N, L), 0.02);
+    float vh = max(dot(V, H), 0.0);
+    float a = rough * rough;
+    float a2 = a * a;
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float D = a2 / (PI * d * d);
+    float gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
+    float gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
+    float vis = 0.5 / max(gv + gl, 1e-3);
+    vec3 F = f0 + (1.0 - f0) * exp2((-5.55473 * vh - 6.98316) * vh);
+    return F * min(D * vis, 60.0);
+}
+
+// Normal mapping without stored tangents: the cotangent frame from screen-space derivatives.
+vec3 perturb(vec3 N, vec2 nxy, highp vec2 uv) {
+    highp vec3 dp1 = dFdx(vWorld), dp2 = dFdy(vWorld);
+    highp vec2 duv1 = dFdx(uv), duv2 = dFdy(uv);
+    highp vec3 dp2perp = cross(dp2, N), dp1perp = cross(N, dp1);
+    highp vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    highp vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    highp float m = max(dot(T, T), dot(B, B));
+    if (m < 1e-20) return N;
+    highp float inv = inversesqrt(m);
+    float nz = sqrt(max(1.0 - dot(nxy, nxy), 0.0));
+    return normalize(vec3(T * inv) * nxy.x + vec3(B * inv) * nxy.y + N * nz);
+}
+
+void main() {
+    vec4 tex = texture(uTex, vUVL);
+    float alpha = tex.a;
+    if (uMode == 2 && alpha < 0.5) discard;
+    if (uMode == 3) alpha = vCol.a;
+    if ((uDebug & 8192) != 0 && uMode != 3 && uMode != 4) {  // probe: raw pixel cost, no shading
+        oColor = vec4(sqrt(vCol.rgb * tex.rgb), uMode == 1 ? alpha : 1.0);
+        return;
+    }
+
+    highp vec3 toCam = uCam - vWorld;
+    highp float dist = length(toCam);
+    if (uMode == 7) {  // foliage depth prepass: only the cutout test, colour writes are masked off
+        if (alpha < 0.5) discard;
+        oColor = vec4(0.0);
+        return;
+    }
+    vec3 V = vec3(toCam / dist);
+    vec3 N = normalize(vNrm);
+    float foliage = vPrm.z;
+    // two-sided cloth flips its normal; foliage keeps its rounded crown normals on both sides
+    if (!gl_FrontFacing && foliage == 0.0) N = -N;
+
+    vec3 albedo;
+    float rough;
+    vec2 nxy = vec2(0.0);
+    bool useNm = uNormalMap == 1 && dist < 45.0;
+    vec3 glow = vec3(0.0);
+    if (uMode == 5) {
+        highp vec3 uvB = vec3(vUVL.xy * uTerrain.y, uTerrain.x);
+        vec4 texB = texture(uTex, uvB);
+        float w = vCol.a;
+        albedo = vCol.rgb * mix(tex.rgb, texB.rgb, w);
+        rough = mix(tex.a, texB.a, w);
+        if (useNm) nxy = mix(texture(uNrm, vUVL).rg, texture(uNrm, uvB).rg, w) * 2.0 - 1.0;
+        if (uTerrain.w > 0.0) {
+            vec3 cr = texture(uTex, vec3(vUVL.xy * 0.33, uTerrain.z)).rgb;
+            // cracks glow in the ash (A), fading out well before the rocky ground (B)
+            float m = 1.0 - smoothstep(0.0, 0.45, w);
+            glow = cr * uGlowCol * (uTerrain.w * m * m);
+        } else if (uTerrain.w < 0.0) {
+            // snow cap on high ground; its weight rides in the emissive byte (vPrm.y)
+            vec4 cap = texture(uTex, vec3(vUVL.xy * 0.8, uTerrain.z));
+            float c = vPrm.y;
+            albedo = mix(albedo, cap.rgb * mix(vec3(1.0), vCol.rgb, 0.35), c);
+            rough = mix(rough, cap.a, c);
+        }
+    } else {
+        albedo = vCol.rgb * tex.rgb;
+        rough = (uMode == 0) ? vPrm.x * tex.a : vPrm.x * 0.85;
+        if (useNm && uMode != 3) nxy = texture(uNrm, vUVL).rg * 2.0 - 1.0;
+    }
+    if (useNm) N = perturb(N, nxy * (uMode == 5 ? 0.8 : 1.0), (uMode == 5) ? vUVL.xy : vUVL.xy);
+
+    float emis = uMode == 5 ? 0.0 : vPrm.y;
+    // rain: ground and up-facing surfaces darken as they soak (characters and foliage barely)
+    if (uMode == 0 || uMode == 5) albedo *= 1.0 - uWeather.x * 0.32 * clamp(N.y + 0.3, 0.0, 1.0);
+    vec3 col;
+    if (uMode == 6) {
+        // ink: a dark, slightly warm version of the surface colour, lit only by the ambient
+        col = albedo * mix(uHemiGround, uHemiSky, 0.5) * 0.12 + vec3(0.004, 0.002, 0.003);
+    } else if (emis > 0.995) {
+        col = albedo;  // unlit
+    } else {
+        float metal = (uMode == 3 || uMode == 5 || uToon > 0.99) ? 0.0 : vCol.a;
+        rough = max(rough, 0.2);
+        vec3 diff = albedo * (1.0 - metal);
+        vec3 f0 = mix(vec3(0.04), albedo, metal);
+        // specular only on smooth materials: on matte ones (most of the world) it's invisible but costly
+        bool spec = (uDebug & 64) == 0 && rough < 0.75;
+
+        vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
+        vec3 Ls = vec3(0.0);
+        float sh = (uDebug & 256) != 0 ? 1.0 : shadowAt(vShadow);
+        float ndl = dot(N, uSunDir);
+        float wrap = foliage > 0.0 ? 0.45 : 0.0;
+        float lambert = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
+        // cel: a hard (slightly soft) terminator and two-tone shadows instead of a smooth falloff
+        // (keeps roughly the energy of the smooth falloff: the lit side is flat, not brighter)
+        float cel = smoothstep(-0.02 - wrap, 0.07 - wrap, ndl) * (0.45 + 0.3 * clamp(ndl, 0.0, 1.0));
+        float shc = mix(sh, smoothstep(0.35, 0.65, sh), uToon);
+        Ld *= mix(vec3(1.0), vec3(0.92, 0.86, 1.04), uToon);  // anime shadows lean cool/violet
+        Ld += uSunCol * (mix(lambert, cel, uToon) * shc);
+        if (spec && ndl > 0.0) Ls += uSunCol * (specGGX(N, V, uSunDir, rough, f0) * (ndl * sh));
+        if (foliage > 0.0) {
+            float back = max(dot(-V, uSunDir), 0.0);
+            back *= back;
+            back *= back;
+            Ld += uSunCol * (back * 0.9 * sh * min(foliage * 2.0, 1.0));
+        }
+        for (int i = 0; i < 2; ++i) {
+            highp vec3 dl = uPLPos[i].xyz - vWorld;
+            highp float d2 = dot(dl, dl);
+            highp float cutoff = uPLPos[i].w;
+            if (d2 < cutoff * cutoff) {
+                float d = sqrt(float(d2));
+                vec3 l = vec3(dl) / d;
+                float r = d / float(cutoff);
+                float fall = clamp(1.0 - r * r * r * r, 0.0, 1.0);
+                float att = fall * fall / max(d * d, 1.0);  // no hot spot right next to the flame
+                float nl = max(dot(N, l), 0.0);
+                if (foliage > 0.0) nl = nl * 0.6 + 0.4;
+                nl = mix(nl, smoothstep(0.0, 0.15, nl) * 0.7, uToon);
+                Ld += uPLCol[i] * (att * nl);
+                if (spec) Ls += uPLCol[i] * (specGGX(N, V, l, rough, f0) * (att * nl));
+            }
+        }
+        col = diff * Ld * (1.0 / PI) + Ls;
+        col += albedo * (emis * 4.0) + glow;
+        // rim light from the sun side: separates characters and props from the background
+        float rim = 1.0 - max(dot(N, V), 0.0);
+        rim *= rim;
+        rim *= rim * smoothstep(-0.4, 0.3, dot(N, uSunDir));
+        col += uSunCol * albedo * (rim * 0.35 * uToon);
+    }
+
+    // no distance fog: the world stays crisp to the horizon (and it saved an exp per pixel)
+
+    vec3 outc = finalizeColor(col);
+    if (uMode == 1) {
+        float a = (alpha - 0.5) / max(fwidth(alpha), 1e-3) + 0.5;
+        oColor = vec4(outc, clamp(a, 0.0, 1.0));
+    } else if (uMode == 3) {
+        oColor = vec4(outc * alpha, alpha);  // premultiplied
+    } else if (uMode == 4) {
+        oColor = vec4(outc * uFxAlpha, 0.0);  // additive
+    } else {
+        oColor = vec4(outc, 1.0);
+    }
+}
+)";
+
+inline const char* kShadowVS = R"(#version 300 es
+layout(location = 0) in highp vec3 aPos;
+layout(location = 3) in highp vec2 aUV;
+layout(location = 4) in mediump vec4 aPrm;
+uniform highp mat4 uLightVP;
+uniform highp mat4 uModel;
+out highp vec3 vUVL;
+void main() {
+    vUVL = vec3(aUV, floor(aPrm.x * 255.0 + 0.5));
+    gl_Position = uLightVP * (uModel * vec4(aPos, 1.0));
+}
+)";
+
+inline const char* kShadowFS = R"(#version 300 es
+void main() {}
+)";
+
+// Cutout casters (leaves, needles, grass) test their coverage so the shadows have holes.
+inline const char* kShadowCutFS = R"(#version 300 es
+precision mediump float;
+precision mediump sampler2DArray;
+uniform sampler2DArray uTex;
+in highp vec3 vUVL;
+void main() { if (texture(uTex, vUVL).a < 0.5) discard; }
+)";
+
+inline const char* kSkyVS = R"(#version 300 es
+layout(location = 0) in highp vec3 aPos;
+uniform highp mat4 uViewProjRot;
+out highp vec3 vDir;
+void main() {
+    vDir = aPos;
+    highp vec4 p = uViewProjRot * vec4(aPos, 1.0);
+    gl_Position = p.xyww;
+}
+)";
+
+inline const char* kSkyFSHead = R"(#version 300 es
+precision mediump float;
+in highp vec3 vDir;
+uniform sampler2D uSky;
+uniform highp float uSkyRot;
+uniform highp float uSkyLift;   // radians the painted horizon is pushed down (lifts the sun)
+uniform float uSkyScale;
+uniform vec3 uSkySunDir;
+uniform vec3 uSunDiscCol;
+uniform vec3 uFogCol;
+uniform vec3 uFogSunCol;
+uniform vec4 uOvercast;   // rgb: storm-cloud colour, a: how overcast (rain / snow)
+uniform float uFlash;     // lightning
+out vec4 oColor;
+)";
+
+inline const char* kSkyFSBody = R"(
+void main() {
+    highp vec3 d = normalize(vDir);
+    highp float el = asin(clamp(d.y, -1.0, 1.0));
+    el -= uSkyLift * cos(el);
+    highp float u = atan(d.z, d.x) * 0.15915494 + 0.5 + uSkyRot;
+    highp float v = 0.5 - el * 0.31830989;
+    vec3 col = texture(uSky, vec2(u, v)).rgb * uSkyScale;
+    float s = max(dot(vec3(d), uSkySunDir), 0.0);
+    col += uSunDiscCol * (pow(s, 900.0) * 6.0 + pow(s, 60.0) * 0.35);
+    // the horizon melts into the same fog the distant terrain uses, so hills never cut a hard edge
+    float haze = 1.0 - smoothstep(-0.02, 0.22, d.y);
+    col = mix(col, mix(uFogCol, uFogSunCol, pow(s, 6.0)), haze * haze * 0.9);
+    if (uOvercast.a > 0.0) {
+        // a grey deck rolls over: the painted clouds still show through as soft value shapes
+        float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        vec3 storm = uOvercast.rgb * (0.55 + 0.9 * lum / (lum + 0.35));
+        col = mix(col, storm, uOvercast.a * 0.88);
+        col += vec3(0.75, 0.8, 1.0) * uFlash * (0.4 + 0.6 * smoothstep(-0.05, 0.4, d.y));
+    }
+    oColor = vec4(finalizeColor(col), 1.0);
+}
+)";
+
+inline const char* kGlowVS = R"(#version 300 es
+layout(location = 0) in highp vec3 aPos;
+layout(location = 1) in vec2 aCorner;
+layout(location = 2) in float aSize;
+layout(location = 3) in mediump vec4 aColor;
+layout(location = 4) in float aFlicker;
+uniform highp mat4 uViewProj;
+uniform highp vec3 uCam;
+uniform vec3 uRight;
+uniform vec3 uUp;
+uniform vec3 uFlick;
+out mediump vec2 vUV;
+out mediump vec3 vCol;
+void main() {
+    highp vec3 p = aPos;
+    float fade = 1.0;
+    if (aSize > 0.0) {
+        highp vec3 toCam = uCam - p;
+        highp float dist = length(toCam);
+        p += toCam / dist * min(0.4, dist * 0.5);   // pull out of the wall it sits on
+        p += (uRight * aCorner.x + uUp * aCorner.y) * aSize;
+        fade = smoothstep(0.6, 3.5, float(dist));
+    }
+    float k = aFlicker < 0.5 ? uFlick.x : (aFlicker < 1.5 ? uFlick.y : uFlick.z);
+    vCol = aColor.rgb * (aColor.a * k * fade);
+    vUV = aCorner;
+    gl_Position = uViewProj * vec4(p, 1.0);
+}
+)";
+
+inline const char* kGlowFS = R"(#version 300 es
+precision mediump float;
+in mediump vec2 vUV;
+in mediump vec3 vCol;
+out vec4 oColor;
+void main() {
+    float r2 = dot(vUV, vUV);
+    float a = max(1.0 - r2, 0.0);
+    a = a * a * (0.35 + 0.65 * a);
+    oColor = vec4(vCol * a, 0.0);
+}
+)";
+
+inline const char* kParticleVS = R"(#version 300 es
+layout(location = 0) in highp vec4 aPosSize;
+layout(location = 1) in mediump vec4 aColor;
+layout(location = 2) in float aMode;
+uniform highp mat4 uViewProj;
+uniform float uPointScale;
+uniform float uMaxPointSize;
+uniform float uFogDensity;
+out mediump vec4 vCol;
+out mediump float vMode;
+void main() {
+    highp vec4 clip = uViewProj * vec4(aPosSize.xyz, 1.0);
+    gl_Position = clip;
+    float dist = max(float(clip.w), 0.2);
+    gl_PointSize = clamp(aPosSize.w * uPointScale / dist, 1.5, uMaxPointSize);
+    float fd = uFogDensity * dist;
+    vCol = aColor;
+    vCol.a *= mix(0.35, 1.0, exp(-fd * fd));
+    vMode = aMode;
+}
+)";
+
+inline const char* kParticleFS = R"(#version 300 es
+precision mediump float;
+precision mediump sampler2DArray;
+uniform sampler2DArray uTex;
+uniform float uSoftLayer;
+in mediump vec4 vCol;
+in mediump float vMode;
+out vec4 oColor;
+void main() {
+    float a = texture(uTex, vec3(gl_PointCoord, uSoftLayer)).a * vCol.a;
+    oColor = vec4(vCol.rgb * a, vMode > 0.5 ? 0.0 : a);  // premultiplied; mode 1 = additive
+}
+)";
+
+// Water: lakes and rivers. The surface reflects the painted sky (fresnel), shows the lake bed's
+// colour shallow -> deep, scrolls two layers of painted ripple lines along the flow, catches the sun
+// as a hard toon glint, and draws an anime foam line at the shore (depth baked per vertex).
+inline const char* kWaterVS = R"(#version 300 es
+layout(location = 0) in highp vec3 aPos;
+layout(location = 2) in mediump vec4 aCol;
+layout(location = 3) in highp vec2 aUV;
+uniform highp mat4 uViewProj;
+out highp vec3 vWorld;
+out highp vec2 vUV;
+out mediump float vDepth;
+out mediump float vFlow;
+void main() {
+    vWorld = aPos;
+    vUV = aUV;
+    vDepth = aCol.r * 3.5 - 0.5;
+    vFlow = aCol.g * 2.0;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+}
+)";
+
+inline const char* kWaterFSHead = R"(#version 300 es
+precision mediump float;
+precision mediump sampler2DArray;
+in highp vec3 vWorld;
+in highp vec2 vUV;
+in mediump float vDepth;
+in mediump float vFlow;
+uniform sampler2DArray uTex;
+uniform sampler2DArray uNrm;
+uniform sampler2D uSky;
+uniform float uRipple;          // texture slice of the ripple pattern
+uniform highp float uTime;
+uniform highp vec3 uCam;
+uniform vec3 uSunDir;
+uniform vec3 uSunCol;
+uniform vec3 uHemiSky;
+uniform vec3 uShallow;
+uniform vec3 uDeep;
+uniform highp float uSkyRot;
+uniform highp float uSkyLift;
+uniform float uSkyScale;
+uniform vec4 uOvercast;
+uniform vec4 uWeather;          // y: rain (ripple rings)
+out vec4 oColor;
+)";
+
+inline const char* kWaterFSBody = R"(
+void main() {
+    highp vec3 toCam = uCam - vWorld;
+    highp float dist = length(toCam);
+    vec3 V = vec3(toCam / dist);
+    // flow: rivers scroll along uv.y (metres downstream); lakes drift slowly
+    highp vec2 uv = vUV;
+    highp vec2 drift = vec2(0.0, -uTime * vFlow);
+    highp vec2 uvA = uv * 0.16 + drift * 0.16 + vec2(uTime * 0.011, uTime * 0.004);
+    highp vec2 uvB = uv * vec2(-0.23, 0.23) + drift * 0.23 + vec2(-uTime * 0.006, uTime * 0.013);
+    vec4 a = texture(uTex, vec3(uvA, uRipple));
+    vec4 b = texture(uTex, vec3(uvB, uRipple));
+    vec2 nxy = (texture(uNrm, vec3(uvA * 1.7, uRipple)).rg - 0.5) * 2.0;
+    vec3 N = normalize(vec3(nxy.x * 0.18, 1.0, nxy.y * 0.18));
+
+    // rain: expanding rings in a jittered grid of 1.1 m cells
+    float rings = 0.0;
+    if (uWeather.y > 0.01) {
+        highp vec2 g = vWorld.xz / 1.1;
+        highp vec2 cell = floor(g);
+        highp vec2 f = g - cell;
+        highp float h = fract(sin(dot(cell, vec2(127.1, 311.7))) * 43758.5453);
+        highp float t = fract(uTime * 0.9 + h);
+        highp vec2 c = vec2(fract(h * 7.13), fract(h * 3.71)) * 0.6 + 0.2;
+        float r = float(length(f - c));
+        rings = smoothstep(0.05, 0.0, abs(r - t * 0.45)) * (1.0 - t) * step(h, uWeather.y * 0.9 + 0.1);
+    }
+
+    vec3 R = reflect(-V, N);
+    R.y = abs(R.y);
+    highp float el = asin(clamp(R.y, 0.0, 1.0));
+    el -= uSkyLift * cos(el);
+    highp float su = atan(R.z, R.x) * 0.15915494 + 0.5 + uSkyRot;
+    vec3 sky = texture(uSky, vec2(su, 0.5 - el * 0.31830989)).rgb * uSkyScale;
+    if (uOvercast.a > 0.0) sky = mix(sky, uOvercast.rgb * 0.8, uOvercast.a * 0.85);
+
+    float depth = vDepth;
+    vec3 body = mix(uShallow, uDeep, smoothstep(0.0, 1.8, depth));
+    body *= uHemiSky * 0.3 + uSunCol * (max(uSunDir.y, 0.0) * 0.25);
+    float ndv = max(dot(N, V), 0.0);
+    float t1 = 1.0 - ndv;
+    float t2 = t1 * t1;
+    float fres = 0.04 + 0.86 * t2 * t2 * t1;
+    vec3 col = mix(body, sky, fres);
+    // painted ripple lines: where the two scrolling layers cross, plus a faint single layer
+    float lines = smoothstep(1.15, 1.45, a.r + b.r) * 0.75 + smoothstep(0.55, 0.85, a.r) * 0.18;
+    lines *= 0.6 + 0.4 * b.g;
+    col += (uHemiSky * 0.12 + uSunCol * 0.05) * (lines + rings * 1.5) * (1.0 - fres * 0.5);
+    // sun glint: hard-edged toon sparkle
+    float glint = smoothstep(0.986, 0.993, dot(R, uSunDir)) * (1.0 - uOvercast.a);
+    col += uSunCol * glint * (1.5 + 2.0 * a.r);
+    // shore foam: a solid band hugging the edge and a thin second line that breathes in and out
+    float wob = (a.g - 0.5) * 0.12;
+    float foam = 1.0 - smoothstep(0.08, 0.12, depth + wob);
+    float line2 = 1.0 - smoothstep(0.0, 0.035, abs(depth - 0.28 - 0.06 * sin(uTime * 1.3 + a.g * 6.0) + wob));
+    float fm = max(foam, line2 * 0.85);
+    vec3 foamCol = (uHemiSky * 0.35 + uSunCol * 0.3) * 0.9 + 0.05;
+    col = mix(col, foamCol, fm);
+    float alpha = mix(0.6, 0.94, smoothstep(0.0, 1.0, depth));
+    alpha = max(alpha, fm) * smoothstep(-0.02, 0.04, depth);
+    vec3 outc = finalizeColor(col);
+    oColor = vec4(outc * alpha, alpha);
+}
+)";
+
+// Rain: thin streak lines (GL_LINES), premultiplied colour per vertex.
+inline const char* kLineVS = R"(#version 300 es
+layout(location = 0) in highp vec3 aPos;
+layout(location = 1) in mediump vec4 aColor;
+uniform highp mat4 uViewProj;
+out mediump vec4 vCol;
+void main() {
+    vCol = aColor;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+}
+)";
+
+inline const char* kLineFS = R"(#version 300 es
+precision mediump float;
+in mediump vec4 vCol;
+out vec4 oColor;
+void main() { oColor = vec4(vCol.rgb * vCol.a, vCol.a); }
+)";
+
+}  // namespace ash::shaders

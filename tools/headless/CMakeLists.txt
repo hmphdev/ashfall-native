@@ -1,0 +1,16 @@
+# Desktop build of the engine for headless screenshots and smoke tests.
+#   cmake -S tools/headless -B build/headless -DGLES_INCLUDE=<dir with GLES3/EGL/KHR> -DGL_LIB_DIR=<dir with libEGL.so libGLESv2.so>
+cmake_minimum_required(VERSION 3.18)
+project(ashfall_headless CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(ENGINE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../app/src/main/cpp/engine)
+file(GLOB ENGINE_SRC CONFIGURE_DEPENDS ${ENGINE_DIR}/*.cpp)
+
+add_executable(headless headless.cpp ${ENGINE_SRC})
+target_include_directories(headless SYSTEM PRIVATE ${GLES_INCLUDE})
+target_compile_options(headless PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+target_link_directories(headless PRIVATE ${GL_LIB_DIR})
+target_link_libraries(headless PRIVATE EGL GLESv2)
+set_target_properties(headless PROPERTIES BUILD_RPATH ${GL_LIB_DIR})

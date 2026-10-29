@@ -1,0 +1,99 @@
+package com.ashfall.game
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.opengl.GLSurfaceView
+import android.util.Log
+import javax.microedition.khronos.egl.EGL10
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.egl.EGLDisplay
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/**
+ * GLES 3 surface driven by the native engine.
+ *
+ * The buffer is rendered at a reduced resolution (SurfaceHolder.setFixedSize) and scaled by
+ * the display hardware for free, which is the single biggest win on Adreno 610-class GPUs.
+ */
+@SuppressLint("ViewConstructor")
+class GameSurfaceView(context: Context, msaaSamples: Int = 0) : GLSurfaceView(context) {
+
+    private var viewW = 0
+    private var viewH = 0
+    private var maxShortSide = 720
+
+    init {
+        setEGLContextClientVersion(3)
+        setEGLConfigChooser(MsaaConfigChooser(msaaSamples))
+        preserveEGLContextOnPause = true
+        setRenderer(object : Renderer {
+            override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+                if (!NativeEngine.onSurfaceCreated()) Log.e(TAG, "native renderer failed to initialise")
+            }
+
+            override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+                NativeEngine.onSurfaceChanged(width, height)
+            }
+
+            override fun onDrawFrame(gl: GL10?) {
+                NativeEngine.onDrawFrame()
+            }
+        })
+        renderMode = RENDERMODE_CONTINUOUSLY
+    }
+
+    /** Caps the render buffer's short side (e.g. 720 renders 1080p panels at 720p). */
+    fun setMaxShortSide(px: Int) {
+        maxShortSide = px
+        applyBufferSize()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        viewW = w
+        viewH = h
+        applyBufferSize()
+    }
+
+    private fun applyBufferSize() {
+        if (viewW <= 0 || viewH <= 0) return
+        val short = minOf(viewW, viewH)
+        val scale = minOf(1f, maxShortSide.toFloat() / short)
+        val w = max(1, (viewW * scale).roundToInt())
+        val h = max(1, (viewH * scale).roundToInt())
+        holder.setFixedSize(w, h)
+    }
+
+    /**
+     * Picks `samples`x MSAA when asked (falling back to no MSAA). On Adreno 610 it is not free:
+     * 4x took the fire view from ~45 to ~15 fps at 720p, so the quality presets decide.
+     */
+    private class MsaaConfigChooser(private val samples: Int) : EGLConfigChooser {
+        override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
+            val es3 = 0x40 // EGL_OPENGL_ES3_BIT_KHR
+            val attempts = listOf(
+                intArrayOf(EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
+                    EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, es3,
+                    EGL10.EGL_SAMPLE_BUFFERS, 1, EGL10.EGL_SAMPLES, samples, EGL10.EGL_NONE),
+                intArrayOf(EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
+                    EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, es3, EGL10.EGL_NONE),
+                intArrayOf(EGL10.EGL_RED_SIZE, 5, EGL10.EGL_GREEN_SIZE, 6, EGL10.EGL_BLUE_SIZE, 5,
+                    EGL10.EGL_DEPTH_SIZE, 16, EGL10.EGL_RENDERABLE_TYPE, es3, EGL10.EGL_NONE),
+            )
+            for (attr in if (samples > 1) attempts else attempts.drop(1)) {
+                val configs = arrayOfNulls<EGLConfig>(1)
+                val count = IntArray(1)
+                if (egl.eglChooseConfig(display, attr, configs, 1, count) && count[0] > 0) {
+                    return configs[0]!!
+                }
+            }
+            throw IllegalStateException("No OpenGL ES 3 config available")
+        }
+    }
+
+    private companion object {
+        const val TAG = "Ashfall"
+    }
+}

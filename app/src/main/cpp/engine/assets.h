@@ -1,0 +1,76 @@
+// Loads the packs written by tools/assets/build_assets.py: textures.pak (compressed texture layers),
+// meshes.pak (meshes in the engine vertex layout) and sky_<name>.sky (equirect skies).
+#pragma once
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "mesh.h"
+
+struct AAssetManager;
+
+namespace ash {
+
+// Where pack files come from: the APK's assets on Android, a directory on desktop.
+class AssetSource {
+public:
+    static void setAndroidManager(AAssetManager* mgr);
+    static void setDirectory(const std::string& dir);
+    static bool read(const std::string& name, std::vector<uint8_t>& out);
+};
+
+struct TextureLayerData {
+    std::string name;
+    bool cutout = false;
+    std::vector<const uint8_t*> albedoMips, normalMips;  // pointers into TexturePak::blob
+    std::vector<uint32_t> albedoSizes, normalSizes;
+};
+
+struct TexturePak {
+    int size = 0, levels = 0;
+    std::vector<uint8_t> blob;
+    std::vector<TextureLayerData> layers;
+    std::unordered_map<std::string, int> index;  // layer name -> array slice
+
+    bool load(const std::string& file);
+    int find(const std::string& name) const {
+        auto it = index.find(name);
+        return it == index.end() ? -1 : it->second;
+    }
+};
+
+struct PakMesh {
+    std::string name;
+    std::vector<Vertex> verts;  // layer already remapped to texture array slices
+    std::vector<uint32_t> idx;
+    Vec3 lo, hi;
+    bool cutout = false;  // any vertex uses a cutout layer: goes in the foliage batch
+};
+
+struct MeshPak {
+    std::vector<PakMesh> meshes;
+    std::unordered_map<std::string, int> index;
+
+    bool load(const std::string& file, const TexturePak& tex);
+    const PakMesh* find(const std::string& name) const {
+        auto it = index.find(name);
+        return it == index.end() ? nullptr : &meshes[it->second];
+    }
+    // All meshes whose name starts with prefix (e.g. "rock_moss_" -> rock_moss_0..5).
+    std::vector<const PakMesh*> family(const std::string& prefix) const;
+};
+
+struct SkyData {
+    int w = 0, h = 0;
+    float sunAzimuth = 0, sunElevation = 0;  // radians, in the texture's own frame
+    Vec3 zenith, horizon;                    // linear, as stored in the texture (exposure 1)
+    std::vector<uint8_t> etc2;               // GL_COMPRESSED_SRGB8_ETC2
+
+    bool load(const std::string& file);
+};
+
+// Appends a pack mesh to a batch with a transform and an optional colour tint.
+void appendMesh(MeshBuilder& mb, const PakMesh& m, const Mat4& xf, Vec3 tint = {1, 1, 1}, float windScale = 1.f);
+
+}  // namespace ash

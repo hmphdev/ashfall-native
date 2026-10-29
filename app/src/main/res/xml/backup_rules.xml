@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- API keys (ashfall_llm) never go to cloud backup or device transfer. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="ashfall_llm.xml" />
+</full-backup-content>

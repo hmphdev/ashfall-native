@@ -1,0 +1,112 @@
+// Procedural audio: every sound is synthesized (filtered noise, oscillators, envelopes), so the
+// game ships no audio files. One AAudio output stream; the engine writes target levels and events
+// into Audio::Params from the game thread, the audio callback reads them and smooths every level.
+//
+//   ambience: wind (gusting, band-limited noise), birdsong, crickets, the wastes' low drone
+//   weather:  rain hiss + droplet ticks, thunder (crack + rolling rumble) after lightning
+//   world:    water babble near rivers and lakes, campfire crackle near fires
+//   player:   footsteps per surface (grass, dirt, sand, snow, rock, water)
+#pragma once
+#include <atomic>
+#include <cstdint>
+
+namespace ash {
+
+enum class Surface : int { Grass = 0, Dirt, Sand, Snow, Rock, Water, Ash };
+
+class Audio {
+public:
+    struct Params {
+        std::atomic<float> master{1.f};
+        std::atomic<float> wind{0.3f};       // 0..1
+        std::atomic<float> rain{0.f};        // 0..1
+        std::atomic<float> water{0.f};       // 0..1 (proximity)
+        std::atomic<float> waterFlow{0.5f};  // 0 still lake .. 1 fast stream
+        std::atomic<float> fire{0.f};        // 0..1 (proximity)
+        std::atomic<float> birds{0.f};       // 0..1
+        std::atomic<float> crickets{0.f};    // 0..1
+        std::atomic<float> drone{0.f};       // 0..1 (ember wastes)
+        std::atomic<int> steps{0};           // increments once per footstep
+        std::atomic<int> stepSurface{0};     // Surface of the latest step
+        std::atomic<float> stepGain{1.f};
+        std::atomic<int> thunders{0};        // increments once per thunder clap
+        std::atomic<float> thunderGain{1.f}; // nearer strikes are louder and sharper
+        std::atomic<int> plops{0};           // a fish breaking the surface
+        std::atomic<float> plopGain{0.5f}, plopPan{0.5f};
+        std::atomic<int> cries{0};           // a hawk's scream (kind 0) or a crow's caw (kind 1)
+        std::atomic<int> cryKind{0};
+        std::atomic<float> cryGain{0.3f}, cryPan{0.5f};
+    };
+
+    Params params;
+
+    // Opens the output stream (Android) and starts it. Safe to call repeatedly.
+    void start();
+    void pause();
+    void resume();
+    void stop();
+    // Re-opens the stream after a disconnect (headphones plugged in or out); call once per frame.
+    void poll();
+    // Mixes `frames` interleaved stereo float frames at `rate` Hz (the stream callback; also used
+    // offline by desktop tools to render a WAV).
+    void render(float* out, int frames, int rate);
+    int rate() const { return rate_; }
+    void markDisconnected() { restart_.store(true); }
+
+private:
+    struct Dropl { float phase = 0, freq = 0, amp = 0, decay = 0, pan = 0.5f; };
+    struct Pop { float amp = 0, decay = 0, pan = 0.5f, lp = 0; };
+    struct Chirp { int notesLeft = 0; float t = 0, dur = 0, gap = 0, f0 = 0, f1 = 0, phase = 0, pan = 0.5f, amp = 0; };
+    // Chamberlin state-variable filter; f = 2 sin(pi fc / rate), q = damping (1/Q). Returns band-pass.
+    struct Svf { float lo = 0, band = 0; float process(float in, float f, float q) {
+        lo += f * band; float hi = in - lo - q * band; band += f * hi; return band; } };
+    // One footfall: a soft low thud (felt more than heard) under a granular surface texture (grass
+    // rustle, grit, snow crunch), as two hits: heel, then toe.
+    struct Step { float t = -1, dur = 0, gain = 0, pitch = 1, pan = 0.5f, gap = 0.06f, phase = 0, grain = 0,
+                  body = 0, body2 = 0, tex = 0; int surface = 0; Svf f; };
+
+    uint32_t rng_ = 0x9e3779b9u;
+    float white() { rng_ ^= rng_ << 13; rng_ ^= rng_ >> 17; rng_ ^= rng_ << 5; return (rng_ >> 8) * (2.f / 16777216.f) - 1.f; }
+    float uni() { return white() * 0.5f + 0.5f; }
+
+    // smoothed levels (audio thread)
+    float sWind_ = 0, sRain_ = 0, sWater_ = 0, sFlow_ = 0, sFire_ = 0, sBirds_ = 0, sCrickets_ = 0, sDrone_ = 0,
+          sMaster_ = 0;
+    int seenSteps_ = 0, seenThunders_ = 0, seenPlops_ = 0, seenCries_ = 0;
+    // fish plop: a pitched "bloop" falling in pitch, plus a little splash noise
+    struct Plop { float t = -1, gain = 0, pan = 0.5f, phase = 0, f0 = 600; Svf f; } plops_[2];
+    int plopNext_ = 0;
+    // bird cry: hawk = a long falling scream with vibrato; crow = two or three rough caws
+    struct Cry { float t = -1, gain = 0, pan = 0.5f, phase = 0, lp = 0; int kind = 0, notes = 1; Svf f; } cry_;
+    // wind
+    float windLp_[2] = {0, 0}, gust_ = 0.5f, gustTarget_ = 0.5f, gustTimer_ = 0;
+    Svf windBand_[2];
+    // rain
+    float rainHp_[2] = {0, 0}, rainPrev_[2] = {0, 0}, rainLp_[2] = {0, 0};
+    Dropl drops_[16];
+    // water
+    Svf waterBand_[2];
+    float babblePh_[4] = {0, 0, 0, 0}, babbleF_[4] = {3.1f, 5.3f, 7.9f, 11.7f}, waterLp_ = 0;
+    // fire
+    Pop pops_[12];
+    float fireLp_ = 0;
+    // birds, crickets, drone
+    Chirp birds_[2];
+    float birdWait_[2] = {1.f, 2.5f};
+    float cricketT_ = 0, cricketPh_[2] = {0, 0};
+    float dronePh_[2] = {0, 0}, droneLp_ = 0, droneLp2_ = 0;
+    // thunder
+    float thunderT_ = -1, thunderGain_ = 1, thunderLp_ = 0, thunderLp2_ = 0, rollPh_ = 0;
+    float masterLp_[2] = {0, 0};
+    // footsteps
+    Step steps_[3];
+    int stepNext_ = 0, stepFoot_ = 0;
+
+    void* stream_ = nullptr;  // AAudioStream* on Android
+    std::atomic<bool> restart_{false}, paused_{false};
+    int rate_ = 48000;
+    void open();
+    void triggerStep(int surface, float gain);
+};
+
+}  // namespace ash

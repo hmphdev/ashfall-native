@@ -1,0 +1,914 @@
+"""Anime character generator: one VRM base body -> many distinct characters from short recipes.
+
+A recipe picks proportions, a pose, an expression (the base's own blendshapes), skin/eye/hair/outfit
+palettes, procedural face details (iris style, blush, freckles, scars), a hair cut (length, ponytail,
+bun), extra garments (skirt, scarf) and damage (blood). The result is a posed, static mesh in the
+engine layout plus its texture layers. The vertex wind byte carries the head weight (head turns), the
+colour alpha the upper-body weight (breathing; characters have no metal) and the normal's w the
+ink-outline width (0 for eyes, brows and other face decals).
+
+Base body: pixiv's VRM1_Constraint_Twist_Sample (VRM Public License 1.0: modification and
+redistribution allowed, violent use allowed, no credit required).
+"""
+import io
+import json
+import math
+import struct
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFilter
+
+from common import LAYER_SIZE, Layer, Mesh, fetch
+
+BASE_URL = ("https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/"
+            "VRM1_Constraint_Twist_Sample/vrm/VRM1_Constraint_Twist_Sample.vrm")
+CT = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+NC = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
+NO_OUTLINE = ("EyeIris", "EyeWhite", "EyeHighlight", "FaceEyeline", "FaceBrow", "FaceMouth")
+
+
+def hex2(c):
+    if not isinstance(c, str):
+        return list(c)
+    c = c.lstrip("#")
+    return [int(c[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+
+
+def _rot(axis, deg):
+    a = np.asarray(axis, float)
+    a /= np.linalg.norm(a)
+    t = math.radians(deg)
+    c, s = math.cos(t), math.sin(t)
+    C = 1 - c
+    x, y, z = a
+    M = np.eye(4)
+    M[:3, :3] = [[c + x * x * C, x * y * C - z * s, x * z * C + y * s],
+                 [y * x * C + z * s, c + y * y * C, y * z * C - x * s],
+                 [z * x * C - y * s, z * y * C + x * s, c + z * z * C]]
+    return M
+
+
+def _quat(q):
+    x, y, z, w = q
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+class Vrm:
+    """Minimal VRM 1.0 (glTF binary) reader: skinned primitives, morph targets, node hierarchy, images."""
+
+    def __init__(self, path):
+        d = open(path, "rb").read()
+        jl = struct.unpack("<I", d[12:16])[0]
+        self.d, self.J, self.bin = d, json.loads(d[20:20 + jl]), 20 + jl + 8
+        J = self.J
+        self.nodes = J["nodes"]
+        self.parent = [-1] * len(self.nodes)
+        for i, n in enumerate(self.nodes):
+            for c in n.get("children", []):
+                self.parent[c] = i
+        self.local = []
+        for n in self.nodes:
+            T, R, S = np.eye(4), np.eye(4), np.diag(list(n.get("scale", [1, 1, 1])) + [1])
+            T[:3, 3] = n.get("translation", [0, 0, 0])
+            R[:3, :3] = _quat(n.get("rotation", [0, 0, 0, 1]))
+            self.local.append(np.array(n["matrix"]).reshape(4, 4).T if "matrix" in n else T @ R @ S)
+        self.order = []
+
+        def visit(i):
+            self.order.append(i)
+            for c in self.nodes[i].get("children", []):
+                visit(c)
+        for r in J["scenes"][0]["nodes"]:
+            visit(r)
+        self.rest = [None] * len(self.nodes)
+        for i in self.order:
+            p = self.parent[i]
+            self.rest[i] = self.local[i] if p < 0 else self.rest[p] @ self.local[i]
+        self.bones = {k: v["node"] for k, v in J["extensions"]["VRMC_vrm"]["humanoid"]["humanBones"].items()}
+        self.names = {n.get("name", ""): i for i, n in enumerate(self.nodes)}
+        self.images = [self._image(i) for i in range(len(J["images"]))]
+        self.prims = self._prims()
+
+    def _view(self, bv_i, off0, ctype, count):
+        bv = self.J["bufferViews"][bv_i]
+        return np.frombuffer(self.d, CT[ctype], count=count, offset=self.bin + bv.get("byteOffset", 0) + off0)
+
+    def acc(self, i):
+        a = self.J["accessors"][i]
+        n = NC[a["type"]]
+        if "bufferView" in a:
+            bv = self.J["bufferViews"][a["bufferView"]]
+            dt = np.dtype(CT[a["componentType"]])
+            stride = bv.get("byteStride", 0) or dt.itemsize * n
+            off = self.bin + bv.get("byteOffset", 0) + a.get("byteOffset", 0)
+            raw = np.frombuffer(self.d, np.uint8, count=stride * (a["count"] - 1) + dt.itemsize * n, offset=off)
+            arr = np.lib.stride_tricks.as_strided(raw, (a["count"], dt.itemsize * n), (stride, 1)).copy()
+            arr = arr.view(dt).reshape(a["count"], n)
+            if a.get("normalized"):
+                arr = arr.astype(np.float32) / np.iinfo(dt).max
+        else:
+            arr = np.zeros((a["count"], n), CT[a["componentType"]])
+        sp = a.get("sparse")
+        if sp:
+            arr = arr.copy()
+            idx = self._view(sp["indices"]["bufferView"], sp["indices"].get("byteOffset", 0),
+                             sp["indices"]["componentType"], sp["count"])
+            val = self._view(sp["values"]["bufferView"], sp["values"].get("byteOffset", 0), a["componentType"],
+                             sp["count"] * n)
+            arr[idx.astype(np.int64)] = val.reshape(-1, n)
+        return arr if n > 1 else arr[:, 0]
+
+    def _image(self, i):
+        bv = self.J["bufferViews"][self.J["images"][i]["bufferView"]]
+        o = self.bin + bv.get("byteOffset", 0)
+        return Image.open(io.BytesIO(self.d[o:o + bv["byteLength"]])).convert("RGB")
+
+    def _prims(self):
+        J = self.J
+        mesh_node = {n["mesh"]: i for i, n in enumerate(self.nodes) if "mesh" in n}
+        out = []
+        for mi, m in enumerate(J["meshes"]):
+            skin = J["skins"][self.nodes[mesh_node[mi]]["skin"]]
+            ibm = self.acc(skin["inverseBindMatrices"]).reshape(-1, 4, 4).transpose(0, 2, 1)
+            names = m.get("extras", {}).get("targetNames") or []
+            for p in m["primitives"]:
+                a = p["attributes"]
+                mat = J["materials"][p["material"]]
+                tex = mat["pbrMetallicRoughness"].get("baseColorTexture", {}).get("index")
+                out.append(dict(
+                    mesh=m.get("name", ""), mat=mat["name"], pos=self.acc(a["POSITION"]).astype(np.float64),
+                    nrm=self.acc(a["NORMAL"]).astype(np.float64), uv=self.acc(a["TEXCOORD_0"]).astype(np.float64),
+                    joints=self.acc(a["JOINTS_0"]).astype(np.int64), weights=self.acc(a["WEIGHTS_0"]).astype(np.float64),
+                    idx=self.acc(p["indices"]).astype(np.int64),
+                    tex=J["textures"][tex]["source"] if tex is not None else None,
+                    targets={n.split(".")[-1]: self.acc(t["POSITION"]).astype(np.float64)
+                             for n, t in zip(names, p.get("targets", [])) if "POSITION" in t},
+                    skin_joints=skin["joints"], ibm=ibm))
+        return out
+
+    def subtree(self, i):
+        out = [i]
+        for c in self.nodes[i].get("children", []):
+            out += self.subtree(c)
+        return out
+
+    def pose(self, ops):
+        """ops: (bone, 4x4) rotations about the bone's posed pivot, applied in order to its whole subtree.
+        `bone` is a humanoid name or a list of node names that pivot together (e.g. sleeve helpers)."""
+        G = [m.copy() for m in self.rest]
+        for bone, M in ops:
+            ids = [self.bones[bone]] if isinstance(bone, str) else [self.names[b] for b in bone if b in self.names]
+            if not ids:
+                continue
+            p = G[ids[0]][:3, 3].copy()
+            T1, T2 = np.eye(4), np.eye(4)
+            T1[:3, 3], T2[:3, 3] = p, -p
+            W = T1 @ M @ T2
+            moved = set()
+            for i in ids:
+                for k in self.subtree(i):
+                    if k not in moved:
+                        G[k] = W @ G[k]
+                        moved.add(k)
+        return G
+
+    def skin(self, pr, G, morph):
+        P = pr["pos"].copy()
+        for name, w in morph.items():
+            t = pr["targets"].get(name)
+            if t is not None:
+                P += t * w
+        mats = np.stack([G[j] @ pr["ibm"][k] for k, j in enumerate(pr["skin_joints"])])
+        W = pr["weights"] / np.maximum(pr["weights"].sum(1, keepdims=True), 1e-8)
+        M = np.einsum("vk,vkij->vij", W, mats[pr["joints"]])
+        out = np.einsum("vij,vj->vi", M, np.concatenate([P, np.ones((len(P), 1))], 1))[:, :3]
+        N = np.einsum("vij,vj->vi", M[:, :3, :3], pr["nrm"])
+        return out, N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-8)
+
+
+# ---------------------------------------------------------------- texture recipes
+
+def tint(img, color, keep=0.0):
+    """Recolour by luminance (keeps the painted shading of the base texture)."""
+    a = np.asarray(img, np.float32) / 255
+    l = (a * [0.299, 0.587, 0.114]).sum(-1, keepdims=True)
+    ref = np.percentile(l, 90) + 1e-3
+    out = np.clip(np.asarray(hex2(color), np.float32) * (l / ref) ** 0.85, 0, 1)
+    return Image.fromarray(((out * (1 - keep) + a * keep) * 255).astype(np.uint8))
+
+
+def flat(color, size=64):
+    return Image.new("RGB", (size, size), tuple(int(c * 255) for c in hex2(color)))
+
+
+def splatter(img, amount, seed, region=(0, 0, 1, 1)):
+    """Blood: splats with satellite drops, drips and smears; darkens towards deep red."""
+    W, H = img.size
+    rng = np.random.default_rng(seed + 99)
+    m = Image.new("L", (W, H), 0)
+    dr = ImageDraw.Draw(m)
+    x0, y0, x1, y1 = region
+    for _ in range(max(1, int(6 * amount))):
+        cx, cy = rng.uniform(x0, x1) * W, rng.uniform(y0, y1) * H
+        r = rng.uniform(0.01, 0.04) * W
+        dr.ellipse([cx - r, cy - r * 0.8, cx + r, cy + r * 0.8], fill=255)
+        for _ in range(int(rng.integers(4, 12))):
+            a, dd, rr = rng.uniform(0, 2 * math.pi), rng.uniform(1.2, 3.2) * r, rng.uniform(0.1, 0.3) * r
+            dr.ellipse([cx + math.cos(a) * dd - rr, cy + math.sin(a) * dd - rr,
+                        cx + math.cos(a) * dd + rr, cy + math.sin(a) * dd + rr], fill=255)
+        if rng.random() < 0.6:
+            dr.line([cx, cy, cx + rng.uniform(-3, 3), cy + rng.uniform(2, 6) * r], fill=230, width=max(2, int(r * 0.25)))
+        if rng.random() < 0.4:  # smear
+            ang = rng.uniform(0, math.pi)
+            for k in range(8):
+                t = k / 7
+                dr.ellipse([cx + math.cos(ang) * r * 4 * t - r * 0.5, cy + math.sin(ang) * r * 4 * t - r * 0.3,
+                            cx + math.cos(ang) * r * 4 * t + r * 0.5, cy + math.sin(ang) * r * 4 * t + r * 0.3],
+                           fill=int(150 * (1 - t)))
+    m = m.filter(ImageFilter.GaussianBlur(1.0))
+    a = np.asarray(img.convert("RGB"), np.float32) / 255
+    k = (np.asarray(m, np.float32) / 255)[..., None] * 0.92
+    blood = np.array([0.42, 0.03, 0.04]) * (0.7 + 0.3 * a.mean(-1, keepdims=True))
+    return Image.fromarray((np.clip(a * (1 - k) + blood * k, 0, 1) * 255).astype(np.uint8))
+
+
+def draw_iris(base, colors, style):
+    """Procedural anime iris in the base's EyeIris layout: gradient, radial streaks, limbal ring,
+    pupil (round, slit or none), lash shadow."""
+    W, H = base.size
+    src = np.asarray(base, np.float32)
+    mask = src.sum(-1) > 40
+    ys, xs = np.nonzero(mask)
+    c1, c2 = np.array(hex2(colors[0])), np.array(hex2(colors[1]))
+    out = np.zeros((H, W, 3), np.float32)
+    yy, xx = np.mgrid[0:H, 0:W]
+    for side in (xs < W / 2, xs >= W / 2):
+        cx, cy = xs[side].mean(), ys[side].mean()
+        rx, ry = (xs[side].max() - xs[side].min()) / 2, (ys[side].max() - ys[side].min()) / 2
+        r = np.sqrt(((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2)
+        t = np.clip((yy - (cy - ry)) / (2 * ry), 0, 1)[..., None]
+        col = c1 * (1 - t) + c2 * t
+        col = col * (0.55 + 0.45 * np.clip(r, 0, 1))[..., None] ** 0.6
+        col = col * (0.88 + 0.12 * np.sin(np.arctan2(yy - cy, xx - cx) * 22))[..., None]
+        col = col * np.where(r > 0.86, 0.35, 1.0)[..., None]
+        if style == "slit":
+            pupil = (np.abs(xx - cx) / rx < 0.12) & (r < 0.8)
+        elif style == "none":
+            pupil = np.zeros_like(r, bool)
+        else:
+            pupil = r < 0.38
+        col = np.where(pupil[..., None], c2 * 0.12, col)
+        col = col * np.where(t[..., 0] < 0.28, 0.55 + 0.45 * t[..., 0] / 0.28, 1.0)[..., None]
+        out = np.where((r < 1.0)[..., None], col, out)
+    return Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8))
+
+
+def face_texture(base, skin, blush=0.0, freckles=False, scar=False, blood=0.0, seed=0, paint=None):
+    img = tint(base, skin).convert("RGBA")
+    W, H = img.size
+    rng = np.random.default_rng(seed)
+    over = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(over)
+    if blush:
+        for cx in (0.30, 0.70):
+            for k in range(14):
+                r = 70 - k * 4
+                dr.ellipse([cx * W - r * 1.4, 0.53 * H - r * 0.7, cx * W + r * 1.4, 0.53 * H + r * 0.7],
+                           fill=(235, 110, 120, int(9 * blush)))
+        for cx in (0.27, 0.33, 0.67, 0.73):
+            dr.line([cx * W - 10, 0.535 * H + 6, cx * W + 4, 0.52 * H], fill=(220, 90, 100, int(110 * blush)), width=3)
+    if freckles:
+        for _ in range(40):
+            x, y = rng.uniform(0.25, 0.75), rng.uniform(0.5, 0.58)
+            if 0.43 < x < 0.57:
+                continue
+            dr.ellipse([x * W - 2, y * H - 2, x * W + 2, y * H + 2], fill=(150, 90, 70, 120))
+    if scar:
+        dr.line([0.66 * W, 0.40 * H, 0.74 * W, 0.62 * H], fill=(170, 80, 80, 200), width=6)
+        dr.line([0.66 * W, 0.40 * H, 0.74 * W, 0.62 * H], fill=(230, 160, 150, 160), width=2)
+        for k in range(5):
+            t = 0.2 + k * 0.15
+            x, y = 0.66 + 0.08 * t, 0.40 + 0.22 * t
+            dr.line([x * W - 9, y * H + 3, x * W + 9, y * H - 3], fill=(170, 80, 80, 170), width=3)
+    if paint:  # war paint / tattoo stripes under the eyes
+        col = tuple(int(c * 255) for c in hex2(paint)) + (210,)
+        for cx in (0.3, 0.7):
+            for k in range(2):
+                dr.line([cx * W - 30, (0.56 + k * 0.03) * H, cx * W + 30, (0.58 + k * 0.03) * H], fill=col, width=7)
+    img = Image.alpha_composite(img, over.filter(ImageFilter.GaussianBlur(1.2))).convert("RGB")
+    if blood:
+        img = splatter(img, blood, seed, region=(0.15, 0.35, 0.85, 0.8))
+    return img
+
+
+# ---------------------------------------------------------------- procedural garments and hair pieces
+
+def tube(path, radii, segs=10):
+    path = np.asarray(path, float)
+    P, N, I, UV = [], [], [], []
+    length = 0.0
+    for i, p in enumerate(path):
+        dd = path[min(i + 1, len(path) - 1)] - path[max(i - 1, 0)]
+        dd /= np.linalg.norm(dd)
+        up = np.array([0, 0, 1.0]) if abs(dd[2]) < 0.9 else np.array([1.0, 0, 0])
+        s = np.cross(dd, up)
+        s /= np.linalg.norm(s)
+        u = np.cross(s, dd)
+        if i:
+            length += np.linalg.norm(path[i] - path[i - 1])
+        for k in range(segs + 1):
+            a = k / segs * 2 * math.pi
+            n = s * math.cos(a) + u * math.sin(a)
+            P.append(p + n * radii[i])
+            N.append(n)
+            UV.append((k / segs, length * 4))
+    for i in range(len(path) - 1):
+        for k in range(segs):
+            a, b = i * (segs + 1) + k, i * (segs + 1) + k + 1
+            I += [a, a + segs + 1, b, b, a + segs + 1, b + segs + 1]
+    return np.array(P), np.array(N), np.array(UV), np.array(I)
+
+
+def ellipsoid(center, radii, seg=14, wobble=0.06):
+    P, N, UV, I = [], [], [], []
+    for i in range(seg + 1):
+        th = i / seg * math.pi
+        for k in range(seg + 1):
+            ph = k / seg * 2 * math.pi
+            n = np.array([math.sin(th) * math.cos(ph), math.cos(th), math.sin(th) * math.sin(ph)])
+            P.append(center + n * np.asarray(radii) * (1 + wobble * math.sin(ph * 6 + th * 3)))
+            N.append(n)
+            UV.append((k / seg, i / seg))
+    for i in range(seg):
+        for k in range(seg):
+            a = i * (seg + 1) + k
+            I += [a, a + 1, a + seg + 1, a + 1, a + seg + 2, a + seg + 1]
+    return np.array(P), np.array(N), np.array(UV), np.array(I)
+
+
+def skirt(waist_y, hem_y, rw, rh, cz, folds=9):
+    rings, A = 10, 40
+    P, N, UV, I = [], [], [], []
+    for i in range(rings + 1):
+        t = i / rings
+        y = waist_y + (hem_y - waist_y) * t
+        for k in range(A + 1):
+            a = k / A * 2 * math.pi
+            r = (rw + (rh - rw) * t ** 0.8) * (1 + 0.07 * t * math.sin(a * folds))
+            P.append([math.sin(a) * r, y, cz + math.cos(a) * r * 0.85])
+            N.append([math.sin(a), 0.2, math.cos(a)])
+            UV.append((k / A * 3, t * 2))
+    for i in range(rings):
+        for k in range(A):
+            a = i * (A + 1) + k
+            I += [a, a + 1, a + A + 1, a + 1, a + A + 2, a + A + 1]
+    return np.array(P), np.array(N, float), np.array(UV), np.array(I)
+
+
+def _subtree_weights(v, bone_names):
+    """Per primitive: how much each vertex follows the subtrees of these humanoid bones (0..1)."""
+    nodes = set()
+    for b in bone_names:
+        if b in v.bones:
+            nodes |= set(v.subtree(v.bones[b]))
+    for pr in v.prims:
+        hj = np.array([j in nodes for j in pr["skin_joints"]])
+        yield pr, (pr["weights"] * hj[pr["joints"]]).sum(1) / np.maximum(pr["weights"].sum(1), 1e-8)
+
+
+def _set_body_ref(out, pieces):
+    """pieces: [(posed points, upper-body weights)] of the base body."""
+    from scipy.spatial import cKDTree
+    out.body_ref = (cKDTree(np.concatenate([p for p, _ in pieces])), np.concatenate([w for _, w in pieces]))
+
+
+class _Out:
+    """One character's output: engine mesh + texture layers + preview draw items."""
+
+    def __init__(self, name):
+        self.name, self.mesh, self.layers, self.items = name, Mesh(name), {}, []
+        self.body_ref = None  # (points, upper-body weights) of the base body, for generated pieces
+
+    def layer(self, lname, img):
+        if lname not in self.layers:
+            a = np.asarray(img.convert("RGB").resize((LAYER_SIZE, LAYER_SIZE), Image.LANCZOS), np.float32) / 255
+            self.layers[lname] = Layer(lname, a, np.ones((LAYER_SIZE, LAYER_SIZE), np.float32))
+        return lname
+
+    def emit(self, P, N, UV, I, lname, img, color, head_w, outline, face=False, preview=None, body_w=None):
+        """color: hex string or per-vertex (n, 3) sRGB array. preview: an already-coloured image for
+        the preview renderer (the engine gets the neutral layer + vertex colour instead)."""
+        self.layer(lname, img)
+        # wind every triangle to face along its normals: back-face culling and the inverted-hull
+        # outline both depend on it (the base mesh already is; generated pieces may not be)
+        tri = np.asarray(I).reshape(-1, 3).copy()
+        fn = np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]])
+        flip = (fn * (N[tri[:, 0]] + N[tri[:, 1]] + N[tri[:, 2]])).sum(1) < 0
+        tri[flip] = tri[flip][:, [0, 2, 1]]
+        I = tri.reshape(-1)
+        col = np.asarray(color, float) if np.ndim(color) == 2 else np.tile(np.asarray(hex2(color)), (len(P), 1))
+        if body_w is None:  # generated pieces follow the body part they sit on
+            body_w = self.body_ref[1][self.body_ref[0].query(P)[1]] if self.body_ref else np.zeros(len(P))
+        self.mesh.add(P, N, UV, I, lname, color=col, rough=1.0, wind=np.clip(head_w, 0, 1),
+                      metal=np.clip(body_w, 0, 1), outline=1.0 if outline else 0.0)
+        self.items.append(dict(P=P, N=N, UV=UV, I=I, img=img if preview is None else preview,
+                               C=col if preview is None else np.ones_like(col), outline=outline, face=face))
+
+    def finish(self, height):
+        """Scale about the feet, feet on the ground."""
+        lo = min(p[0]["p"][:, 1].min() for p in self.mesh.parts)
+        for v_, _ in self.mesh.parts:
+            v_["p"][:, 1] -= lo
+            v_["p"] *= height
+        for it in self.items:
+            it["P"] = (it["P"] - [0, lo, 0]) * height
+        print(f"  character {self.name}: {self.mesh.tris()} tris, {len(self.layers)} layers")
+        return self.mesh, self.layers, self.items
+
+
+# ---------------------------------------------------------------- the generator
+
+class Generator:
+    def __init__(self):
+        self.vrm = Vrm(fetch(BASE_URL, "vrm/VRM1_Constraint_Twist_Sample.vrm"))
+        v = self.vrm
+        # clothes copy their skin weights from the nearest body vertex, so they move exactly with
+        # the skin under them when posed (the base's own cloth bones only suit its T-pose)
+        from scipy.spatial import cKDTree
+        body = next(pr for pr in v.prims if pr["mat"].startswith("Body"))
+        tree = cKDTree(body["pos"])
+        body_nodes = np.array(body["skin_joints"])
+        for pr in v.prims:
+            if pr["mat"].startswith(("Tops", "Bottoms", "Shoes")):
+                _, nn = tree.query(pr["pos"])
+                remap = {n: k for k, n in enumerate(pr["skin_joints"])}
+                missing = [n for n in body_nodes if n not in remap]
+                if missing:  # extend this primitive's joint list with the body's joints
+                    skin_nodes = list(pr["skin_joints"]) + missing
+                    pr["ibm"] = np.concatenate([pr["ibm"], body["ibm"][[list(body_nodes).index(n) for n in missing]]])
+                    pr["skin_joints"] = skin_nodes
+                    remap = {n: k for k, n in enumerate(skin_nodes)}
+                pr["joints"] = np.vectorize(lambda j: remap[body_nodes[j]])(body["joints"][nn])
+                pr["weights"] = body["weights"][nn]
+        for pr, w in _subtree_weights(v, ("upperChest", "chest")):
+            pr["body_w"] = w
+        head_nodes = set(v.subtree(v.bones["head"]))
+        self.head_joint = {}
+        for pr in v.prims:
+            hj = np.array([j in head_nodes for j in pr["skin_joints"]])
+            pr["head_w"] = (pr["weights"] * hj[pr["joints"]]).sum(1) / np.maximum(pr["weights"].sum(1), 1e-8)
+
+    def build(self, name, r):
+        """Returns (Mesh, {layer name: Layer}, preview items) for one recipe."""
+        if r.get("base") == "seed":
+            self.seed = getattr(self, "seed", None) or SeedGenerator()
+            return self.seed.build(name, r)
+        v = self.vrm
+        hs = r.get("head", 1.0)
+        arm = r.get("arm_down", 68)
+        sleeves = lambda s: [f"J_Bip_{s}_UpperArm", f"J_Aim_{s}_TopsUpperArm", f"J_Roll_{s}_UpperArm"]
+        # the shoulder takes part of the swing so the shirt's shoulder seam doesn't tear open
+        ops = [("leftShoulder", _rot([0, 0, 1], -arm * 0.22)), ("rightShoulder", _rot([0, 0, 1], arm * 0.22)),
+               (sleeves("L"), _rot([0, 0, 1], -arm * 0.78) @ _rot([1, 0, 0], -6)),
+               (sleeves("R"), _rot([0, 0, 1], arm * 0.78) @ _rot([1, 0, 0], -6)),
+               ("leftLowerArm", _rot([0, 1, 0], -18 - r.get("elbow", 0))),
+               ("rightLowerArm", _rot([0, 1, 0], 18 + r.get("elbow", 0))),
+               ("spine", _rot([1, 0, 0], r.get("lean", 0))),
+               ("head", _rot([1, 0, 0], r.get("tilt", 0)) @ _rot([0, 1, 0], r.get("turn", 0)) @ np.diag([hs, hs, hs, 1]))]
+        G = v.pose(ops)
+        morph = r.get("morph", {})
+
+        # textures
+        T = {}
+        im = v.images
+        T[0] = tint(im[0], r["skin"])
+        T[9] = face_texture(im[9], r["skin"], **r.get("face", {}))
+        T[8] = draw_iris(im[8], r["eyes"], r.get("iris", "round"))
+        T[13] = tint(im[13], r["brow"])
+        T[15] = tint(im[15], r["hair"])
+        T[5] = tint(im[5], r["hair"])
+        T[4] = tint(im[4], r["top"])
+        T[2] = tint(im[2], r["bottom"], keep=0.0) if r.get("bottom_tex", True) else flat(r["bottom"])
+        T[3] = tint(im[3], r["shoes"])
+        if r.get("blood"):
+            T[4] = splatter(T[4], r["blood"], 4)
+            T[2] = splatter(T[2], r["blood"], 2)
+            T[0] = splatter(T[0], r["blood"] * 0.6, 7, region=(0, 0.5, 1, 1))
+        tops_white = im[4]
+        cloth = tint(tops_white, "#ffffff")  # shared neutral cloth: colour comes from the vertices
+
+        out = _Out(name)
+
+        def emit(P, N, UV, I, img, key, head_w, outline, smooth_face=False, color="#ffffff", body_w=None):
+            if isinstance(key, int):
+                lname, limg, color = target(key, img)
+                out.emit(P, N, UV, I, lname, limg, color, head_w, outline, smooth_face, preview=img, body_w=body_w)
+            else:
+                out.emit(P, N, UV, I, key, img, color, head_w, outline, smooth_face, body_w=body_w)
+
+        # Texture sharing: tinted pieces use one neutral (greyscale) base layer shared by every character
+        # and take their colour from the vertices; only faces, irises and blood-damaged pieces are unique.
+        unique = {9, 8} | ({0, 4, 2} if r.get("blood") else set())
+        tint_of = {0: r["skin"], 13: r["brow"], 15: r["hair"], 5: r["hair"], 4: r["top"], 2: r["bottom"], 3: r["shoes"]}
+
+        def target(key, img):
+            """(layer name, layer image, vertex colour) for a texture key of the base."""
+            if key in unique:
+                return f"{name}_t{key}", img, "#ffffff"
+            if key in tint_of:
+                return f"anime_t{key}", tint(im[key], "#ffffff"), tint_of[key]
+            return f"anime_t{key}", im[key], "#ffffff"
+
+        head_c = G[v.bones["head"]][:3, 3] + np.array([0, 0.07 * hs, 0.01])
+        # body triangles hidden under clothing are dropped (about a third of the body)
+        from scipy.spatial import cKDTree
+        cloth_P = np.concatenate([v.skin(pr, G, morph)[0] for pr in v.prims if pr["mat"].startswith(("Tops", "Bottoms", "Shoes"))])
+        cloth_tree = cKDTree(cloth_P)
+        hem = r["skirt"][0] if r.get("skirt") else None
+        hip_y = G[v.bones["hips"]][1, 3]
+        cut = r.get("hair_cut")  # hair ends at this many metres below the head pivot (None = as modelled)
+        ref = []
+        for pr in v.prims:
+            if pr["mat"].startswith("HairBack") and r.get("hair_back") is False:
+                continue
+            P, N = v.skin(pr, G, morph)
+            if pr["mat"].startswith(("Hair", "HairBack")) and cut is not None:
+                # shorter cuts: everything below the line is gathered up into a soft bob
+                y0 = G[v.bones["head"]][1, 3] - cut
+                below = P[:, 1] < y0
+                P[below, 1] = y0 - (y0 - P[below, 1]) * 0.12
+                inward = P[below] - head_c
+                inward[:, 1] = 0
+                P[below] -= inward * 0.18
+            face = pr["mat"].startswith(("Face_", "FaceMouth"))
+            if face:  # anime faces shade as a smooth ball, not by their actual creases
+                sph = P - head_c
+                sph /= np.linalg.norm(sph, axis=1, keepdims=True)
+                N = sph * 0.75 + N * 0.25
+                N /= np.linalg.norm(N, axis=1, keepdims=True)
+            img = T.get(pr["tex"], im[pr["tex"]])
+            uv = pr["uv"]
+            idx = pr["idx"]
+            if pr["mat"].startswith("Body"):
+                dist, _ = cloth_tree.query(P)
+                hidden = dist < 0.012
+                if hem is not None:
+                    hc = G[v.bones["hips"]][:3, 3]
+                    inside = np.hypot(P[:, 0] - hc[0], P[:, 2] - hc[2]) < 0.15
+                    hidden |= (P[:, 1] > hem + 0.04) & (P[:, 1] < hip_y) & inside
+                tri = idx.reshape(-1, 3)
+                idx = tri[~hidden[tri].all(1)].reshape(-1)
+            emit(P, N, uv, idx, img, pr["tex"], pr["head_w"], not pr["mat"].startswith(NO_OUTLINE), face,
+                 body_w=pr["body_w"])
+            ref.append((P, pr["body_w"]))
+        _set_body_ref(out, ref)
+
+        hair_img = T[15]
+        hair_P = np.concatenate([v.skin(pr, G, morph)[0] for pr in v.prims if pr["mat"].startswith("Hair_")])
+        top_y, back_z = hair_P[:, 1].max(), hair_P[:, 2].min()
+        if r.get("ponytail"):
+            L = r["ponytail"]
+            root = np.array([0, top_y - 0.09 * hs, back_z - 0.012])
+            pts = [root + np.array([0.03 * t * t * r.get("sway", 0), -L * t, -0.07 * math.sin(t * math.pi * 0.7) - 0.03 * t])
+                   for t in np.linspace(0, 1, 14)]
+            rad = [0.045 * hs * (1 - 0.7 * t) * (1 + 0.3 * math.sin(t * math.pi)) for t in np.linspace(0, 1, 14)]
+            P, N, UV, I = tube(pts, rad, 12)
+            emit(P, N, UV * [1, 0.5], I, hair_img, 15, np.ones(len(P)), True)
+            P, N, UV, I = ellipsoid(root + np.array([0, 0, 0.005]), [0.03, 0.02, 0.03], 8, 0)
+            emit(P, N, UV, I, flat("#ffffff"), "anime_white", np.ones(len(P)), True, color=r.get("tie", "#7a2d2d"))
+        if r.get("bun"):
+            c = np.array([0, top_y - 0.12 * hs, back_z - 0.025])
+            P, N, UV, I = ellipsoid(c, np.array([0.065, 0.055, 0.058]) * hs)
+            emit(P, N, UV, I, hair_img, 15, np.ones(len(P)), True)
+        if r.get("skirt"):
+            hem, width, color = r["skirt"]
+            hipy = G[v.bones["hips"]][1, 3]
+            P, N, UV, I = skirt(hipy + 0.07, hem, 0.15, width, G[v.bones["hips"]][2, 3])
+            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=color)
+        if r.get("scarf"):
+            nk = G[v.bones["neck"]][:3, 3]
+            for k, (dy, rr) in enumerate(((-0.018, 0.016), (0.006, 0.014))):
+                pts = [nk + np.array([math.sin(a) * (0.066 - 0.004 * k), dy + 0.01 * math.cos(a + k),
+                                      math.cos(a) * (0.062 - 0.004 * k) + 0.008]) for a in np.linspace(0, 2 * math.pi, 29)]
+                P, N, UV, I = tube(pts, [rr] * len(pts), 8)
+                emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"])
+            tail = [nk + np.array([0.035 + 0.004 * t, -0.03 - 0.055 * t, 0.075 + 0.006 * t]) for t in range(6)]
+            P, N, UV, I = tube(tail, list(np.linspace(0.015, 0.012, 6)), 8)
+            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"])
+        if r.get("cloak"):
+            # a hooded cloak: a cone from the shoulders, open at the front, down to the knees
+            nk = G[v.bones["neck"]][:3, 3]
+            col, hem = r["cloak"]
+            rings, A = 9, 36
+            P, N, UV, I = [], [], [], []
+            for i in range(rings + 1):
+                t = i / rings
+                y = nk[1] - 0.03 - (nk[1] - hem) * t
+                for k in range(A + 1):
+                    a = -0.8 * math.pi + k / A * 1.6 * math.pi  # leaves the front open
+                    rr = 0.1 + 0.22 * t ** 0.7 + 0.015 * math.sin(a * 7) * t
+                    P.append([math.sin(a + math.pi) * rr, y, nk[2] + math.cos(a + math.pi) * rr * 0.8 - 0.01])
+                    N.append([math.sin(a + math.pi), 0.25, math.cos(a + math.pi)])
+                    UV.append((k / A * 3, t * 2))
+            for i in range(rings):
+                for k in range(A):
+                    a = i * (A + 1) + k
+                    I += [a, a + 1, a + A + 1, a + 1, a + A + 2, a + A + 1]
+            if r.get("blood"):
+                img, key, c = splatter(tint(tops_white, col), r["blood"], 11), f"{name}_cloak", "#ffffff"
+            else:
+                img, key, c = cloth, "anime_cloth", col
+            emit(np.array(P), np.array(N, float), np.array(UV), np.array(I), img, key, np.zeros(len(P)), True, color=c)
+
+        return out.finish(r.get("height", 1.0))
+
+
+# ---------------------------------------------------------------- second base: Seed-san (male)
+
+SEED_URL = "https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/Seed-san/vrm/Seed-san.vrm"
+# Seed-san's clothes atlas (1024 px): the front panel of the tunic, which becomes a blazer front
+SEED_FRONT = dict(neck=(370, 147), left=(303, 134), right=(437, 134), tip=(370, 262), panel=(140, 470, 262, 492),
+                  badge=(418, 182))
+
+
+def _islands(idx, n):
+    """Connected components of a triangle list (UV seams split vertices, so these are UV islands)."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    tri = idx.reshape(-1, 3)
+    a = np.concatenate([tri[:, 0], tri[:, 1], tri[:, 2]])
+    b = np.concatenate([tri[:, 1], tri[:, 2], tri[:, 0]])
+    _, lab = connected_components(coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n)), directed=False)
+    return lab
+
+
+def blazer_texture(base, pr, r):
+    """Seed-san's tunic atlas -> blazer over a shirt and tie, trousers below, painted in UV space.
+    Each UV island is classed by its bind-pose position (trousers / shirt collar / blazer)."""
+    blazer, trousers, shirt = r["top"], r["bottom"], r.get("shirt", "#f3f0ea")
+    trim, tie = r.get("trim", "#d6a845"), r.get("tie", "#2d4f8e")
+    rgb = lambda c: tuple(int(x * 255) for x in hex2(c))
+    W, H = base.size
+    a = np.asarray(base, np.float32) / 255
+    l = (a * [0.299, 0.587, 0.114]).sum(-1)
+    piping = (a[..., 2] > a[..., 0] + 0.15)  # the base's blue trims and badge become gold piping
+    shade = 0.62 + 0.38 * np.clip(l / np.percentile(l, 90), 0, 1)  # keeps folds, lifts the dark belt
+    # the front panel loses its small printed details (a badge) but keeps the broad folds
+    y0, y1, x0, x1 = SEED_FRONT["panel"]
+    shade[y0:y1, x0:x1] = np.asarray(Image.fromarray((shade[y0:y1, x0:x1] * 255).astype(np.uint8))
+                                     .filter(ImageFilter.MedianFilter(15)), np.float32) / 255
+    lab = _islands(pr["idx"], len(pr["pos"]))
+    tri = pr["idx"].reshape(-1, 3)
+    cls = Image.new("L", (W, H), 0)  # 0 blazer, 1 trousers
+    dr = ImageDraw.Draw(cls)
+    for k in np.unique(lab):
+        p = pr["pos"][lab == k]
+        c = p.mean(0)
+        kind = 1 if c[1] < 0.66 else 0
+        if kind:
+            for t in tri[lab[tri[:, 0]] == k]:
+                dr.polygon([(pr["uv"][j, 0] * W, pr["uv"][j, 1] * H) for j in t], fill=kind, outline=kind)
+    cls = np.asarray(cls.filter(ImageFilter.MaxFilter(5)))
+    pal = np.array([hex2(blazer), hex2(trousers)], np.float32)
+    out = pal[cls] * shade[..., None]
+    out[piping & (cls == 0)] = np.array(hex2(trim)) * shade[piping & (cls == 0)][:, None]
+    out[piping & (cls == 1)] = np.array(hex2(trousers)) * 0.8
+    img = Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8))
+    dr = ImageDraw.Draw(img)
+    f = SEED_FRONT
+    nx, ny = f["neck"]
+    (lx, ly), (rx, ry), (tx, ty) = f["left"], f["right"], f["tip"]
+    # lapels: a darker fold either side of the opening, gold piping on the edge
+    lap = tuple(int(c * 0.72) for c in rgb(blazer))
+    dr.polygon([(lx - 26, ly - 2), (lx, ly), (tx, ty), (tx, ty + 34)], fill=lap)
+    dr.polygon([(rx + 26, ry - 2), (rx, ry), (tx, ty), (tx, ty + 34)], fill=lap)
+    dr.polygon([(lx, ly), (rx, ry), (tx, ty)], fill=rgb(shirt))
+    for p0, p1 in (((lx, ly), (tx, ty)), ((rx, ry), (tx, ty)), ((lx - 26, ly - 2), (tx, ty + 34)),
+                   ((rx + 26, ry - 2), (tx, ty + 34))):
+        dr.line([p0, p1], fill=rgb(trim), width=5)
+    dr.polygon([(nx - 9, ny - 12), (nx + 9, ny - 12), (nx + 11, ty - 8), (nx, ty + 4), (nx - 11, ty - 8)], fill=rgb(tie))
+    for y in (ty + 50, ty + 110):  # buttons
+        dr.ellipse([nx - 6, y - 6, nx + 6, y + 6], fill=rgb(trim))
+    bx, by = f["badge"]  # the base's raised chest badge maps here: it becomes a gold pin
+    dr.ellipse([bx - 13, by - 9, bx + 13, by + 9], fill=rgb(trim))
+    return img
+
+
+def _smooth(P, idx, sel, iters=12):
+    """Laplacian smoothing of the selected vertices (melts toes into a shoe)."""
+    tri = idx.reshape(-1, 3)
+    n = len(P)
+    from scipy.sparse import coo_matrix
+    a = np.concatenate([tri[:, 0], tri[:, 1], tri[:, 2], tri[:, 1], tri[:, 2], tri[:, 0]])
+    b = np.concatenate([tri[:, 1], tri[:, 2], tri[:, 0], tri[:, 0], tri[:, 1], tri[:, 2]])
+    A = coo_matrix((np.ones(len(a)), (a, b)), shape=(n, n)).tocsr()
+    deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)
+    P = P.copy()
+    for _ in range(iters):
+        avg = (A @ P) / deg[:, None]
+        P[sel] = P[sel] * 0.4 + avg[sel] * 0.6
+    return P
+
+
+def jaw_target(pos, cheek_y, gonion_y, chin_y, gonion_w=0.86, chin_w=0.012, chin_drop=0.008, back_z=-0.05,
+               face_z=0.03):
+    """A morph target for an anime jaw (bind space, face looking along +z): the side of the face runs
+    nearly straight down from the cheekbone to a corner (the gonion) at about mouth level, then a
+    straight line runs to a narrow chin. gonion_w is the jaw width at the corner as a fraction of the
+    cheek width; lower gonion_y and wider gonion_w read older and more masculine."""
+    sel = pos[:, 2] > face_z  # measure the face itself: the ears would make the jaw too wide
+    # the base's own half-width at each height (max |x| per 4 mm slice, smoothed)
+    bins = np.arange(chin_y - 0.02, cheek_y + 0.03, 0.004)
+    w0 = np.array([np.abs(pos[sel & (np.abs(pos[:, 1] - y) < 0.004), 0]).max(initial=0.0) for y in bins])
+    w0 = np.maximum(np.convolve(np.pad(w0, 2, mode="edge"), np.ones(5) / 5, "valid"), 1e-3)
+    cheek_w = np.interp(cheek_y, bins, w0)
+    gw, cw = cheek_w * gonion_w, chin_w
+    new_chin = chin_y - chin_drop
+
+    def target(y):  # the wanted half-width at height y
+        return np.where(y >= cheek_y, np.interp(y, bins, w0),
+               np.where(y >= gonion_y, cheek_w + (gw - cheek_w) * (cheek_y - y) / (cheek_y - gonion_y),
+                        cw + (gw - cw) * np.clip((y - new_chin) / (gonion_y - new_chin), 0, 1)))
+
+    y = pos[:, 1]
+    # the chin drops: points below the gonion stretch down towards the new chin
+    k = np.clip((gonion_y - y) / (gonion_y - chin_y), 0, 1)
+    point = np.exp(-(pos[:, 0] / 0.03) ** 2)
+    ny = y - chin_drop * k * (0.4 + 0.6 * point)
+    scale = target(ny) / np.interp(y, bins, w0)
+    fade = np.clip((pos[:, 2] - back_z) / 0.04, 0, 1) * (y < cheek_y + 0.01)
+    d = np.zeros_like(pos)
+    d[:, 0] = pos[:, 0] * (scale - 1) * fade
+    d[:, 1] = (ny - y) * fade
+    d[:, 2] = 0.004 * k * point * fade  # chin slightly forward
+    return d
+
+
+def recolour_iris(img, color, highlight=True):
+    """Seed-san's faceparts: the two big iris ovals take a new colour (shading kept); optionally drop the
+    painted highlights for a flat, tired stare."""
+    a = np.asarray(img, np.float32) / 255
+    H, W = a.shape[:2]
+    yy, xx = np.mgrid[0:H, 0:W] / np.array([H, W])[:, None, None]
+    inside = np.zeros((H, W), bool)
+    for cx in (0.255, 0.745):
+        inside |= ((xx - cx) / 0.21) ** 2 + ((yy - 0.42) / 0.27) ** 2 < 1
+    l = (a * [0.299, 0.587, 0.114]).sum(-1, keepdims=True)
+    c = np.asarray(hex2(color), np.float32)
+    new = np.clip(c * (0.25 + 1.3 * l), 0, 1)
+    if not highlight:
+        new = np.minimum(new, c * 0.9)
+    out = np.where(inside[..., None], new, a)
+    return Image.fromarray((out * 255).astype(np.uint8))
+
+
+class SeedGenerator:
+    """Recipes on Seed-san, a male base (VRM Public License 1.0; credit: "Seed-san model by
+    VirtualCast, Inc."). Keeps the hair, head, body and tunic; drops the robot arm, backpack and gear."""
+
+    KEEP = {"hair": ("hair",), "head": ("body_bake", "eye"), "wear": ("body_bake", "body_nm", "huku_bake")}
+
+    def __init__(self):
+        self.vrm = Vrm(fetch(SEED_URL, "vrm/Seed-san.vrm"))
+        v = self.vrm
+        head_nodes = set(v.subtree(v.bones["head"]))
+        for pr in v.prims:
+            hj = np.array([j in head_nodes for j in pr["skin_joints"]])
+            pr["head_w"] = (pr["weights"] * hj[pr["joints"]]).sum(1) / np.maximum(pr["weights"].sum(1), 1e-8)
+        for pr, w in _subtree_weights(v, ("upperChest", "chest")):
+            pr["body_w"] = w
+        self.prims = [pr for pr in v.prims if pr["mat"] in self.KEEP.get(pr["mesh"], ())]
+        for pr in self.prims:
+            if pr["mesh"] == "head":
+                pr["targets"]["jaw"] = jaw_target(pr["pos"], cheek_y=1.385, gonion_y=1.338, chin_y=1.30)
+
+    def build(self, name, r):
+        v = self.vrm
+        hs = r.get("head", 1.0)
+        arm = r.get("arm_down", 72)
+        ops = [("leftShoulder", _rot([0, 0, 1], -arm * 0.15)), ("rightShoulder", _rot([0, 0, 1], arm * 0.15)),
+               ("leftUpperArm", _rot([0, 0, 1], -arm * 0.85) @ _rot([1, 0, 0], -5)),
+               ("rightUpperArm", _rot([0, 0, 1], arm * 0.85) @ _rot([1, 0, 0], -5)),
+               ("leftLowerArm", _rot([0, 1, 0], -12 - r.get("elbow", 0))),
+               ("rightLowerArm", _rot([0, 1, 0], 12 + r.get("elbow", 0))),
+               ("spine", _rot([1, 0, 0], r.get("lean", 0))),
+               ("head", _rot([1, 0, 0], r.get("tilt", 0)) @ _rot([0, 1, 0], r.get("turn", 0)) @ np.diag([hs, hs, hs, 1]))]
+        G = v.pose(ops)
+        morph = dict(r.get("morph", {}), jaw=r.get("jaw", 0.0))
+        im = v.images
+        out = _Out(name)
+        hand_nodes = set(v.subtree(v.bones["leftHand"])) | set(v.subtree(v.bones["rightHand"]))
+        hem_y, ankle_y = r.get("trouser_hem", 0.3), 0.085
+        skin, legs, shoes = np.array(hex2(r["skin"])), np.array(hex2(r["bottom"])), np.array(hex2(r["shoes"]))
+        head_c = G[v.bones["head"]][:3, 3] + np.array([0, 0.08 * hs, 0.02])
+
+        neutral_skin = np.asarray(im[4], np.float32) / 255
+        # the gloves are painted dark navy in the skin atlas: lift them to skin brightness
+        navy = (neutral_skin[..., 2] > neutral_skin[..., 0] + 0.06) | (neutral_skin.mean(-1) < 0.35)
+        neutral_skin[navy] = np.median(neutral_skin[~navy], axis=0) * (0.92 + 0.08 * neutral_skin[navy].mean(-1, keepdims=True))
+        skin_img = tint(Image.fromarray((neutral_skin * 255).astype(np.uint8)), "#ffffff")
+
+        shirt = np.array(hex2(r.get("shirt", "#f3f0ea")))
+        front, ref = [], []  # chest surface points (for the tie); body weights for generated pieces
+        from scipy.spatial import cKDTree
+        cloth_tree = cKDTree(np.concatenate([v.skin(pr, G, morph)[0] for pr in self.prims if pr["mat"] == "huku_bake"]))
+        for pr in self.prims:
+            P, N = v.skin(pr, G, morph)
+            B = pr["pos"]  # bind pose, for regions
+            mat, uv, idx = pr["mat"], pr["uv"], pr["idx"]
+            if pr["mesh"] == "hair":
+                out.emit(P, N, uv, idx, "seed_hair", tint(im[0], "#ffffff"), r["hair"], pr["head_w"], True,
+                         preview=tint(im[0], r["hair"]), body_w=pr["body_w"])
+            elif mat == "eye":
+                eyes = recolour_iris(im[7], r["eyes"], r.get("highlight", True))
+                out.emit(P, N, uv, idx, f"{name}_eyes", eyes, "#ffffff", pr["head_w"], False, body_w=pr["body_w"])
+            elif mat == "huku_bake":
+                # the straps hanging off the shorts go (anything weighted to the rope bones)
+                rope_j = {k for k, j in enumerate(pr["skin_joints"]) if "rope" in v.nodes[j].get("name", "")}
+                hang = (np.isin(pr["joints"], list(rope_j)) * pr["weights"]).sum(1) > 0.05
+                lab = _islands(idx, len(P))
+                tri = idx.reshape(-1, 3)
+                idx = tri[~np.isin(lab[tri[:, 0]], np.unique(lab[hang]))].reshape(-1)
+                out.emit(P, N, uv, idx, f"{name}_clothes", blazer_texture(im[2], pr, r), "#ffffff", pr["head_w"], True, body_w=pr["body_w"])
+                front.append(P[np.abs(P[:, 0]) < 0.03])
+            else:
+                col = np.tile(skin, (len(P), 1))
+                if pr["mesh"] == "head":  # anime faces shade as a smooth ball, not by their actual creases
+                    sph = P - head_c
+                    sph /= np.linalg.norm(sph, axis=1, keepdims=True)
+                    N = sph * 0.7 + N * 0.3
+                    N /= np.linalg.norm(N, axis=1, keepdims=True)
+                elif mat == "body_nm":  # the forearm sleeves; the hands stay skin
+                    hj = np.array([j in hand_nodes for j in pr["skin_joints"]])
+                    on_hand = (pr["weights"] * hj[pr["joints"]]).sum(1) > 0.5
+                    col[~on_hand] = hex2(r["top"])
+                else:
+                    # the shirt fills the tunic's wide neckline; trousers and shoes over the bare shins and feet
+                    col[(B[:, 1] > 1.1) & (B[:, 1] < 1.275) & (np.abs(B[:, 0]) < 0.17)] = shirt
+                    shin = (B[:, 1] < hem_y) & (B[:, 1] >= ankle_y - 0.02)
+                    foot = B[:, 1] < ankle_y - 0.02
+                    col[shin] = legs
+                    t = np.clip((B[:, 1] - ankle_y) / (hem_y - ankle_y), 0, 1)
+                    P = P + N * (shin * (0.008 + 0.016 * t))[:, None]
+                    for side in (P[:, 0] > 0, P[:, 0] <= 0):  # a simple shoe instead of bare toes (follows nothing)
+                        f = P[foot & side]
+                        lo, hi = f.min(0), f.max(0)
+                        c = (lo + hi) / 2 + [0, 0.004, 0.006]
+                        S, SN, SUV, SI = ellipsoid(c, (hi - lo) / 2 * [1.0, 1.1, 1.0] + 0.004, 16, 0)
+                        S[:, 1] = np.maximum(S[:, 1], lo[1] - 0.004)
+                        out.emit(S, SN, SUV, SI, "anime_white", flat("#ffffff"), r["shoes"], np.zeros(len(S)), True,
+                                 body_w=np.zeros(len(S)))
+                    tri = idx.reshape(-1, 3)
+                    idx = tri[~foot[tri].all(1)].reshape(-1)
+                    front.append(P[(np.abs(P[:, 0]) < 0.03) & (B[:, 1] > 1.1)])
+                    hidden = cloth_tree.query(P)[0] < 0.012  # under the tunic and shorts
+                    tri = idx.reshape(-1, 3)
+                    idx = tri[~hidden[tri].all(1)].reshape(-1)
+                out.emit(P, N, uv, idx, "seed_skin", skin_img, col, pr["head_w"], True, face=pr["mesh"] == "head",
+                     body_w=pr["body_w"])
+            ref.append((P, pr["body_w"]))
+        _set_body_ref(out, ref)
+        if r.get("tie"):  # a ribbon down the chest from the collar, meeting the tie painted on the blazer
+            F = np.concatenate(front)
+            ys = np.linspace(1.272, 1.17, 8)
+            pts = [[0, y, F[np.abs(F[:, 1] - y) < 0.012, 2].max() + 0.004] for y in ys]
+            wid = np.linspace(0.011, 0.014, len(ys))
+            wid[:2] = 0.016  # the knot
+            P = np.array([[x * w, p[1], p[2]] for p, w in zip(pts, wid) for x in (-1, 1)])
+            N = np.tile([0, 0.1, 1.0], (len(P), 1))
+            UV = np.array([[0.5 + x * 0.1, k / 8] for k in range(len(ys)) for x in (-1, 1)])
+            I = np.array([[2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2] for k in range(len(ys) - 1)]).ravel()
+            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r["tie"], np.zeros(len(P)), True)
+            # shirt collar: a ring around the neck base
+            nk = G[v.bones["neck"]][:3, 3]
+            pts = [nk + np.array([math.sin(a) * 0.056, -0.012 + 0.012 * math.cos(a), math.cos(a) * 0.055 + 0.008])
+                   for a in np.linspace(0, 2 * math.pi, 25)]
+            P, N, UV, I = tube(pts, [0.009] * len(pts), 6)
+            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r.get("shirt", "#f3f0ea"), np.zeros(len(P)), True)
+        return out.finish(r.get("height", 1.0))
+
+
+RECIPES = {
+    "mara": dict(skin="#f1cdb5", eyes=("#7b8a5a", "#3d4a2a"), brow="#8f8a86", hair="#c9c4bf", top="#46573e",
+                 bottom="#5a4636", shoes="#3a2c22", bun=True, hair_back=False, hair_cut=0.13,
+                 skirt=(0.06, 0.30, "#6b5640"), scarf="#a8492e", height=1.0, head=0.95, arm_down=63, elbow=28, tilt=-5,
+                 morph={"Fcl_EYE_Natural": 0.6, "Fcl_MTH_Fun": 0.25, "Fcl_BRW_Sorrow": 0.25},
+                 face=dict(blush=0.3, freckles=True)),
+    "pip": dict(skin="#ffe0cf", eyes=("#e2965c", "#8a3f2a"), brow="#a0523d", hair="#e3874f", top="#f1e4c8",
+                bottom="#a1544a", shoes="#6a3b2a", ponytail=0.3, hair_back=False, hair_cut=0.1, height=0.93, head=1.06, tilt=4, turn=-10, arm_down=64,
+                morph={"Fcl_ALL_Joy": 0.85}, face=dict(blush=1.0, freckles=True), tie="#3f6e8c"),
+    "rook": dict(skin="#e9c2a6", eyes=("#c23b3b", "#3b0d12"), brow="#1c1a1f", hair="#232029", top="#2d2a30",
+                 bottom="#3a3238", shoes="#1d1a1c", hair_back=True, height=1.0, head=0.97, blood=1.0, arm_down=74, lean=4, tilt=-7,
+                 cloak=("#3b2f2a", 0.55), morph={"Fcl_BRW_Angry": 0.8, "Fcl_EYE_Angry": 0.6, "Fcl_MTH_Angry": 0.4},
+                 face=dict(scar=True, blood=1.0, seed=3)),
+    "sael": dict(skin="#9b6a4e", eyes=("#f2c14e", "#a8641c"), brow="#e8e4dc", hair="#ecebe6", top="#2f5d6b",
+                 bottom="#2a3340", shoes="#4a3426", iris="slit", ponytail=0.5, hair_back=False, hair_cut=0.16,
+                 height=1.03, head=0.95, turn=12, elbow=12, lean=-2, morph={"Fcl_EYE_Natural": 0.3}, face=dict(blush=0.15, paint="#e8e4dc"),
+                 tie="#c9a34a"),
+    # the quiet transfer student: messy ash-brown hair, half-lidded eyes, navy blazer with gold piping
+    "kai": dict(base="seed", skin="#f3d6c3", eyes="#5d5a6e", hair="#4f4038", top="#2b3550", bottom="#2f3038",
+                shoes="#2c221d", tie="#7e2433", trim="#d1a54a", height=0.98, head=1.0, highlight=False, arm_down=78, tilt=-3, turn=6,
+                morph={"eye_zitome": 0.55, "face_relax": 0.0}),
+}

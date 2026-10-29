@@ -1,0 +1,197 @@
+#include "assets.h"
+
+#include <cstdio>
+#include <cstring>
+
+#include "platform.h"
+
+#if defined(__ANDROID__)
+#include <android/asset_manager.h>
+#endif
+
+namespace ash {
+
+namespace {
+AAssetManager* gManager = nullptr;
+std::string gDirectory = "assets";
+
+struct Reader {
+    const uint8_t* p;
+    const uint8_t* end;
+    bool ok = true;
+    template <typename T>
+    T get() {
+        T v{};
+        if (p + sizeof(T) > end) { ok = false; return v; }
+        std::memcpy(&v, p, sizeof(T));
+        p += sizeof(T);
+        return v;
+    }
+    std::string str() {
+        uint8_t n = get<uint8_t>();
+        if (p + n > end) { ok = false; return {}; }
+        std::string s((const char*)p, n);
+        p += n;
+        return s;
+    }
+};
+}  // namespace
+
+void AssetSource::setAndroidManager(AAssetManager* mgr) { gManager = mgr; }
+void AssetSource::setDirectory(const std::string& dir) { gDirectory = dir; }
+
+bool AssetSource::read(const std::string& name, std::vector<uint8_t>& out) {
+#if defined(__ANDROID__)
+    if (gManager) {
+        AAsset* a = AAssetManager_open(gManager, name.c_str(), AASSET_MODE_BUFFER);
+        if (!a) { ASH_LOGE("asset %s not found", name.c_str()); return false; }
+        out.resize((size_t)AAsset_getLength(a));
+        int n = AAsset_read(a, out.data(), out.size());
+        AAsset_close(a);
+        return n == (int)out.size();
+    }
+#endif
+    std::string path = gDirectory + "/" + name;
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) { ASH_LOGE("asset %s not found", path.c_str()); return false; }
+    std::fseek(f, 0, SEEK_END);
+    out.resize((size_t)std::ftell(f));
+    std::fseek(f, 0, SEEK_SET);
+    size_t n = std::fread(out.data(), 1, out.size(), f);
+    std::fclose(f);
+    return n == out.size();
+}
+
+bool TexturePak::load(const std::string& file) {
+    if (!AssetSource::read(file, blob)) return false;
+    Reader r{blob.data(), blob.data() + blob.size()};
+    char magic[4];
+    for (char& c : magic) c = (char)r.get<uint8_t>();
+    if (std::memcmp(magic, "ASHT", 4) != 0 || r.get<uint32_t>() != 1) { ASH_LOGE("bad texture pak"); return false; }
+    size = (int)r.get<uint32_t>();
+    levels = (int)r.get<uint32_t>();
+    // the header doesn't store the layer count up front: entries run until the first data offset
+    uint32_t firstData = UINT32_MAX;
+    while (r.ok && (uint32_t)(r.p - blob.data()) < firstData) {
+        TextureLayerData L;
+        L.name = r.str();
+        uint32_t flags = r.get<uint32_t>();
+        r.get<uint32_t>();
+        uint32_t ao = r.get<uint32_t>(), al = r.get<uint32_t>(), no = r.get<uint32_t>(), nl = r.get<uint32_t>();
+        if (!r.ok || ao + al > blob.size() || no + nl > blob.size()) { ASH_LOGE("bad texture pak entry"); return false; }
+        firstData = std::min(firstData, ao);
+        L.cutout = flags & 1;
+        // split the mip chains: ETC2 RGBA8 is 16 bytes and EAC RG11 is 16 bytes per 4x4 block
+        uint32_t offA = ao, offN = no;
+        for (int m = 0; m < levels; ++m) {
+            int s = std::max(1, size >> m);
+            uint32_t blocks = (uint32_t)((s + 3) / 4) * (uint32_t)((s + 3) / 4);
+            L.albedoMips.push_back(blob.data() + offA);
+            L.albedoSizes.push_back(blocks * 16);
+            L.normalMips.push_back(blob.data() + offN);
+            L.normalSizes.push_back(blocks * 16);
+            offA += blocks * 16;
+            offN += blocks * 16;
+        }
+        if (offA != ao + al || offN != no + nl) { ASH_LOGE("texture pak size mismatch for %s", L.name.c_str()); return false; }
+        index[L.name] = (int)layers.size();
+        layers.push_back(std::move(L));
+    }
+    ASH_LOGI("textures: %zu layers of %d px (%.1f MB)", layers.size(), size, blob.size() / 1e6);
+    return r.ok;
+}
+
+bool MeshPak::load(const std::string& file, const TexturePak& tex) {
+    std::vector<uint8_t> data;
+    if (!AssetSource::read(file, data)) return false;
+    Reader r{data.data(), data.data() + data.size()};
+    char magic[4];
+    for (char& c : magic) c = (char)r.get<uint8_t>();
+    if (std::memcmp(magic, "ASHM", 4) != 0 || r.get<uint32_t>() != 1) { ASH_LOGE("bad mesh pak"); return false; }
+    uint32_t count = r.get<uint32_t>(), names = r.get<uint32_t>();
+    std::vector<int> remap;
+    std::vector<bool> cut;
+    for (uint32_t i = 0; i < names; ++i) {
+        std::string n = r.str();
+        int slice = tex.find(n);
+        if (slice < 0) { ASH_LOGE("mesh pak references missing texture %s", n.c_str()); slice = 0; }
+        remap.push_back(slice);
+        cut.push_back(tex.layers[slice].cutout);
+    }
+    for (uint32_t i = 0; i < count && r.ok; ++i) {
+        PakMesh m;
+        m.name = r.str();
+        uint32_t nv = r.get<uint32_t>(), ni = r.get<uint32_t>();
+        m.lo = {r.get<float>(), r.get<float>(), r.get<float>()};
+        m.hi = {r.get<float>(), r.get<float>(), r.get<float>()};
+        if (r.p + (size_t)nv * sizeof(Vertex) + (size_t)ni * 4 > r.end) { ASH_LOGE("truncated mesh pak"); return false; }
+        m.verts.resize(nv);
+        std::memcpy(m.verts.data(), r.p, (size_t)nv * sizeof(Vertex));
+        r.p += (size_t)nv * sizeof(Vertex);
+        m.idx.resize(ni);
+        std::memcpy(m.idx.data(), r.p, (size_t)ni * 4);
+        r.p += (size_t)ni * 4;
+        for (auto& v : m.verts) {
+            int l = v.layer < remap.size() ? v.layer : 0;
+            m.cutout = m.cutout || cut[l];
+            v.layer = (uint8_t)remap[l];
+        }
+        index[m.name] = (int)meshes.size();
+        meshes.push_back(std::move(m));
+    }
+    ASH_LOGI("meshes: %zu", meshes.size());
+    return r.ok;
+}
+
+std::vector<const PakMesh*> MeshPak::family(const std::string& prefix) const {
+    std::vector<const PakMesh*> out;
+    for (const auto& m : meshes)
+        // prefix + variant number only: "pine_" is pine_0, pine_1 ... but not pine_far_0
+        if (m.name.compare(0, prefix.size(), prefix) == 0 &&
+            m.name.find_first_not_of("0123456789", prefix.size()) == std::string::npos)
+            out.push_back(&m);
+    return out;
+}
+
+bool SkyData::load(const std::string& file) {
+    std::vector<uint8_t> data;
+    if (!AssetSource::read(file, data)) return false;
+    Reader r{data.data(), data.data() + data.size()};
+    char magic[4];
+    for (char& c : magic) c = (char)r.get<uint8_t>();
+    if (std::memcmp(magic, "ASHS", 4) != 0 || r.get<uint32_t>() != 1) { ASH_LOGE("bad sky %s", file.c_str()); return false; }
+    w = (int)r.get<uint32_t>();
+    h = (int)r.get<uint32_t>();
+    sunAzimuth = r.get<float>();
+    sunElevation = r.get<float>();
+    zenith = {r.get<float>(), r.get<float>(), r.get<float>()};
+    horizon = {r.get<float>(), r.get<float>(), r.get<float>()};
+    size_t expect = (size_t)((w + 3) / 4) * ((h + 3) / 4) * 8;
+    if (!r.ok || (size_t)(r.end - r.p) < expect) { ASH_LOGE("truncated sky %s", file.c_str()); return false; }
+    etc2.assign(r.p, r.p + expect);
+    return true;
+}
+
+void appendMesh(MeshBuilder& mb, const PakMesh& m, const Mat4& xf, Vec3 tint, float windScale) {
+    float nm[9];
+    xf.normalMatrix(nm);
+    uint32_t base = (uint32_t)mb.verts.size();
+    for (Vertex v : m.verts) {
+        Vec3 p = xf.point({v.px, v.py, v.pz});
+        Vec3 n{v.nx / 127.f, v.ny / 127.f, v.nz / 127.f};
+        n = normalize({nm[0] * n.x + nm[3] * n.y + nm[6] * n.z, nm[1] * n.x + nm[4] * n.y + nm[7] * n.z,
+                       nm[2] * n.x + nm[5] * n.y + nm[8] * n.z});
+        v.px = p.x; v.py = p.y; v.pz = p.z;
+        v.nx = (int8_t)std::lround(clampf(n.x, -1, 1) * 127);
+        v.ny = (int8_t)std::lround(clampf(n.y, -1, 1) * 127);
+        v.nz = (int8_t)std::lround(clampf(n.z, -1, 1) * 127);
+        v.r = (uint8_t)clampf(v.r * tint.x + 0.5f, 0, 255);
+        v.g = (uint8_t)clampf(v.g * tint.y + 0.5f, 0, 255);
+        v.b = (uint8_t)clampf(v.b * tint.z + 0.5f, 0, 255);
+        v.wind = (uint8_t)clampf(v.wind * windScale + 0.5f, 0, 255);
+        mb.verts.push_back(v);
+    }
+    for (uint32_t i : m.idx) mb.idx.push_back(base + i);
+}
+
+}  // namespace ash
