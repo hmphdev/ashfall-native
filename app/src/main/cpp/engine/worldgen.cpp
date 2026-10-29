@@ -348,8 +348,8 @@ Structure WorldGen::rollCell(int grid, int cx, int cz) const {
     switch (k) {
         case StructureKind::CAMP: s.radius = 9.f; break;
         case StructureKind::VILLAGE: s.radius = 32.f; break;
-        case StructureKind::CITY: s.radius = 60.f; break;
-        case StructureKind::OUTPOST: s.radius = 16.f; break;
+        case StructureKind::CITY: s.radius = 68.f; break;
+        case StructureKind::OUTPOST: s.radius = 20.f; break;
         case StructureKind::RUINS: s.radius = 24.f; break;
         case StructureKind::OASIS: s.radius = 22.f; break;
         default: s.radius = 10.f; break;

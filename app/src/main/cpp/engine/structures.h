@@ -50,8 +50,10 @@ struct Piece {
         FOUNTAIN,   // a stone fountain: a = radius
         POOL,       // a pond with a stone rim: a = radius
         PALISADE,   // a log palisade from (x, z) to (a, b): c = height
+        BEAM,       // a log or rafter from (x, z) to (a, b), c / d = its height above the ground at each end;
+                    //   name "char" = burnt black
         PALM,       // a palm tree: a = scale
-        BLOCK,      // a plain box of stone or wood: a, b, c = width, height, depth; name = "stone" | "wood" |
+        BLOCK,      // a plain box of stone or wood: a, b, c = width, height, depth; d = lift above the ground; name = "stone" | "wood" |
                     //   "plaster" | "sandstone"; color = tint
     };
     Type type = PROP;
