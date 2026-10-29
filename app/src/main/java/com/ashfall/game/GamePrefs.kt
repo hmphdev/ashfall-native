@@ -7,7 +7,7 @@ class GamePrefs(context: Context) {
     private val prefs = context.getSharedPreferences("ashfall", Context.MODE_PRIVATE)
 
     var showFps: Boolean
-        get() = prefs.getBoolean(KEY_FPS, true)
+        get() = prefs.getBoolean(KEY_FPS, false)
         set(value) = prefs.edit().putBoolean(KEY_FPS, value).apply()
 
     var quality: Quality
@@ -26,10 +26,6 @@ class GamePrefs(context: Context) {
         get() = prefs.getInt(KEY_SAMPLES, quality.msaaSamples)
         set(value) = prefs.edit().putInt(KEY_SAMPLES, value).commit().let { }
 
-    var biome: Biome
-        get() = Biome.entries.getOrElse(prefs.getInt(KEY_BIOME, 0)) { Biome.PLAINS }
-        set(value) = prefs.edit().putInt(KEY_BIOME, value.ordinal).apply()
-
     var weather: Weather
         get() = Weather.entries.getOrElse(prefs.getInt(KEY_WEATHER, 0)) { Weather.AUTO }
         set(value) = prefs.edit().putInt(KEY_WEATHER, value.ordinal).apply()
@@ -40,7 +36,6 @@ class GamePrefs(context: Context) {
 
     private companion object {
         const val KEY_SOUND = "sound"
-        const val KEY_BIOME = "biome"
         const val KEY_WEATHER = "weather"
         const val KEY_SAMPLES = "surface_msaa_samples"
         const val KEY_FPS = "show_fps"
@@ -49,28 +44,14 @@ class GamePrefs(context: Context) {
     }
 }
 
-/** Biomes in the same order as ash::biomes() in engine/biome.cpp. */
-enum class Biome(val title: String, val snow: Boolean = false) {
-    PLAINS("PLAINS"),
-    DESERT("DESERT"),
-    MOUNTAINS("MOUNTAINS"),
-    SNOWY_MOUNTAINS("SNOWY MOUNTAINS", snow = true),
-    FOREST("FOREST"),
-    REDWOOD("REDWOOD FOREST"),
-    VILLAGE("ASHFALL VILLAGE"),
-    WASTES("EMBER WASTES");
-
-    fun next(): Biome = entries[(ordinal + 1) % entries.size]
-}
-
 /** Weather override, same values as Engine::setWeather: AUTO follows each biome's own chance. */
 enum class Weather {
     AUTO, CLEAR, STORM;
 
-    fun label(biome: Biome) = when (this) {
-        AUTO -> "WEATHER: AUTO"
-        CLEAR -> "WEATHER: CLEAR"
-        STORM -> if (biome.snow) "WEATHER: SNOW" else "WEATHER: RAIN"
+    fun label() = when (this) {
+        AUTO -> "Changes"
+        CLEAR -> "Always clear"
+        STORM -> "Always stormy"
     }
 
     fun next(): Weather = entries[(ordinal + 1) % entries.size]

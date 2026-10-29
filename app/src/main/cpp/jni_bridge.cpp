@@ -1,5 +1,5 @@
-// JNI surface for com.ashfall.game.NativeEngine. One engine per process: the world is
-// built once and survives activity recreation; GL objects are rebuilt per GL context.
+// JNI surface for com.ashfall.game.NativeEngine. One engine per process: the world streams around the
+// player and survives activity recreation; GL objects are rebuilt per GL context.
 #include <android/asset_manager_jni.h>
 #include <jni.h>
 
@@ -10,6 +10,7 @@ ash::Engine* engine() {
     static ash::Engine* instance = new ash::Engine();
     return instance;
 }
+jstring str(JNIEnv* env, const std::string& s) { return env->NewStringUTF(s.c_str()); }
 }  // namespace
 
 #define ASH_JNI(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_ashfall_game_NativeEngine_##name
@@ -21,7 +22,27 @@ ASH_JNI(void, setAssetManager)(JNIEnv* env, jclass, jobject mgr) {
     keep = env->NewGlobalRef(mgr);
     ash::AssetSource::setAndroidManager(AAssetManager_fromJava(env, keep));
 }
-ASH_JNI(void, setBiome)(JNIEnv*, jclass, jint index) { engine()->setBiome(index); }
+ASH_JNI(void, setSeed)(JNIEnv*, jclass, jint seed) { engine()->setSeed((uint32_t)seed); }
+ASH_JNI(jint, seed)(JNIEnv*, jclass) { return (jint)engine()->seed(); }
+ASH_JNI(void, restorePose)(JNIEnv*, jclass, jfloat x, jfloat z, jfloat yaw) { engine()->restorePose(x, z, yaw); }
+ASH_JNI(jfloatArray, pose)(JNIEnv* env, jclass) {
+    float p[3];
+    engine()->pose(p);
+    jfloatArray a = env->NewFloatArray(3);
+    env->SetFloatArrayRegion(a, 0, 3, p);
+    return a;
+}
+ASH_JNI(jstring, placeInfo)(JNIEnv* env, jclass) { return str(env, engine()->placeInfo()); }
+ASH_JNI(jstring, structuresNear)(JNIEnv* env, jclass, jfloat x, jfloat z, jfloat r) { return str(env, engine()->structuresNear(x, z, r)); }
+ASH_JNI(jstring, landmarks)(JNIEnv* env, jclass) { return str(env, engine()->landmarks()); }
+ASH_JNI(jintArray, mapImage)(JNIEnv* env, jclass, jfloat x, jfloat z, jfloat mpp, jint size) {
+    auto px = engine()->mapImage(x, z, mpp, size);
+    jintArray a = env->NewIntArray((jsize)px.size());
+    if (!px.empty()) env->SetIntArrayRegion(a, 0, (jsize)px.size(), (const jint*)px.data());
+    return a;
+}
+ASH_JNI(void, setProgress)(JNIEnv*, jclass, jint embers, jboolean beacon) { engine()->setProgress(embers, beacon == JNI_TRUE); }
+ASH_JNI(jint, embers)(JNIEnv*, jclass) { return engine()->embers(); }
 ASH_JNI(void, setWeather)(JNIEnv*, jclass, jint mode) { engine()->setWeather(mode); }
 ASH_JNI(jfloat, precipitation)(JNIEnv*, jclass) { return engine()->precipitation(); }
 ASH_JNI(void, setSoundEnabled)(JNIEnv*, jclass, jboolean on) { engine()->setSoundEnabled(on == JNI_TRUE); }
@@ -40,6 +61,6 @@ ASH_JNI(jint, stateFlags)(JNIEnv*, jclass) { return engine()->stateFlags(); }
 ASH_JNI(jfloat, fps)(JNIEnv*, jclass) { return engine()->fps(); }
 ASH_JNI(jfloat, cpuMs)(JNIEnv*, jclass) { return engine()->cpuMs(); }
 ASH_JNI(jint, drawCalls)(JNIEnv*, jclass) { return engine()->drawCalls(); }
-ASH_JNI(jstring, talkTarget)(JNIEnv* env, jclass) { return env->NewStringUTF(engine()->talkTarget().c_str()); }
-ASH_JNI(jstring, nearbyPerson)(JNIEnv* env, jclass) { return env->NewStringUTF(engine()->nearbyPerson().c_str()); }
-ASH_JNI(jstring, info)(JNIEnv* env, jclass) { return env->NewStringUTF(engine()->info().c_str()); }
+ASH_JNI(jstring, talkTarget)(JNIEnv* env, jclass) { return str(env, engine()->talkTarget()); }
+ASH_JNI(jstring, nearbyPerson)(JNIEnv* env, jclass) { return str(env, engine()->nearbyPerson()); }
+ASH_JNI(jstring, info)(JNIEnv* env, jclass) { return str(env, engine()->info()); }

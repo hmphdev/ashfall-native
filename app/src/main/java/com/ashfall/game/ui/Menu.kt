@@ -39,7 +39,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.ashfall.game.Biome
 import com.ashfall.game.Quality
 import com.ashfall.game.Weather
 import com.ashfall.game.llm.EnvImport
@@ -49,13 +48,13 @@ import com.ashfall.game.llm.ProviderSettings
 import kotlinx.coroutines.launch
 
 data class MenuState(
-    val biome: Biome, val weather: Weather, val sound: Boolean, val quality: Quality, val showFps: Boolean,
-    val storyTitle: String?, val aiLabel: String,
+    val weather: Weather, val sound: Boolean, val quality: Quality, val showFps: Boolean,
+    val storyTitle: String?, val aiLabel: String, val journal: String,
 )
 
 class MenuActions(
     val resume: () -> Unit,
-    val travel: (Biome) -> Unit,
+    val map: () -> Unit,
     val weather: () -> Unit,
     val sound: () -> Unit,
     val quality: () -> Unit,
@@ -71,12 +70,12 @@ class MenuActions(
 fun PauseMenu(s: MenuState, a: MenuActions) {
     var confirmNew by remember { mutableStateOf(false) }
     MenuSheet(title = "PAUSED", onClose = a.resume) {
-        Section("TRAVEL")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            for (b in Biome.entries) Chip(b.title, accent = b == s.biome) { a.travel(b) }
-        }
+        Section("JOURNEY")
+        BasicText(s.journal, style = Ash.chip.copy(fontSize = 12.sp, lineHeight = 17.sp, color = Ash.Paper.copy(alpha = 0.8f)))
+        Spacer(Modifier.height(8.dp))
+        Setting("World map", "Open ›", a.map)
         Section("WORLD")
-        Setting("Weather", s.weather.label(s.biome).removePrefix("WEATHER: "), a.weather)
+        Setting("Weather", s.weather.label(), a.weather)
         Setting("Sound", if (s.sound) "On" else "Off", a.sound)
         Section("GRAPHICS")
         Setting("Quality", s.quality.label, a.quality)
@@ -85,7 +84,7 @@ fun PauseMenu(s: MenuState, a: MenuActions) {
         Section("STORY")
         Setting("AI providers", s.aiLabel, a.ai)
         Setting(
-            if (confirmNew) "Tap again: forget this story?" else "New story",
+            if (confirmNew) "Tap again: forget this story and world?" else "New story, new world",
             s.storyTitle ?: "—",
         ) { if (confirmNew) a.newStory() else confirmNew = true }
         Spacer(Modifier.height(16.dp))

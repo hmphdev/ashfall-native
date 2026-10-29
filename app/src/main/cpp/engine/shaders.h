@@ -149,7 +149,12 @@ uniform float uFxAlpha;
 uniform int uDebug;
 uniform int uShadowTaps;
 uniform int uNormalMap;
-uniform highp vec4 uTerrain;   // x: groundB slice, y: B uv scale, z: glow (w > 0) or cap (w < 0) slice, w: glow strength
+// Terrain: up to four ground layers per chunk. Weights per vertex: layer 0 in colour alpha, 1 in the
+// roughness byte, 2 in the emissive byte, 3 is what's left. UVs are world metres.
+uniform highp vec4 uTerrainL;  // the four layers' texture slices
+uniform highp vec4 uTerrainT;  // their tile sizes (metres per repeat)
+uniform vec4 uTerrain;         // x: which layer has glowing cracks (-1 none), y: crack slice, z: glow strength
+uniform highp vec4 uHaze;      // x, y: distance haze start / full; z, w: shadow fade start / end
 uniform vec4 uWeather;         // x: wetness 0..1, y: rain, z: lightning flash, w: unused
 uniform vec3 uGlowCol;
 
@@ -230,30 +235,47 @@ void main() {
     bool useNm = uNormalMap == 1 && dist < 45.0;
     vec3 glow = vec3(0.0);
     if (uMode == 5) {
-        highp vec3 uvB = vec3(vUVL.xy * uTerrain.y, uTerrain.x);
-        vec4 texB = texture(uTex, uvB);
-        float w = vCol.a;
-        albedo = vCol.rgb * mix(tex.rgb, texB.rgb, w);
-        rough = mix(tex.a, texB.a, w);
-        if (useNm) nxy = mix(texture(uNrm, vUVL).rg, texture(uNrm, uvB).rg, w) * 2.0 - 1.0;
-        if (uTerrain.w > 0.0) {
-            vec3 cr = texture(uTex, vec3(vUVL.xy * 0.33, uTerrain.z)).rgb;
-            // cracks glow in the ash (A), fading out well before the rocky ground (B)
-            float m = 1.0 - smoothstep(0.0, 0.45, w);
-            glow = cr * uGlowCol * (uTerrain.w * m * m);
-        } else if (uTerrain.w < 0.0) {
-            // snow cap on high ground; its weight rides in the emissive byte (vPrm.y)
-            vec4 cap = texture(uTex, vec3(vUVL.xy * 0.8, uTerrain.z));
-            float c = vPrm.y;
-            albedo = mix(albedo, cap.rgb * mix(vec3(1.0), vCol.rgb, 0.35), c);
-            rough = mix(rough, cap.a, c);
+        highp vec2 uvw = vUVL.xy;
+        float w0 = vCol.a, w1 = vPrm.x, w2 = vPrm.y;
+        float w3 = max(1.0 - w0 - w1 - w2, 0.0);
+        highp vec3 u0 = vec3(uvw / uTerrainT.x, uTerrainL.x);
+        vec4 acc = texture(uTex, u0) * w0;
+        if (useNm) nxy = texture(uNrm, u0).rg * w0;
+        if (w1 > 0.004) {
+            highp vec3 u1 = vec3(uvw / uTerrainT.y, uTerrainL.y);
+            acc += texture(uTex, u1) * w1;
+            if (useNm) nxy += texture(uNrm, u1).rg * w1;
+        }
+        if (w2 > 0.004) {
+            highp vec3 u2 = vec3(uvw / uTerrainT.z, uTerrainL.z);
+            acc += texture(uTex, u2) * w2;
+            if (useNm) nxy += texture(uNrm, u2).rg * w2;
+        }
+        if (w3 > 0.004) {
+            highp vec3 u3 = vec3(uvw / uTerrainT.w, uTerrainL.w);
+            acc += texture(uTex, u3) * w3;
+            if (useNm) nxy += texture(uNrm, u3).rg * w3;
+        }
+        float wsum = max(w0 + w1 + w2 + w3, 1e-3);
+        acc /= wsum;
+        if (useNm) nxy = nxy / wsum * 2.0 - 1.0;
+        albedo = vCol.rgb * acc.rgb;
+        rough = acc.a;
+        if (uTerrain.x >= 0.0) {
+            // glowing cracks in the ash, fading out where other ground takes over
+            int gs = int(uTerrain.x + 0.5);
+            float gw = gs == 0 ? w0 : (gs == 1 ? w1 : (gs == 2 ? w2 : w3));
+            highp float gt = gs == 0 ? uTerrainT.x : (gs == 1 ? uTerrainT.y : (gs == 2 ? uTerrainT.z : uTerrainT.w));
+            vec3 cr = texture(uTex, vec3(uvw / gt * 0.33, uTerrain.y)).rgb;
+            float m = smoothstep(0.55, 1.0, gw);
+            glow = cr * uGlowCol * (uTerrain.z * m * m);
         }
     } else {
         albedo = vCol.rgb * tex.rgb;
         rough = (uMode == 0) ? vPrm.x * tex.a : vPrm.x * 0.85;
         if (useNm && uMode != 3) nxy = texture(uNrm, vUVL).rg * 2.0 - 1.0;
     }
-    if (useNm) N = perturb(N, nxy * (uMode == 5 ? 0.8 : 1.0), (uMode == 5) ? vUVL.xy : vUVL.xy);
+    if (useNm) N = perturb(N, nxy * (uMode == 5 ? 0.8 : 1.0), (uMode == 5) ? vUVL.xy / uTerrainT.x : vUVL.xy);
 
     float emis = uMode == 5 ? 0.0 : vPrm.y;
     // rain: ground and up-facing surfaces darken as they soak (characters and foliage barely)
@@ -274,7 +296,7 @@ void main() {
 
         vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
         vec3 Ls = vec3(0.0);
-        float sh = (uDebug & 256) != 0 ? 1.0 : shadowAt(vShadow);
+        float sh = (uDebug & 256) != 0 ? 1.0 : mix(shadowAt(vShadow), 1.0, smoothstep(uHaze.z, uHaze.w, float(dist)));
         float ndl = dot(N, uSunDir);
         float wrap = foliage > 0.0 ? 0.45 : 0.0;
         float lambert = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
@@ -317,7 +339,13 @@ void main() {
         col += uSunCol * albedo * (rim * 0.35 * uToon);
     }
 
-    // no distance fog: the world stays crisp to the horizon (and it saved an exp per pixel)
+    // distance haze: the far edge of the streamed world melts into the sky's horizon colour
+    float hz = smoothstep(uHaze.x, uHaze.y, float(dist));
+    if (hz > 0.0) {
+        float sv = pow(max(dot(-V, uSkySunDir), 0.0), 6.0);
+        if (uMode == 4) col *= 1.0 - hz;
+        else col = mix(col, mix(uFogCol, uFogSunCol, sv), hz);
+    }
 
     vec3 outc = finalizeColor(col);
     if (uMode == 1) {
@@ -377,6 +405,9 @@ uniform sampler2D uSky;
 uniform highp float uSkyRot;
 uniform highp float uSkyLift;   // radians the painted horizon is pushed down (lifts the sun)
 uniform float uSkyScale;
+uniform sampler2D uSky2;        // the sky being faded to as you walk into another biome
+uniform highp vec3 uSky2Prm;    // its rotation, lift and scale
+uniform float uSkyMix;          // 0: all uSky .. 1: all uSky2
 uniform vec3 uSkySunDir;
 uniform vec3 uSunDiscCol;
 uniform vec3 uFogCol;
@@ -389,11 +420,15 @@ out vec4 oColor;
 inline const char* kSkyFSBody = R"(
 void main() {
     highp vec3 d = normalize(vDir);
-    highp float el = asin(clamp(d.y, -1.0, 1.0));
-    el -= uSkyLift * cos(el);
-    highp float u = atan(d.z, d.x) * 0.15915494 + 0.5 + uSkyRot;
-    highp float v = 0.5 - el * 0.31830989;
-    vec3 col = texture(uSky, vec2(u, v)).rgb * uSkyScale;
+    highp float el0 = asin(clamp(d.y, -1.0, 1.0));
+    highp float az = atan(d.z, d.x) * 0.15915494 + 0.5;
+    highp float el = el0 - uSkyLift * cos(el0);
+    vec3 col = texture(uSky, vec2(az + uSkyRot, 0.5 - el * 0.31830989)).rgb * uSkyScale;
+    if (uSkyMix > 0.001) {
+        highp float el2 = el0 - uSky2Prm.y * cos(el0);
+        vec3 c2 = texture(uSky2, vec2(az + uSky2Prm.x, 0.5 - el2 * 0.31830989)).rgb * uSky2Prm.z;
+        col = mix(col, c2, uSkyMix);
+    }
     float s = max(dot(vec3(d), uSkySunDir), 0.0);
     col += uSunDiscCol * (pow(s, 900.0) * 6.0 + pow(s, 60.0) * 0.35);
     // the horizon melts into the same fog the distant terrain uses, so hills never cut a hard edge
@@ -533,6 +568,8 @@ uniform highp float uSkyLift;
 uniform float uSkyScale;
 uniform vec4 uOvercast;
 uniform vec4 uWeather;          // y: rain (ripple rings)
+uniform highp vec4 uHaze;       // x, y: distance haze start / full
+uniform vec3 uFogCol;
 out vec4 oColor;
 )";
 
@@ -596,6 +633,8 @@ void main() {
     col = mix(col, foamCol, fm);
     float alpha = mix(0.6, 0.94, smoothstep(0.0, 1.0, depth));
     alpha = max(alpha, fm) * smoothstep(-0.02, 0.04, depth);
+    float hz = smoothstep(uHaze.x, uHaze.y, length(uCam - vWorld));
+    col = mix(col, uFogCol, hz);
     vec3 outc = finalizeColor(col);
     oColor = vec4(outc * alpha, alpha);
 }

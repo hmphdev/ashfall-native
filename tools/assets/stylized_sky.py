@@ -216,6 +216,42 @@ STYLES = {
         cloud_near=("#8a7c88", "#c69c8a", "#ffd8a2", "#fff0c8"),
         cloud_top="#c4d0e8", cloud_haze=0.4, under_light=0.15, bands=(0.42, 0.64),
     ),
+    "tropic": dict(  # jungle, coast: humid and hazy, a teal-blue zenith melting into a milky green-white horizon
+        sun_az=0.0, sun_el=52.0,
+        sun_side=[(-12, "#a8bcb4"), (-3, "#d4e2d6"), (0, "#f0f4e6"), (5, "#e0ecde"), (15, "#b4dcd8"),
+                  (30, "#7cc0d2"), (55, "#4ea0cc"), (90, "#3c8cc0")],
+        away_side=[(-12, "#9cb4ae"), (-3, "#c8dcd2"), (0, "#e4eee0"), (6, "#cde4de"), (18, "#98ccd8"),
+                   (36, "#64b0d0"), (55, "#4898c8"), (90, "#3c8cc0")],
+        glow=[("#fffbe4", 3.0, 0.7), ("#fff4cc", 11.0, 0.35), ("#eaf4e8", 34.0, 0.25)],
+        wash=0.03,
+        cloud_away=("#8aa4b4", "#b8ccd6", "#f0f6f6", "#ffffff"),
+        cloud_near=("#98aab6", "#c6d4d8", "#fffaee", "#fffff4"),
+        cloud_top="#d4e8f0", cloud_haze=0.6, under_light=0.08, bands=(0.40, 0.62),
+    ),
+    "blossom": dict(  # cherry grove: a soft spring morning, pastel blue overhead, pink-cream haze low
+        sun_az=0.0, sun_el=30.0,
+        sun_side=[(-12, "#b8a8b4"), (-3, "#e4cccc"), (0, "#f8e4dc"), (5, "#f4e2e2"), (15, "#d2dcee"),
+                  (30, "#9cc2ea"), (55, "#76a8e0"), (90, "#5e94d6")],
+        away_side=[(-12, "#aca4b4"), (-3, "#dcc8cc"), (0, "#efdede"), (6, "#e2dcec"), (18, "#bcd0ec"),
+                   (36, "#8ab4e6"), (55, "#6ea2dc"), (90, "#5e94d6")],
+        glow=[("#fff6e8", 3.2, 0.7), ("#ffe4d0", 12.0, 0.4), ("#f8d8dc", 34.0, 0.25)],
+        wash=0.03,
+        cloud_away=("#9aa2c0", "#c8cee2", "#f8f2f4", "#ffffff"),
+        cloud_near=("#a4a2bc", "#d6c8d6", "#ffeee6", "#fffaf0"),
+        cloud_top="#e2e8f6", cloud_haze=0.4, under_light=0.1, bands=(0.40, 0.62),
+    ),
+    "murk": dict(  # swamp: a low, heavy, green-grey stratus deck with a pale smeared sun
+        sun_az=0.0, sun_el=26.0,
+        sun_side=[(-12, "#7c8a80"), (-3, "#a4b0a0"), (0, "#c8d0bc"), (5, "#bcc8b8"), (15, "#a0b4b4"),
+                  (30, "#869ea8"), (55, "#6c8898"), (90, "#5c7890")],
+        away_side=[(-12, "#74827a"), (-3, "#98a69c"), (0, "#b8c4b6"), (6, "#aab8b2"), (18, "#92a8ae"),
+                   (36, "#7c94a2"), (55, "#6a8496"), (90, "#5c7890")],
+        glow=[("#f6f2d8", 3.5, 0.5), ("#e4e6c4", 13.0, 0.35), ("#cfd8c2", 36.0, 0.2)],
+        wash=0.04,
+        cloud_away=("#6c7a80", "#92a0a4", "#c4ceca", "#e4eae4"),
+        cloud_near=("#78827c", "#a0aaa2", "#d8dcc8", "#f2f2dc"),
+        cloud_top="#a8b8bc", cloud_haze=0.7, under_light=0.05, bands=(0.42, 0.64),
+    ),
 }
 
 
@@ -496,6 +532,9 @@ COMPOSE = {
     "arid": lambda: _fair_clouds(600, 3, 1, 6, low_w=(20, 30), low_h=(5, 8)),
     "cold": lambda: _fair_clouds(700, 7, 5, 2, low_h=(6, 10), deck=12),
     "golden": lambda: _fair_clouds(800, 10, 6, 5),
+    "tropic": lambda: _fair_clouds(900, 9, 5, 3, low_h=(6, 10)),
+    "blossom": lambda: _fair_clouds(1000, 7, 7, 4, low_h=(4, 7)),
+    "murk": lambda: _fair_clouds(1100, 2, 4, 16, low_h=(3, 5), deck=16),
 }
 
 
@@ -575,6 +614,9 @@ BIOME = {  # skyScale, sunColor, exposure, grade, fogTint, lift (deg) - from eng
     "arid": (1.0, (1.0, 0.92, 0.78), 1.25, (1.02, 1.0, 0.97), (1, 1, 1), 4.0),
     "cold": (1.0, (1.0, 0.86, 0.76), 1.3, (0.98, 1.0, 1.03), (1, 1, 1), 5.0),
     "golden": (1.1, (1.0, 0.78, 0.5), 1.4, (1.02, 1.0, 0.97), (1, 1, 1), 5.0),
+    "tropic": (1.0, (1.0, 0.95, 0.82), 1.3, (1.0, 1.01, 0.99), (1, 1, 1), 4.0),
+    "blossom": (1.0, (1.0, 0.9, 0.8), 1.3, (1.02, 1.0, 1.0), (1, 1, 1), 4.0),
+    "murk": (1.0, (0.96, 0.92, 0.78), 1.2, (0.98, 1.0, 0.97), (1, 1, 1), 4.0),
 }
 
 
@@ -684,7 +726,7 @@ def save(img, path):
 def main():
     os.makedirs(OUT_DIR, exist_ok=True)
     chars = _characters()
-    for style in (sys.argv[1:] or ("dusk", "ember", "day", "arid", "cold", "golden")):
+    for style in (sys.argv[1:] or ("dusk", "ember", "day", "arid", "cold", "golden", "tropic", "blossom", "murk")):
         rgb, info = build_painted_sky(style, os.path.join(OUT_DIR, f"sky_{style}.sky"), style)
         eq = np.asarray(Image.fromarray((rgb * 255 + 0.5).astype(np.uint8)).resize((1024, 512), Image.LANCZOS))
         Image.fromarray(eq).save(os.path.join(OUT_DIR, f"{style}_equirect.png"))

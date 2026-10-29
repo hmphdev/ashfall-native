@@ -5,10 +5,11 @@ import com.ashfall.game.llm.LlmRouter
 
 /** What is going on around the conversation right now; rebuilt for every request. */
 data class LiveContext(
-    val place: String,
     val weather: String,        // "clear", "light rain", "heavy rain with thunder", "snowing"
     val playerState: String,    // "standing close", "out of breath from running", ...
     val metBefore: Boolean,
+    val quest: String = "",     // how the traveller's search for the embers stands
+    val rumour: String = "",    // something this person has heard and can pass on (an ember's whereabouts)
 )
 
 /**
@@ -42,19 +43,23 @@ class NpcBrain(private val router: LlmRouter) {
     }
 
     fun system(p: Persona, c: Campaign, ctx: LiveContext): String = buildString {
-        appendLine("You are ${p.name}, a person in ASHFALL, a real-time open-world game. Right now you ${p.role}.")
+        val where = if (p.place.isBlank()) "on the road" else "at ${p.place}, a ${p.placeKind.ifBlank { "place" }}"
+        appendLine("You are ${p.name}, a person in ASHFALL, a real-time open-world game. You are the ${p.role}, $where in the ${p.biome.lowercase()}.")
         appendLine("How you talk: ${p.personality}.")
         if (p.background.isNotBlank()) appendLine("Your story: ${p.background}")
         appendLine("What you know here: ${p.knows}")
         appendLine()
         appendLine("THE STORY (${c.tone}): ${c.premise}")
+        if (c.lore.isNotBlank()) appendLine("THE OLD TALE everyone knows: ${c.lore}")
         appendLine("The traveller (the player) is ${c.player.name}, ${c.player.who}, who came ${c.player.why} and seeks ${c.player.seeking}.")
         appendLine("You only know about the traveller what they have told you or what anyone could see.")
         appendLine()
         appendLine("This is not turn-based and you are not a narrator or game master: you are one character standing in the")
         appendLine("world, talking out loud while life goes on around you. The traveller can walk off at any moment.")
         appendLine()
-        appendLine("RIGHT NOW: you are in ${ctx.place}. Weather: ${ctx.weather}. The traveller is ${ctx.playerState}.")
+        appendLine("RIGHT NOW: weather: ${ctx.weather}. The traveller is ${ctx.playerState}.")
+        if (ctx.quest.isNotBlank()) appendLine("The traveller's search: ${ctx.quest}.")
+        if (ctx.rumour.isNotBlank()) appendLine("Something you heard and will share if the embers, shrines or travels come up (or if asked for news): ${ctx.rumour}.")
         appendLine(if (ctx.metBefore) "You have met the traveller before." else "You have never met the traveller before.")
         appendLine()
         appendLine("RULES:")

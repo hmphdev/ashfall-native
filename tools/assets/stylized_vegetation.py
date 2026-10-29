@@ -257,10 +257,11 @@ def paint_pine(name="anime_pine_clump", ramp=None):
     return pt.layer(name)
 
 
-def paint_leaf():
+def paint_leaf(name="anime_leaf_clump", ramp=None, extra=None):
     """One puffy leaf mass (centre ~(0.5, 0.52), radius ~0.45) built from overlapping lobes whose
     outlines are scalloped with small pointed leaves. Lobes higher up are painted first, lower ones
     overlap them, each a touch lighter on top (sky AO), with a painted edge where they overlap."""
+    LEAFR = ramp or LEAF
     rng = np.random.default_rng(41)
     pt = _Paint(P, P)
     cx, cy = 0.5 * P, 0.52 * P
@@ -281,12 +282,12 @@ def paint_leaf():
 
             def shade(lu, lv, up=up, depth=depth):
                 return depth + 0.10 * up + 0.10 * lu - 0.04
-            pt.shape(fn, bb, shade, LEAF, height=0.5, edge=0.10, outer=0.03, edge_px=5)
+            pt.shape(fn, bb, shade, LEAFR, height=0.5, edge=0.10, outer=0.03, edge_px=5)
         fn, bb = _ellipse(lx, ly, R * 0.88, R * 0.84, rng.uniform(0, 3))
 
         def shade(lu, lv, depth=depth):
             return depth + 0.22 * (lu - 0.5) - 0.06 * lv * lv
-        pt.shape(fn, bb, shade, LEAF, height=1.0, edge=0.16, outer=0.03, edge_px=9)
+        pt.shape(fn, bb, shade, LEAFR, height=1.0, edge=0.16, outer=0.03, edge_px=9)
         # a few painted leaf accents on the lit upper part of the lobe
         for k in range(2):
             a = rng.uniform(-2.6, -0.5)
@@ -294,9 +295,11 @@ def paint_leaf():
             bx, by = lx + math.cos(a) * rr, ly + math.sin(a) * rr
             Ll = R * rng.uniform(0.22, 0.3)
             fn, bb = _tuft(bx, by, a + rng.uniform(-0.6, 0.6), Ll, Ll * 0.55, round_base=0.45)
-            pt.shape(fn, bb, lambda lu, lv, depth=depth: depth + 0.2 + 0.1 * lu, LEAF, height=0.3, hbase=0.6,
+            pt.shape(fn, bb, lambda lu, lv, depth=depth: depth + 0.2 + 0.1 * lu, LEAFR, height=0.3, hbase=0.6,
                      edge=0.0, outer=0.0, edge_px=3)
-    return pt.layer("anime_leaf_clump", normal_strength=0.3, blur=4.0)
+    if extra:
+        extra(pt, rng)
+    return pt.layer(name, normal_strength=0.3, blur=4.0)
 
 
 # grass atlas rects: (u0, v0, u1, v1, aspect) with v0 at the blade tips and v1 at the base
@@ -630,17 +633,18 @@ def _limb(m, p0, p1, r0, r1, layer, rng, steps=3, segs=5, wobble=0.12, wind=None
     return pts
 
 
-def oak(name, seed, height=7.5, bark="bark_oak", leaves="anime_leaf_clump", nclumps=6):
+def oak(name, seed, height=7.5, bark="bark_oak", leaves="anime_leaf_clump", nclumps=6, spread=1.0, lod=0,
+        tint_mul=(1.0, 1.0, 1.0), lean_k=0.05, droop=0.0):
     """Broadleaf: short trunk, a few limbs, crown of big rounded clumps (core sphere + domed cards)."""
     rng = np.random.default_rng(seed)
     m = Mesh(name)
     H = height
     trunk_top = H * rng.uniform(0.38, 0.45)
-    lean = rng.normal(0, 0.05, 2)
+    lean = rng.normal(0, lean_k, 2)
     tt = np.array([lean[0] * trunk_top, trunk_top, lean[1] * trunk_top])
     pts = [np.array([0, -0.3, 0])] + [tt * f + np.array([0, 0, 0]) for f in (0.0, 0.35, 0.7, 1.0)]
     r0 = H * 0.034
-    tube(m, pts, [r0 * 1.5, r0 * 1.35, r0 * 1.0, r0 * 0.88, r0 * 0.78], bark, segs=7, uv_scale=(1, 0.6),
+    tube(m, pts, [r0 * 1.5, r0 * 1.35, r0 * 1.0, r0 * 0.88, r0 * 0.78], bark, segs=7 if lod == 0 else 4, uv_scale=(1, 0.6),
          ao_base=lambda p: 0.6 + 0.4 * min(1, p[1] / 2.0))
     # crown layout
     Rc = H * 0.32
@@ -651,13 +655,13 @@ def oak(name, seed, height=7.5, bark="bark_oak", leaves="anime_leaf_clump", nclu
     for k in range(nring):
         a = ph + k / nring * 2 * math.pi + rng.uniform(-0.3, 0.3)
         el = rng.uniform(-0.25, 0.15)
-        off = np.array([math.cos(a) * Rc * 0.62, el * Rc, math.sin(a) * Rc * 0.62])
+        off = np.array([math.cos(a) * Rc * 0.62 * spread, el * Rc - droop * Rc * 0.3, math.sin(a) * Rc * 0.62 * spread])
         clumps.append((C + off, Rc * rng.uniform(0.46, 0.55)))
     # limbs from the trunk top into each clump
     for c, r in clumps:
         start = tt - np.array([0, rng.uniform(0.0, 0.6), 0])
         end = start + (c - start) * 0.78
-        _limb(m, start, end, r0 * 0.62, r0 * 0.22, bark, rng, steps=2, segs=5, wobble=0.08)
+        _limb(m, start, end, r0 * 0.62, r0 * 0.22, bark, rng, steps=2 if lod == 0 else 1, segs=5 if lod == 0 else 3, wobble=0.08)
     Cn = C - np.array([0, Rc * 0.25, 0])
 
     def wind_fn(p):
@@ -667,9 +671,9 @@ def oak(name, seed, height=7.5, bark="bark_oak", leaves="anime_leaf_clump", nclu
         def nfun(p, c=c, r=r):
             return _unit(0.6 * _unit(p - c) + 0.4 * _unit(p - Cn) + np.array([0, 0.08, 0]))
         shade = 0.84 + 0.16 * np.clip((c[1] - C[1] + Rc * 0.3) / (Rc * 0.8), 0, 1)
-        tint = np.array([1.0, 1.0, 1.0]) * shade * rng.uniform(0.95, 1.04, 3) ** 0.3
+        tint = np.array(tint_mul) * shade * rng.uniform(0.95, 1.04, 3) ** 0.3
         _icosphere(m, c, r * 0.74, leaves, nfun, wind_fn, color=tint * 0.9)
-        ncard = 7
+        ncard = 7 if lod == 0 else 2
         dirs = _fib_dirs(ncard, rng)
         for d in dirs:
             if d[1] < -0.75:
@@ -684,7 +688,7 @@ def oak(name, seed, height=7.5, bark="bark_oak", leaves="anime_leaf_clump", nclu
             right, up = right * math.cos(rot) + up * math.sin(rot), -right * math.sin(rot) + up * math.cos(rot)
             size = r * rng.uniform(1.45, 1.65)
             _grid_card(m, c + d * r * 0.5, right, up, size, size, (0.0, 0.0, 1.0, 1.0), leaves, nfun, wind_fn,
-                       color=tint, nu=2, nv=2, bulge=r * 0.09, back=d)
+                       color=tint, nu=2 if lod == 0 else 1, nv=2 if lod == 0 else 1, bulge=r * 0.09, back=d)
     return m
 
 
@@ -730,7 +734,7 @@ def bush(name, seed, radius=0.9, leaves="anime_leaf_clump", nclumps=2):
 
 # ================================================================ dead trees
 
-def deadtree(name, seed, height=6.5, bark="bark_charred"):
+def deadtree(name, seed, height=6.5, bark="bark_charred", lod=0):
     """Charred, leafless and gnarled: a twisting trunk forking into a few clawing limbs that taper to
     sharp points, plus broken stubs. Trunk and limbs are rigid (wind 0); only twig tips stir."""
     rng = np.random.default_rng(seed)
@@ -755,7 +759,7 @@ def deadtree(name, seed, height=6.5, bark="bark_charred"):
             rr.insert(0, r0 * 1.6)
             rr[1] = r0 * 1.3
         w = [0.0] * len(pts) if depth < 2 else list(np.linspace(0, 0.12, len(pts)))
-        tube(m, pts, rr, bark, segs=(7 if depth == 0 else 5 if depth == 1 else 3), uv_scale=(1, 0.6),
+        tube(m, pts, rr, bark, segs=((7 if depth == 0 else 5 if depth == 1 else 3) if lod == 0 else (4 if depth == 0 else 3 if depth == 1 else 3)), uv_scale=(1, 0.6),
              ao_base=(lambda q: 0.55 + 0.45 * min(1, q[1] / 2.0)) if depth == 0 else None, wind=w)
         budget["n"] += 1
         if depth >= 2:
@@ -779,7 +783,7 @@ def deadtree(name, seed, height=6.5, bark="bark_charred"):
 
 # ================================================================ desert
 
-def cactus_plant(name, seed, height=3.6):
+def cactus_plant(name, seed, height=3.6, lod=0):
     """Saguaro: a ribbed column with a rounded crown and 0-3 arms that leave the stem sideways and turn
     upwards. Rigid (no wind)."""
     rng = np.random.default_rng(seed)
@@ -795,7 +799,7 @@ def cactus_plant(name, seed, height=3.6):
     for k, f in enumerate((0.85, 0.55, 0.12)):
         pts.append(top + np.array([0, r0 * (0.35 + 0.3 * k), 0]))
         rr.append(r0 * f)
-    tube(m, pts, rr, "cactus", segs=10, uv_scale=(1, 0.5), ao_base=lambda p: 0.7 + 0.3 * min(1, (p[1] + 0.2) / 1.2))
+    tube(m, pts, rr, "cactus", segs=10 if lod == 0 else 6, uv_scale=(1, 0.5), ao_base=lambda p: 0.7 + 0.3 * min(1, (p[1] + 0.2) / 1.2))
     narms = int(rng.integers(0, 4))
     a0 = rng.uniform(0, 2 * math.pi)
     for k in range(narms):
@@ -813,7 +817,7 @@ def cactus_plant(name, seed, height=3.6):
         for kk, f in enumerate((0.8, 0.45, 0.1)):
             arm.append(endp + np.array([0, ra * (0.3 + 0.3 * kk), 0]))
             ar.append(ra * f)
-        tube(m, arm, ar, "cactus", segs=8, uv_scale=(1, 0.5))
+        tube(m, arm, ar, "cactus", segs=8 if lod == 0 else 5, uv_scale=(1, 0.5))
     return m
 
 
@@ -1028,7 +1032,10 @@ class _Preview:
         # moderngl can't upload a chosen mip level of an array texture: call GL directly so the
         # preview uses the same coverage-preserving cutout mips as the engine
         import ctypes
-        gl = ctypes.CDLL("libOpenGL.so.0")
+        try:
+            gl = ctypes.CDLL("libOpenGL.so.0")
+        except OSError:
+            gl = ctypes.CDLL("libGL.so.1")
         gl.glPixelStorei(0x0CF5, 1)
         for t, comps in ((self.tex, 4), (self.nrm, 2)):
             t.use(0)

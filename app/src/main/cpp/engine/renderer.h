@@ -56,16 +56,39 @@ constexpr float kCharacterLodDistance = 8.f;  // metres: beyond, characters draw
 constexpr float kGrassFar = 30.f;             // metres: the farthest any grass or fern clump reaches (thins out from 12 m)
 constexpr float kClutterFar = 65.f;           // metres: the farthest any clutter instance reaches
 
+// The light and air of where you are: the engine blends every biome's settings by how much of each is
+// around the camera, so walking from the plains into the wastes slowly turns the sky red.
+struct Atmosphere {
+    int skyA = 0, skyB = 0;      // sky textures (see setSkies); B fades in over A by skyMix
+    float skyMix = 0;
+    float skyScaleA = 1, skyScaleB = 1, skyLiftA = 0.08f, skyLiftB = 0.08f;  // lift in radians
+    float sunElevation = 0.6f;   // radians; the azimuth is fixed (kSunAzimuth)
+    Vec3 sunColor{3.f, 2.6f, 2.2f};  // colour * intensity
+    float ambientSky = 1.3f, ambientGround = 0.5f;
+    Vec3 groundBounce{0.24f, 0.19f, 0.14f};
+    Vec3 fogTint{1, 1, 1};
+    float exposure = 1.3f;
+    Vec3 grade{1, 1, 1};
+    float toon = 1;
+    Vec3 waterShallow{0.30f, 0.62f, 0.60f}, waterDeep{0.05f, 0.20f, 0.32f};
+    float hazeStart = 110, hazeEnd = 185;  // metres: distance haze, hiding where the world stops
+};
+
 struct FrameParams {
     Mat4 view, proj;
     Vec3 camPos, camRight, camUp;
     float time = 0;
-    float light[2] = {1, 1};  // flicker multipliers for the two point lights
+    Atmosphere atmos;
+    // the two point lights (nearest fires / lanterns); radius 0 = off
+    struct PointLight { Vec3 pos, color; float radius = 0; };
+    PointLight lights[2];
     float fireGlow = 1, lanternGlow = 1;  // halo multipliers
-    Mat4 npcBody, npcHead, npcBreath, ember;
-    struct PersonPose { Mat4 body, head, breath; };
-    std::vector<PersonPose> people;  // one per World::people, same order
-    Mat4 flames[3];
+    // flames and glowing embers drawn at the nearest fires
+    struct FireFx { Mat4 ember, flames[3]; };
+    std::vector<FireFx> fires;
+    // people to draw: which chunk, which of its people, and their pose
+    struct PersonPose { const World* chunk = nullptr; int index = 0; Mat4 body, head, breath; };
+    std::vector<PersonPose> people;
     const std::vector<PointVertex>* particles = nullptr;
     const std::vector<LineVertex>* rain = nullptr;  // streaks, two vertices each
     const std::vector<LineVertex>* creatures = nullptr;  // birds, insects, leaves: flat triangles
@@ -76,15 +99,22 @@ struct FrameParams {
 
 class Renderer {
 public:
-    // Creates programs and the texture arrays. Called on every new GL context.
+    // Creates programs, the texture arrays and the fire effect meshes. Called on every new GL context.
     bool init(const TexturePak& tex, const Quality& q);
-    // Uploads a built world and its sky; rebuilds the (static) shadow map.
-    void setWorld(const World& world, const SkyData& sky);
+    // Uploads every sky (indexed by Atmosphere::skyA / skyB).
+    void setSkies(const std::vector<SkyData>& skies);
+    // Uploads a built chunk; the World must stay alive (and unchanged) until removeChunk.
+    void addChunk(const World& w);
+    void removeChunk(const World& w);
+    void clearChunks();
     void resize(int w, int h);
     void setQuality(const Quality& q);
     void render(const FrameParams& f);
     bool msaa() const { return samples_ > 1; }
     void setTarget(GLuint fbo);
+    // The shadow map follows the camera; call when nearby chunks change so it's redrawn.
+    void invalidateShadows() { shadowDirty_ = true; }
+    size_t chunkCount() const { return chunks_.size(); }
 
 private:
     struct Batch {
@@ -95,15 +125,16 @@ private:
     struct LitProgram {
         GLuint id = 0;
         GLint viewProj, model, model2, nrmMat, nrmMat2, skin, breath, fade, shadowVP, time, cam, sunDir, sunCol, hemiSky,
-            hemiGround, plPos, plCol, fogCol, fogSunCol, skySunDir, fogDensity, shadowTexel, mode, fxAlpha,
-            exposure, grade, invRes, tex, nrm, shadow, debug, shadowTaps, normalMap, terrain, glowCol, toon, outline,
-            weather;
+            hemiGround, plPos, plCol, fogCol, fogSunCol, skySunDir, shadowTexel, mode, fxAlpha,
+            exposure, grade, invRes, tex, nrm, shadow, debug, shadowTaps, normalMap, terrain, terrainL, terrainT, haze,
+            glowCol, toon, outline, weather;
+    };
+    struct ChunkGpu {
+        const World* w = nullptr;
+        Batch opaque, foliage, grass, clutter, clutterCut, terrain, water, decals, characters, halos, pools;
+        float dist = 0;  // to the camera this frame (near-to-far order)
     };
 
-    // Lit programs, one per mode (see shaders.h). `lit_` is a copy of the bound one's locations, so
-    // glUniform*(lit_.x) always targets the current program. Per-frame uniforms are re-sent to a
-    // program the first time it's bound in a frame; per-draw state (toon, outline, fade, skin,
-    // fx alpha) lives in members and is pushed on every switch.
     static constexpr int kLitModes = 9;
     LitProgram litVar_[kLitModes];
     int litCur_ = -1;
@@ -123,7 +154,9 @@ private:
     Batch uploadMesh(const MeshBuilder& mb);
     Batch uploadGlow(const std::vector<GlowVertex>& v, const std::vector<uint16_t>& idx);
     void freeBatch(Batch& b);
-    void buildShadowMap();
+    void freeChunk(ChunkGpu& c);
+    void makeShadowTarget();
+    void renderShadows(Vec3 centre);
     void drawLit(const Batch& b, const Mat4& model, int mode, GLsizei first = 0, GLsizei count = -1);
     void drawShadowCaster(GLint modelLoc, const Batch& b, const Mat4& model, GLsizei first = 0, GLsizei count = -1);
     void drawCharacters(const FrameParams& f, bool outline);
@@ -131,6 +164,7 @@ private:
     // within maxDist of the camera); visible neighbours merge into one draw call.
     void drawCells(const Batch& b, const std::vector<World::Cell>& cells, int mode, float maxDist = 0);
     bool visible(Vec3 lo, Vec3 hi) const;
+    void lighting(const Atmosphere& a);
 public:
     int drawCalls() const { return draws_; }
 private:
@@ -144,32 +178,37 @@ private:
            lineProg_ = 0;
     struct {
         GLint viewProj, tex, nrm, sky, ripple, time, cam, sunDir, sunCol, hemiSky, shallow, deep, skyRot, skyLift,
-            skyScale, overcast, weather, exposure, grade, invRes;
+            skyScale, overcast, weather, exposure, grade, invRes, haze, fogCol;
     } wt_{};
     GLint lnVP_ = -1, skyOvercast_ = -1, skyFlash_ = -1;
     GLuint lineVao_ = 0, lineVbo_ = 0;
     size_t lineCap_ = 0;
     GLint shLightVP_ = -1, shModel_ = -1, scLightVP_ = -1, scModel_ = -1, scTex_ = -1;
     GLint skyVPR_ = -1, skyRot_ = -1, skyLift_ = -1, skyScale_ = -1, skySun_ = -1, skyDisc_ = -1, skyFog_ = -1,
-          skyFogSun_ = -1, skyExposure_ = -1, skyGrade_ = -1, skyInvRes_ = -1;
+          skyFogSun_ = -1, skyExposure_ = -1, skyGrade_ = -1, skyInvRes_ = -1, skyTex2_ = -1, skyPrm2_ = -1, skyMix_ = -1,
+          skyTex1_ = -1;
     GLint glVP_ = -1, glCam_ = -1, glRight_ = -1, glUp_ = -1, glFlick_ = -1;
     GLint ptVP_ = -1, ptScale_ = -1, ptFog_ = -1, ptTex_ = -1, ptMaxSize_ = -1, ptSoft_ = -1;
 
-    Batch grass_, clutter_, clutterCut_;
-    Batch water_;
-    Batch opaque_, foliage_, terrain_, decals_, npc_, characters_, ember_, flames_[3], halos_, pools_, skyDome_;
+    std::vector<ChunkGpu> chunks_;
+    std::vector<ChunkGpu*> order_;  // this frame's chunks, near to far
+    Batch ember_, flames_[3], skyDome_;
     GLuint particleVao_ = 0, particleVbo_ = 0;
     size_t particleCap_ = 0;
 
-    GLuint texArray_ = 0, nrmArray_ = 0, skyTex_ = 0, shadowTex_ = 0, shadowFbo_ = 0;
+    struct Sky { GLuint tex = 0; float rotation = 0, sunElevation = 0; Vec3 zenith, horizon; };
+    std::vector<Sky> skies_;
+    GLuint texArray_ = 0, nrmArray_ = 0, shadowTex_ = 0, shadowFbo_ = 0;
     Mat4 shadowVP_{}, lightVP_{};
+    Vec3 shadowCentre_{1e9f, 0, 1e9f}, shadowSun_;
+    bool shadowDirty_ = true;
     Quality quality_{};
-    const World* world_ = nullptr;
-    int softLayer_ = 0;
+    int softLayer_ = 0, rippleLayer_ = 0;
 
-    // per-biome lighting, derived from the biome and its sky
+    // this frame's lighting, from the atmosphere and the skies
     Vec3 sunDir_, skySunDir_, sunCol_, hemiSky_, hemiGround_, fogCol_, fogSunCol_, sunDisc_;
-    float skyRotation_ = 0, skyLiftRad_ = 0, skyLum_ = 0.5f;
+    float skyLum_ = 0.5f;
+    Atmosphere atmos_;
     // this frame's light after the weather (overcast, lightning)
     Vec3 curSun_, curHemiSky_, storm_;
 

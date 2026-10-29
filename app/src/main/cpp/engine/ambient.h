@@ -29,7 +29,7 @@ struct AmbientEvents {
 
 class AmbientLife {
 public:
-    void build(const World& w, uint32_t seed);
+    void build(const World& w, const std::string& biome, uint32_t seed);
     // Appends this frame's specks to `points` and creature triangles (three vertices each) to `tris`.
     void update(float dt, float t, Vec3 cam, float camYaw, const World& w, float rain, std::vector<PointVertex>& points,
                 std::vector<LineVertex>& tris, AmbientEvents& ev);

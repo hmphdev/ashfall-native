@@ -36,6 +36,8 @@ public:
         std::atomic<int> cries{0};           // a hawk's scream (kind 0) or a crow's caw (kind 1)
         std::atomic<int> cryKind{0};
         std::atomic<float> cryGain{0.3f}, cryPan{0.5f};
+        std::atomic<int> chimes{0};          // kind 0: an ember taken (bright rising bells); 1: through a waygate
+        std::atomic<int> chimeKind{0};
     };
 
     Params params;
@@ -72,7 +74,9 @@ private:
     // smoothed levels (audio thread)
     float sWind_ = 0, sRain_ = 0, sWater_ = 0, sFlow_ = 0, sFire_ = 0, sBirds_ = 0, sCrickets_ = 0, sDrone_ = 0,
           sMaster_ = 0;
-    int seenSteps_ = 0, seenThunders_ = 0, seenPlops_ = 0, seenCries_ = 0;
+    int seenSteps_ = 0, seenThunders_ = 0, seenPlops_ = 0, seenCries_ = 0, seenChimes_ = 0;
+    // chimes: a few bell partials per note; kind 0 three rising notes, kind 1 a slow low chord swell
+    struct Chime { float t = -1; int kind = 0; float ph[9] = {}; Svf f; } chime_;
     // fish plop: a pitched "bloop" falling in pitch, plus a little splash noise
     struct Plop { float t = -1, gain = 0, pan = 0.5f, phase = 0, f0 = 600; Svf f; } plops_[2];
     int plopNext_ = 0;

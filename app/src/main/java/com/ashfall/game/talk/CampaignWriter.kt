@@ -1,6 +1,5 @@
 package com.ashfall.game.talk
 
-import com.ashfall.game.Biome
 import com.ashfall.game.llm.ChatMsg
 import com.ashfall.game.llm.LlmRouter
 import kotlin.random.Random
@@ -53,36 +52,33 @@ class CampaignWriter(private val router: LlmRouter) {
             appendLine("- ${q.ask} $v")
         }
         appendLine()
-        appendLine("PLACES (fixed): ")
-        for (b in Biome.entries) appendLine("- ${World.id(b)}: ${World.place(b)}")
+        appendLine("THE WORLD (fixed): an endless land of plains, forests, redwood groves, deserts, snowy peaks, coasts and")
+        appendLine("the burnt Ember Wastes, dotted with villages, walled cities, mountain outposts, oases and ruins. The story")
+        appendLine("starts in the village of Ashfall, at the old beacon fire, which has gone out. Seven embers lie scattered")
+        appendLine("in stone shrines across the land, one in each kind of country (plains, forest, redwood, desert, mountains,")
+        appendLine("snowy peaks, the wastes); bringing all seven home relights the beacon. Weave that into the story.")
         appendLine()
-        appendLine("PEOPLE (character models; the same mesh is the SAME person wherever they stand):")
-        for (m in World.meshes) appendLine("- $m: ${World.looks[m]}")
-        appendLine()
-        appendLine("SLOTS (where each person is met): ${World.slots.joinToString { World.slotKey(it.first, it.second) }}")
+        appendLine("THE KEEPER (first person met, by the Ashfall fire): ${Looks.of("mara")}.")
     }
 
-    /** Fills anything the model left out so every slot has someone to be. */
+    /** Fills anything the model left out. */
     private fun complete(c: Campaign, answers: Map<String, String>): Campaign {
         val off = offline(answers, Random(c.title.hashCode()))
         val player = PlayerInfo(
             c.player.name.ifBlank { off.player.name }, c.player.who.ifBlank { off.player.who },
             c.player.why.ifBlank { off.player.why }, c.player.seeking.ifBlank { off.player.seeking },
         )
-        val people = World.meshes.associateWith { m -> c.people[m] ?: off.people.getValue(m) }
-        val roles = World.slots.associate { (b, m) ->
-            val k = World.slotKey(b, m)
-            val r = c.roles[k]
-            k to if (r == null || r.doing.isBlank()) off.roles.getValue(k) else r
-        }
-        return c.copy(player = player, people = people, roles = roles,
-            premise = c.premise.ifBlank { off.premise }, tone = c.tone.ifBlank { off.tone })
+        val k = c.keeper
+        val keeper = PersonInfo(k.name.ifBlank { off.keeper.name }, k.personality.ifBlank { off.keeper.personality },
+            k.background.ifBlank { off.keeper.background }, k.knows.ifBlank { off.keeper.knows }, k.greeting.ifBlank { off.keeper.greeting })
+        return c.copy(player = player, keeper = keeper, premise = c.premise.ifBlank { off.premise },
+            tone = c.tone.ifBlank { off.tone }, lore = c.lore.ifBlank { off.lore })
     }
 
     fun offline(a: Map<String, String>, rng: Random = Random(a.values.joinToString().hashCode())): Campaign = offlineFor(a, rng)
 
     companion object {
-        /** A small local writer for when no AI is set up: names and roles drawn from the answers' seed. */
+        /** A small local writer for when no AI is set up: names drawn from the answers' seed. */
         fun offlineFor(a: Map<String, String>, rng: Random = Random(a.values.joinToString().hashCode())): Campaign {
             fun pick(key: String, pool: List<String>) = a[key].orEmpty().takeUnless(Setup::isSurprise) ?: pool.random(rng)
             val tone = pick("tone", listOf("Cozy", "Mysterious", "Adventurous"))
@@ -92,47 +88,33 @@ class CampaignWriter(private val router: LlmRouter) {
                 pick("why", listOf("following a letter", "running from something", "looking for someone")),
                 pick("seeking", listOf("a way home", "the truth about the ash", "somewhere to belong")),
             )
-            val names = listOf("Mara", "Pip", "Sael", "Kai", "Rook", "Odile", "Bram", "Tove", "Nell", "Corin", "Isk", "Vesna")
-                .shuffled(rng)
-            val traits = listOf(
-                "warm, dry and unhurried", "quick, curious and chatty", "quiet, precise and watchful",
-                "plain-spoken and steady", "gruff, blunt and secretly kind", "playful and a little sly",
-            ).shuffled(rng)
-            val people = World.meshes.mapIndexed { i, m ->
-                m to PersonInfo(m, names[i], traits[i % traits.size], "has lived around Ashfall for years and has opinions about it")
-            }.toMap()
-            val doing = mapOf(
-                Biome.VILLAGE to "is spending the evening in Ashfall village",
-                Biome.WASTES to "keeps a fire burning against the ash",
-                Biome.PLAINS to "is camped by the river on the plains",
-                Biome.DESERT to "is camped near the oasis, resting out of the sun",
-                Biome.MOUNTAINS to "is camped below the ridges, watching the weather",
-                Biome.SNOWY_MOUNTAINS to "is keeping warm by a fire in the snow",
-                Biome.FOREST to "is camped among the trees, listening to the birds",
-                Biome.REDWOOD to "is camped under the giant trees",
+            val keeper = PersonInfo(
+                listOf("Mara", "Odile", "Vesna", "Hild").random(rng),
+                "warm, dry and unhurried, with a long memory",
+                "has kept the Ashfall fire all her life and watched the beacon go dark",
+                "Ashfall, the beacon above the fire, and the old tale of the seven embers",
+                "So you're the one the road brought. Sit a while by the fire.",
             )
-            val roles = World.slots.associate { (b, m) ->
-                World.slotKey(b, m) to SlotRole(doing.getValue(b), World.place(b),
-                    if (b == Biome.VILLAGE) "Evening. You're not from here." else "Didn't expect anyone out here. Come warm up.")
-            }
             return Campaign(
-                "Ashfall", "You arrive at Ashfall, ${player.why}, hoping to find ${player.seeking}.", tone, player, people, roles,
+                "Ashfall", "You arrive at Ashfall, ${player.why}, hoping to find ${player.seeking}. The old beacon " +
+                    "above the village fire has gone cold, and the keeper says seven embers must be brought home to light it.",
+                tone, player, keeper,
+                "Seven embers sleep in stone shrines across the land, one in each kind of country. Carried home together, " +
+                    "they relight the beacon of Ashfall.",
             )
         }
 
         private val SYSTEM = """
-            You write the cast for ASHFALL, a real-time open-world game. Answer with ONE JSON object and nothing else:
+            You write the opening of ASHFALL, a real-time open-world game. Answer with ONE JSON object and nothing else:
             {"title": str, "premise": str (max 60 words: the situation the traveller walks into),
              "tone": str (a few words),
+             "lore": str (max 50 words: the seven embers and the beacon, in this story's words),
              "player": {"name": str, "who": str, "why": str, "seeking": str},
-             "people": [{"mesh": str, "name": str, "personality": str (max 15 words, how they talk),
-                         "background": str (max 35 words, incl. how they tie into what the traveller seeks)}],
-             "places": [{"slot": str (exactly as given), "doing": str (max 20 words, why they are there),
-                         "knows": str (max 40 words: the place, plus one lead or rumour for the traveller),
-                         "greeting": str (max 20 words, spoken on first meeting)}]}
-            Rules: one "people" entry per mesh, one "places" entry per slot. Fill blank answers with something fitting.
-            Match names and roles to each model's look. Keep it grounded and specific, no grand prophecy, no info dumps.
-            The story should be discovered by talking to people across the places; spread the clues around.
+             "keeper": {"name": str, "personality": str (max 15 words, how they talk),
+                        "background": str (max 35 words), "knows": str (max 40 words),
+                        "greeting": str (max 20 words, spoken on first meeting)}}
+            Fill blank answers with something fitting. Keep it grounded and specific, no grand prophecy, no info dumps.
+            Tie what the traveller seeks to the embers. Match the keeper's name to their look.
         """.trimIndent()
 
         /** Pulls the JSON object out of a reply (tolerates ```json fences and chatter around it). */

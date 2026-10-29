@@ -1,4 +1,10 @@
-// A built biome: static geometry baked into a few vertex batches, colliders, lights and emitters.
+// One chunk of the endless world: a 64 m square of ground with everything standing on it, baked into a
+// few vertex batches, plus its colliders, lights, fires and people. Chunks are built on a worker thread
+// from the WorldGen (pure, seeded) and handed to the GL thread for upload.
+//
+// LOD 0 (near) has everything: full trees, clutter, grass, structures, people. LOD 1 (far) is the
+// skyline: coarse ground, water, the cheap far versions of the trees and the big landmark buildings.
+// Tree positions are the same in both, so swapping a chunk's detail never moves anything.
 #pragma once
 #include <string>
 #include <vector>
@@ -6,6 +12,7 @@
 #include "assets.h"
 #include "biome.h"
 #include "mesh.h"
+#include "worldgen.h"
 
 namespace ash {
 
@@ -27,12 +34,11 @@ struct SmokeSource { Vec3 pos; float size; };
 // Texture slices the procedural builders need, resolved by name from the texture pack.
 struct Layers {
     int flat = 0, soft = 0, plaster = 0, beam = 0, planks = 0, shingles = 0, stone = 0, path = 0,
-        barkPine = 0, barkOak = 0, ruin = 0;
+        barkPine = 0, barkOak = 0, ruin = 0, sandstone = 0, linen = 0, wool = 0, leather = 0;
     std::vector<bool> cutout;  // per slice
 };
 
 struct BuildContext {
-    const Biome& biome;
     const TexturePak& tex;
     const MeshPak& meshes;
     Layers L;
@@ -40,68 +46,89 @@ struct BuildContext {
     float rand(float lo, float hi) { return rng.range(lo, hi); }
 };
 
+struct Piece;
+
+// The fire effect meshes (glowing ember, three flame cones), drawn by the renderer at the nearest fires.
+void buildFireFx(int flatLayer, MeshBuilder& ember, MeshBuilder flames[3]);
+
 struct World {
-    MeshBuilder opaque;    // houses, props, trunks, rocks, hills: one draw call
+    // ---- identity
+    int cx = 0, cz = 0, lod = 0;
+    const WorldGen* gen = nullptr;
+    float x0() const { return cx * kChunk; }
+    float z0() const { return cz * kChunk; }
+    bool owns(float x, float z) const { return x >= x0() && x < x0() + kChunk && z >= z0() && z < z0() + kChunk; }
+
+    MeshBuilder opaque;    // houses, props, trunks, rocks: one draw call
     MeshBuilder foliage;   // cutout cards: leaves, needles (no culling, alpha test / A2C)
-    MeshBuilder grass;     // small cutout scatter (grass, ferns), sorted into cells so far/behind ones skip
+    MeshBuilder grass;     // small cutout scatter (grass, ferns)
     // Clutter: scattered rocks, logs, stumps, scrub (opaque) and bushes (cutout). Every clutter and
     // grass instance carries its own cull distance in its vertex colour alpha (metres / 2); the vertex
     // shader collapses it beyond that, so distant clutter costs no pixels (see kLitVS, uFade).
     MeshBuilder clutter, clutterCut;
-    // Static batches are sorted into 10 m cells (by triangle centroid) with conservative bounds, so
-    // the renderer frustum-culls each cell and draws visible neighbours as one contiguous range.
+    // Static batches are sorted into 16 m cells (by triangle centroid) with conservative bounds, so the
+    // renderer frustum-culls each cell and draws visible neighbours as one contiguous range.
     struct Cell { uint32_t first = 0, count = 0; Vec3 lo, hi; };
     std::vector<Cell> opaqueCells, foliageCells, terrainCells, grassCells, clutterCells, clutterCutCells;
-    static constexpr float kCell = 10.f;
-    MeshBuilder terrain;   // splat-blended ground and the far hills (its own shader mode)
-    MeshBuilder water;     // lakes and rivers: colour r = depth below the surface, g = flow speed (raw bytes)
-    MeshBuilder decals;    // soft-edged path
-    MeshBuilder npc;       // the talking NPC; head weight in the wind byte
-    MeshBuilder characters;  // other people standing around, each in its own local space (see people)
-    MeshBuilder ember;
-    MeshBuilder flames[3];
+    static constexpr float kCell = 16.f;
+    // Ground: splat-blended across up to four texture layers per chunk. Vertex weights for the first
+    // three ride in colour alpha, roughness and emissive (the fourth is what's left); the layers and their
+    // tile sizes are per-chunk uniforms (see the terrain shader).
+    MeshBuilder terrain;
+    int terrainLayers[4] = {0, 0, 0, 0};
+    float terrainTile[4] = {1, 1, 1, 1};   // metres per repeat of each layer
+    int glowSlot = -1;                     // which of the four layers has glowing cracks (-1 none)
+    int glowLayer = 0;                     // ...and the crack texture slice
+    float glowStrength = 0;
+    Vec3 glowColor{1, 0.4f, 0.12f};
+    MeshBuilder water;     // sea, lakes, rivers: colour r = depth below the surface, g = flow speed (raw bytes)
+    MeshBuilder decals;    // streets and paths
+    MeshBuilder characters;  // people standing around, each in its own local space (see people)
     std::vector<GlowVertex> halos, pools;
     std::vector<uint16_t> haloIdx, poolIdx;
+    Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};  // bounds of everything drawn
 
     std::vector<BoxCollider> boxes;
     std::vector<CircleCollider> circles;
     std::vector<SmokeSource> smoke;
-    std::vector<Vec3> fires;  // ember emitters
+    struct Fire { Vec3 pos; float scale; };
+    std::vector<Fire> fires;  // flames and embers are drawn at the nearest few
+    struct Light { Vec3 pos, color; float radius = 7, power = 1; int kind = 1; };  // kind 1 fire, 2 lantern
+    std::vector<Light> lights;
 
     // one entry per character in `characters`: where its index range is and how it idles
     struct Person {
-        uint32_t first = 0, count = 0;  // index range in `characters`
+        uint32_t first = 0, count = 0;        // index range in `characters`
         uint32_t lodFirst = 0, lodCount = 0;  // the light version used at distance (= full if none)
         Vec3 pos;
         float yaw = 0, headPivotY = 1.5f, chestPivotY = 1.1f, phase = 0;
-        std::string name;  // pack mesh name; the app keys personas on "<biome>/<name>"
+        std::string mesh;   // pack mesh name (their look)
+        std::string key;    // unique, stable id ("<structure id>:<n>"): the app keys personas on it
+        std::string role;   // what they do here ("innkeeper", "gate guard"...)
+        std::string place;  // the structure's name
+        std::string kind;   // the structure's kind ("village", "city"...)
+        int biome = 0;
     };
     std::vector<Person> people;
 
-    bool hasNpc = false, hasFire = false;
-    Vec3 npcPos{3.4f, 0.f, 2.6f};
-    float npcYaw = 0;
-    float npcHeadPivotY = 1.5f, npcChestPivotY = 1.1f;
-    Vec3 firePos{-1.4f, 0.f, -1.8f};
-    Vec3 lightPos[2] = {{-1.4f, 0.9f, -1.8f}, {5.0f, 2.2f, 4.0f}};
-    Vec3 lightColor[2] = {{1.0f, 0.54f, 0.24f}, {1.0f, 0.7f, 0.42f}};
-    float lightRadius[2] = {7, 9};
-    float lightPower[2] = {1, 1};  // multiplies the per-frame flicker intensity
-    int lightKind[2] = {0, 0};     // 0 off, 1 fire flicker, 2 lantern flicker
+    // an ember shrine in this chunk (at most one)
+    bool hasEmber = false;
+    int emberIndex = -1;  // the biome whose ember it is
+    Vec3 emberPos;
 
-    const Biome* biome = nullptr;
-    int terrainB = 0, glowLayer = 0, capLayer = -1, rippleLayer = 0;
-
-    void build(const Biome& b, const TexturePak& tex, const MeshPak& meshes);
-    float height(float x, float z) const;
-    // Metres from the nearest shore (negative = in the water) and that water's surface height.
+    void build(const WorldGen& g, int cx, int cz, int lod, const TexturePak& tex, const MeshPak& meshes);
+    float height(float x, float z) const { return gen->height(x, z); }
+    // Metres from the nearest shore (negative = in the water), estimated by sampling; and the level.
     float shoreDistance(float x, float z, float* level = nullptr) const;
     // How deep the water is here (<= 0: dry ground).
-    float waterDepth(float x, float z) const;
+    float waterDepth(float x, float z) const { return kSeaLevel - height(x, z); }
+    const Biome* biomeAt(float x, float z) const;
 
-    // ---- used by biome layouts ----
+    // ---- used by the structure builders ----
     void addBox(float x, float z, float hx, float hz) { boxes.push_back({x - hx, x + hx, z - hz, z + hz}); }
     void addCircle(float x, float z, float r) { circles.push_back({x, z, r}); }
+    // A wall of any direction as a row of circles.
+    void addSegment(float x1, float z1, float x2, float z2, float r);
     void addHalo(Vec3 p, Vec3 color, float size, float intensity, int flicker);
     void addPool(const Mat4& xf, float sx, float sz, Vec3 color, float intensity, int flicker);
     // Places a pack mesh: trunks/rocks go to the opaque batch, cutout cards to the foliage batch.
@@ -109,51 +136,34 @@ struct World {
     bool place(BuildContext& c, const char* name, float x, float z, float rotY, float scale, float collide = 0.f,
                float lift = 0.f);
     bool blocked(float x, float z, float pad) const;
-    float pathDistance(float x, float z) const;
 
     void buildHouse(BuildContext& c, float x, float z, float rot, bool lit, bool chimney, float w = 4.4f,
-                    float d = 4.9f, float h = 2.8f, float roofH = 1.75f);
+                    float d = 4.9f, float h = 2.8f, float roofH = 1.75f, uint32_t plaster = 0xfff4e6,
+                    uint32_t roof = 0xe8e0d8);
     void buildFence(BuildContext& c, float x1, float z1, float x2, float z2);
-    void makeFire(BuildContext& c, Vec3 pos, int lightSlot, float scale = 1.35f);
+    void makeFire(BuildContext& c, Vec3 pos, float scale = 1.35f);
     void makeLantern(BuildContext& c, float x, float z);
     void makeWoodpile(BuildContext& c, float x, float z, float rot);
     void makeRuinWall(BuildContext& c, Vec3 a, Vec3 b, float height, float thick, float seed);
-    void addCharacter(BuildContext& c, const char* name, float x, float z, float yaw);
-    // A traveller's camp: a small fire, a log to sit on, a pack, and the person standing by it.
-    void makeCamp(BuildContext& c, const char* person, float x, float z, float faceYaw);
+    void makeCairn(BuildContext& c, float x, float z, float scale);
+    void makeShrine(BuildContext& c, float x, float z, float rot, int ember);
+    void addCharacter(BuildContext& c, const char* mesh, float x, float z, float yaw);
+    void buildPiece(BuildContext& c, const Piece& p, const Structure& s);
+    // Picks a character model for a role (prefers models made for it), stable for a given seed.
+    static std::string pickCharacter(const MeshPak& meshes, const std::string& role, uint32_t seed);
 
 private:
     void makeTerrain(BuildContext& c);
-    void makePath(BuildContext& c);
-    void makeHills(BuildContext& c);
     void makeWater(BuildContext& c);
-    float naturalHeight(float x, float z) const;  // before lakes and rivers are carved in
-    float carve(float x, float z, float h) const;
-    float lakeRadius(int i, float x, float z) const;  // the lake's (wobbly) shore radius towards x, z
-    struct LakeW { float x, z, r, depth, level; };
-    std::vector<LakeW> lakes_;
-    // Rivers, creeks and streams: a polyline flowing from the first point to the last, with the water
-    // surface (never rising downstream) and half width at every sample.
-    struct Channel {
-        std::vector<Vec3> pts;       // x, arc length (m), z
-        std::vector<float> level, width;
-        float depth = 1.4f, flow = 0.55f;
-    };
-    struct ChannelHit { float d = 1e9f, w = 0, level = 0, along = 0, slope = 0; };  // nearest point on one channel
-    static constexpr int kMaxChannels = 8;
-    std::vector<Channel> channels_;
-    std::vector<std::vector<uint32_t>> chanGrid_;  // 6 m cells: channel << 16 | segment
-    void genWater();  // places lakes in basins, rivers and streams along the terrain's descent
-    void indexChannels();
-    void nearChannels(float x, float z, ChannelHit* hits) const;  // hits[kMaxChannels]
-    void scatter(BuildContext& c, const ScatterRule& r);
-    void makeNpc(BuildContext& c);
-    static void sortCells(MeshBuilder& mb, std::vector<Cell>& cells);
+    void buildStructures(BuildContext& c);
+    void scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIndex, const std::vector<Structure>& near);
+    static void sortCells(MeshBuilder& mb, std::vector<Cell>& cells, float cell);
     MeshBuilder* cutoutTarget_ = &foliage;  // where place() sends cutout triangles
     MeshBuilder* opaqueTarget_ = &opaque;   // ...and opaque ones
     static void headAndChest(const PakMesh& m, float& head, float& chest);
-    std::vector<Vec3> pathPts_;
     std::vector<CircleCollider> scatterKeep_;  // big scatter items, for keepOut
+    std::vector<std::pair<Vec3, Vec3>> streets_;  // street segments (for keeping scatter off them)
+    float streetDistance(float x, float z) const;
 };
 
 }  // namespace ash

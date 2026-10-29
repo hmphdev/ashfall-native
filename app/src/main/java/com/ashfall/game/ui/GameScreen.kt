@@ -46,7 +46,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import com.ashfall.game.Biome
 import com.ashfall.game.GamePrefs
 import com.ashfall.game.GameSurfaceView
 import com.ashfall.game.KeyboardInput
@@ -59,16 +58,22 @@ import com.ashfall.game.llm.LlmStore
 import com.ashfall.game.talk.CampaignStore
 import com.ashfall.game.talk.CampaignWriter
 import com.ashfall.game.talk.LiveContext
+import com.ashfall.game.game.Compass
+import com.ashfall.game.game.Landmarks
+import com.ashfall.game.game.Place
+import com.ashfall.game.game.Quest
+import com.ashfall.game.game.SaveState
+import com.ashfall.game.game.SaveStore
+import com.ashfall.game.game.Site
+import com.ashfall.game.game.TalkTarget
 import com.ashfall.game.talk.TalkController
-import com.ashfall.game.talk.World
-import com.ashfall.game.talk.persona
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
-fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInput) {
+fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInput, saves: SaveStore, initialSave: SaveState) {
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
@@ -76,7 +81,6 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
 
     // ---- settings
     var quality by remember { mutableStateOf(prefs.quality) }
-    var biome by remember { mutableStateOf(prefs.biome) }
     var weather by remember { mutableStateOf(prefs.weather) }
     var sound by remember { mutableStateOf(prefs.sound) }
     var showFps by remember { mutableStateOf(prefs.showFps) }
@@ -92,52 +96,84 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     val llmStore = remember { LlmStore(context) }
     var llmConfig by remember { mutableStateOf(llmStore.load()) }
     val router = remember { LlmRouter { llmConfig } }
-    val talk = remember { TalkController(scope, router, CampaignStore(context)) }
+    val campaignStore = remember { CampaignStore(context) }
+    val talk = remember { TalkController(scope, router, campaignStore) }
     val writer = remember { CampaignWriter(router) }
+
+    // ---- the playthrough
+    var save by remember { mutableStateOf(initialSave) }
+    val landmarks = remember(save.seed) { Landmarks.parse(NativeEngine.landmarks()) }
 
     // ---- engine state
     var flags by remember { mutableIntStateOf(0) }
     var fps by remember { mutableIntStateOf(0) }
     var stamina by remember { mutableFloatStateOf(1f) }
-    var talkName by remember { mutableStateOf("") }
+    var target by remember { mutableStateOf<TalkTarget?>(null) }
+    var place by remember { mutableStateOf(Place("", "", "")) }
+    var pose by remember { mutableStateOf(floatArrayOf(0f, 0f, 0f)) }
     var notice by remember { mutableStateOf<String?>(null) }
     var reportStep by remember { mutableStateOf<String?>(null) }
     var hintVisible by remember { mutableStateOf(true) }
     var sprintOn by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var aiOpen by remember { mutableStateOf(false) }
+    var mapOpen by remember { mutableStateOf(false) }
     var arrival by remember { mutableStateOf<String?>(null) }
+    var toast by remember { mutableStateOf<Pair<String, String>?>(null) }
     val stick = remember { StickState() }
 
     val ready = flags and NativeEngine.FLAG_READY != 0
     val campaign = talk.campaign
     val inSetup = campaign == null
     val chatting = talk.open
-    val paused = menuOpen || aiOpen
+    val paused = menuOpen || aiOpen || mapOpen
     LaunchedEffect(paused) { NativeEngine.setPaused(paused) }
+    LaunchedEffect(save.embers, save.beacon) { NativeEngine.setProgress(save.embers, save.beacon) }
 
-    fun liveContext(): LiveContext {
+    fun persist(s: SaveState = save) {
+        val p = NativeEngine.pose()
+        save = s.copy(x = p[0], z = p[1], yaw = p[2])
+        saves.save(save)
+    }
+
+    fun liveContext(rumour: String = ""): LiveContext {
         val rain = NativeEngine.precipitation()
+        val snowy = place.biome.contains("SNOW")
         val weatherText = when {
             rain < 0.08f -> "clear"
-            biome.snow -> if (rain < 0.5f) "light snow" else "heavy snow, wind"
+            snowy -> if (rain < 0.5f) "light snow" else "heavy snow, wind"
             rain < 0.5f -> "light rain"
             else -> "heavy rain with thunder"
         }
         val moving = hypot(stick.x + keyboard.axisX(), stick.y + keyboard.axisY()) > 0.2f
         val state = when {
+            flags and NativeEngine.FLAG_SWIMMING != 0 -> "swimming in the water nearby"
             sprintOn || stick.overpush || keyboard.sprint -> "out of breath, having just run up"
             moving -> "moving about close by"
             else -> "standing close by"
         }
-        return LiveContext(World.place(biome), weatherText, state, metBefore = false)
+        val found = Quest.count(save.embers)
+        val quest = when {
+            save.beacon -> "the traveller relit the beacon of Ashfall with all seven embers"
+            found == 0 -> "the traveller is looking for the seven lost embers and carries none yet"
+            else -> "the traveller carries $found of the seven embers"
+        }
+        return LiveContext(weatherText, state, metBefore = false, quest = quest, rumour = rumour)
     }
 
     fun openTalk() {
-        val who = talkName
-        if (talk.open || who.isEmpty() || talk.campaign == null || menuOpen || aiOpen) return
+        val who = target ?: return
+        if (talk.open || talk.campaign == null || paused) return
+        // everyone has heard something: talking to someone tells you where the next ember lies
+        val p = NativeEngine.pose()
+        val next = Quest.nextRumour(landmarks, save.embers, save.revealed, p[0], p[1])
+        val rumour = next?.let { Quest.rumourText(it, p[0], p[1]) }.orEmpty()
+        if (next != null) {
+            persist(save.copy(revealed = save.revealed or (1 shl next.biome)))
+            notice = "Heard of an ember in the ${next.title.lowercase()} · marked on your compass"
+        }
         NativeEngine.setDialogueOpen(true)
-        talk.start(biome, who, liveContext())
+        talk.start(who, liveContext(rumour))
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
@@ -147,12 +183,20 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         keyboard.typing = false
     }
 
-    fun travel(b: Biome) {
+    fun lightBeacon() {
+        if (save.beacon || Quest.count(save.embers) < Quest.TOTAL) return
+        persist(save.copy(beacon = true))
+        toast = "THE BEACON BURNS" to "Ashfall's fire is lit again. Seven embers, home."
+        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
+    fun travel(site: Site) {
         closeTalk()
-        biome = b
-        prefs.biome = b
-        NativeEngine.setBiome(b.ordinal)
+        val (x, z, yaw) = arrivalNear(site)
+        NativeEngine.restorePose(x, z, yaw)
+        mapOpen = false
         menuOpen = false
+        notice = "Travelling to ${site.name}…"
     }
 
     LaunchedEffect(quality, probe) {
@@ -169,9 +213,10 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             activity?.recreate()  // the EGL config (and so MSAA) is fixed per surface
         }
     }
-    LaunchedEffect(ready, biome) {
-        if (ready) {
-            arrival = biome.title
+    // arriving somewhere: the place name (a village, a city) or the land itself fades in
+    LaunchedEffect(place.label, ready) {
+        if (ready && place.label.isNotBlank()) {
+            arrival = place.label
             delay(3200)
             arrival = null
         }
@@ -184,8 +229,27 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     }
     LaunchedEffect(notice) {
         if (notice != null) {
-            delay(4000)
+            delay(4500)
             notice = null
+        }
+    }
+    LaunchedEffect(toast) {
+        if (toast != null) {
+            delay(4200)
+            toast = null
+        }
+    }
+    // autosave, play time and discovering places as you walk
+    LaunchedEffect(ready, inSetup) {
+        while (ready && !inSetup) {
+            delay(2000)
+            if (paused) continue
+            val p = NativeEngine.pose()
+            val found = Site.parseList(NativeEngine.structuresNear(p[0], p[1], 160f))
+            var s = save.withSites(found).copy(playSeconds = save.playSeconds + 2)
+            val inside = found.firstOrNull { it.name == place.name && it.kind == place.kind }
+            if (inside != null && inside.id !in s.visitedIds) s = s.copy(visitedIds = s.visitedIds + inside.id)
+            persist(s)
         }
     }
 
@@ -213,13 +277,25 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                     if (sprintOn && now - idleSince > 600_000_000L) sprintOn = false
                 } else idleSince = 0L
                 NativeEngine.setSprint(!blocked && (sprintOn || stick.overpush || keyboard.sprint))
+                pose = NativeEngine.pose()
 
                 if (now - lastTalk > 250_000_000L) {
                     lastTalk = now
                     stamina = NativeEngine.stamina()
-                    talkName = NativeEngine.talkTarget()
+                    target = TalkTarget.parse(NativeEngine.talkTarget())
+                    place = Place.parse(NativeEngine.placeInfo())
+                    // an ember just picked up?
+                    val e = NativeEngine.embers()
+                    if (e != save.embers && f and NativeEngine.FLAG_READY != 0) {
+                        val new = e and save.embers.inv()
+                        val title = landmarks.shrines.firstOrNull { (new shr it.biome) and 1 == 1 }?.title ?: ""
+                        val n = Quest.count(e)
+                        persist(save.copy(embers = e))
+                        toast = "EMBER OF THE $title" to if (n >= Quest.TOTAL) "All seven! Take them home to Ashfall." else "$n of ${Quest.TOTAL} embers"
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
                     if (talk.campaign != null && f and NativeEngine.FLAG_READY != 0 && !currentPaused &&
-                        talk.tick(biome, NativeEngine.nearbyPerson(), liveContext())) {
+                        talk.tick(TalkTarget.parse(NativeEngine.nearbyPerson()), liveContext())) {
                         NativeEngine.setDialogueOpen(false)
                         keyboard.typing = false
                     }
@@ -244,13 +320,15 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             }
         }
     }
+    DisposableEffect(Unit) { onDispose { persist() } }
 
     DisposableEffect(keyboard) {
         keyboard.onAction = { action ->
             when (action) {
-                KeyboardInput.Action.Talk -> openTalk()
+                KeyboardInput.Action.Talk -> if (flags and NativeEngine.FLAG_NEAR_BEACON != 0 && target == null) lightBeacon() else openTalk()
                 KeyboardInput.Action.Close -> when {
                     aiOpen -> aiOpen = false
+                    mapOpen -> mapOpen = false
                     menuOpen -> menuOpen = false
                     talk.open -> closeTalk()
                     talk.campaign != null -> menuOpen = true
@@ -264,11 +342,28 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     BackHandler(enabled = true) {
         when {
             aiOpen -> aiOpen = false
+            mapOpen -> mapOpen = false
             menuOpen -> menuOpen = false
             chatting -> closeTalk()
             !inSetup -> menuOpen = true
             else -> activity?.moveTaskToBack(true)
         }
+    }
+
+    // compass marks: embers you've heard of, home, places you know nearby
+    val marks = remember(pose[0].roundToInt() / 4, pose[1].roundToInt() / 4, save.revealed, save.embers, save.sites.size, save.beacon) {
+        val (x, z) = pose[0] to pose[1]
+        val out = ArrayList<CompassMark>()
+        for (s in landmarks.shrines)
+            if ((save.revealed shr s.biome) and 1 == 1 && (save.embers shr s.biome) and 1 == 0)
+                out += CompassMark(Compass.bearing(x, z, s.x, s.z), Color(0xFFFF9A3C), big = true)
+        landmarks.home?.let { h ->
+            if (Compass.dist(x, z, h.x, h.z) > 60f)
+                out += CompassMark(Compass.bearing(x, z, h.x, h.z), if (Quest.count(save.embers) >= Quest.TOTAL && !save.beacon) Color(0xFFFFE08A) else Color(0xFFE9E1D3), big = Quest.count(save.embers) >= Quest.TOTAL)
+        }
+        for (s in save.sites)
+            if (Compass.dist(x, z, s.x, s.z) in 70f..900f) out += CompassMark(Compass.bearing(x, z, s.x, s.z), Color(0x99C9A36A))
+        out
     }
 
     Box(Modifier.fillMaxSize().background(Ash.Ink)) {
@@ -284,35 +379,52 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
 
         // the soft keyboard pushes the chat card up instead of covering it
         if (!inSetup) Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).imePadding()) {
-            // top left: menu
-            BasicText(
-                "☰  ${campaign?.title?.uppercase() ?: "ASHFALL"}",
-                style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.8f), fontSize = 10.sp),
-                modifier = Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 12.dp)
-                    .background(Color(0x5508090B), RoundedCornerShape(3.dp))
-                    .clickable { menuOpen = true }
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            )
-            // top right: fps (tap: quality, long-press: perf probes)
-            if (showFps || notice != null) StatsChip(
-                fps = if (showFps) fps else 0,
-                quality = if (probe == PerfProbe.OFF) quality.label else "${quality.label} · ${probe.label}",
-                hint = "Left side: move   Right side: look\nPush the stick far, Shift, or RUN to sprint",
-                hintVisible = hintVisible && !chatting,
-                notice = notice ?: reportStep,
-                onTap = { quality = quality.next() },
-                onLongPress = { probe = probe.next() },
-                modifier = Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 14.dp),
-            )
+            // top left: menu, then the goal
+            Column(Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 12.dp)) {
+                BasicText(
+                    "☰  ${campaign?.title?.uppercase() ?: "ASHFALL"}",
+                    style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.8f), fontSize = 10.sp),
+                    modifier = Modifier
+                        .background(Color(0x5508090B), RoundedCornerShape(3.dp))
+                        .clickable { menuOpen = true }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                )
+                Spacer(Modifier.height(10.dp))
+                ObjectiveLine(Quest.count(save.embers), Quest.TOTAL, Quest.objective(save.embers, save.beacon, save.revealed))
+            }
+            // top centre: the compass, and where you are
+            Column(Modifier.align(Alignment.TopCenter).padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                CompassStrip(pose[2], marks)
+                Spacer(Modifier.height(3.dp))
+                BasicText(place.label.uppercase(), style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.6f), fontSize = 9.sp,
+                    shadow = Shadow(Ash.Shadow, blurRadius = 6f)))
+            }
+            // top right: fps (tap: quality, long-press: perf probes), the map, notices
+            Column(Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 12.dp), horizontalAlignment = Alignment.End) {
+                BasicText("MAP", style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.85f), fontSize = 10.sp),
+                    modifier = Modifier.background(Color(0x5508090B), RoundedCornerShape(3.dp)).clickable { mapOpen = true }
+                        .padding(horizontal = 12.dp, vertical = 8.dp))
+                Spacer(Modifier.height(8.dp))
+                StatsChip(
+                    fps = if (showFps) fps else 0,
+                    quality = if (!showFps) "" else if (probe == PerfProbe.OFF) quality.label else "${quality.label} · ${probe.label}",
+                    hint = "Left side: move   Right side: look\nPush the stick far, Shift, or RUN to sprint\nTalk to people: they know where the embers are",
+                    hintVisible = hintVisible && !chatting,
+                    notice = notice ?: reportStep,
+                    onTap = { quality = quality.next() },
+                    onLongPress = { probe = probe.next() },
+                )
+            }
 
             BarkSubtitle(talk.bark, Modifier.align(Alignment.BottomCenter).padding(bottom = if (chatting) 250.dp else 120.dp))
 
             if (!chatting) {
-                val name = if (talkName.isEmpty()) "" else campaign?.persona(biome, talkName)?.name.orEmpty()
+                val nearBeacon = flags and NativeEngine.FLAG_NEAR_BEACON != 0 && !save.beacon && Quest.count(save.embers) >= Quest.TOTAL
+                val who = target
                 TalkButton(
-                    visible = talkName.isNotEmpty() && !paused,
-                    label = if (name.isEmpty()) "Talk" else "Talk to $name",
-                    onClick = ::openTalk,
+                    visible = (who != null || nearBeacon) && !paused,
+                    label = if (nearBeacon && who == null) "Light the beacon" else if (who == null) "Talk" else "Talk to ${talk.nameFor(who)}",
+                    onClick = { if (nearBeacon && who == null) lightBeacon() else openTalk() },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 112.dp),
                 )
                 SprintButton(
@@ -329,8 +441,9 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             )
         }
 
-        Reticle(near = talkName.isNotEmpty() && !chatting, hidden = chatting || inSetup || paused)
-        ArrivalCard(arrival.takeIf { !inSetup && !paused }, campaign?.player?.name)
+        Reticle(near = target != null && !chatting, hidden = chatting || inSetup || paused)
+        ArrivalCard(arrival.takeIf { !inSetup && !paused }, null)
+        Toast(toast?.first, toast?.second)
 
         if (inSetup && ready) SetupScreen(
             writer = writer,
@@ -343,17 +456,26 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 hintVisible = true
             },
         )
-        if (menuOpen && !aiOpen) PauseMenu(
-            MenuState(biome, weather, sound, quality, showFps, campaign?.title, router.current()?.label ?: "Offline"),
+        if (menuOpen && !aiOpen && !mapOpen) PauseMenu(
+            MenuState(weather, sound, quality, showFps, campaign?.title, router.current()?.label ?: "Offline",
+                journal(save, campaignStore.peopleMet())),
             MenuActions(
                 resume = { menuOpen = false },
-                travel = ::travel,
+                map = { mapOpen = true },
                 weather = { weather = weather.next(); prefs.weather = weather },
                 sound = { sound = !sound; prefs.sound = sound },
                 quality = { quality = quality.next() },
                 fps = { showFps = !showFps; prefs.showFps = showFps },
                 ai = { aiOpen = true },
-                newStory = { menuOpen = false; talk.resetCampaign() },
+                newStory = {
+                    // a new story is a new world
+                    menuOpen = false
+                    talk.resetCampaign()
+                    val fresh = SaveState.newWorld()
+                    saves.save(fresh)
+                    save = fresh
+                    NativeEngine.setSeed(fresh.seed)
+                },
                 perfReport = {
                     menuOpen = false
                     if (ready) scope.launch {
@@ -367,14 +489,24 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 },
             ),
         )
+        if (mapOpen) MapScreen(save, landmarks, pose[0], pose[1], pose[2], onTravel = ::travel, onClose = { mapOpen = false })
         if (aiOpen) AiSettings(
             llmConfig, router,
             onChange = { llmConfig = it; llmStore.save(it) },
             onTyping = { keyboard.typing = it },
             onClose = { aiOpen = false; keyboard.typing = false },
         )
-        LoadingVeil(visible = !ready, subtitle = "TRAVELLING TO ${biome.title}")
+        LoadingVeil(visible = !ready, subtitle = if (save.hasPose || !inSetup) "THE ROAD GOES ON" else "BUILDING THE WORLD")
     }
+}
+
+/** A few lines on how the journey stands, for the pause menu. */
+private fun journal(s: SaveState, peopleMet: Int): String {
+    val mins = s.playSeconds / 60
+    val time = if (mins < 60) "$mins min" else "${mins / 60} h ${mins % 60} min"
+    return "Embers: ${Quest.count(s.embers)} of ${Quest.TOTAL}${if (s.beacon) " · the beacon burns" else ""}\n" +
+        "Places found: ${s.sites.size} · visited: ${s.visitedIds.size} · people met: $peopleMet\n" +
+        "World seed ${s.seed} · played $time"
 }
 
 /** The place name fades in for a few seconds when you arrive somewhere. */

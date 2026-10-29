@@ -148,6 +148,13 @@ void Audio::render(float* out, int frames, int rate) {
         cry_.pan = params.cryPan.load();
         cry_.notes = cry_.kind == 1 ? 2 + (uni() < 0.5f ? 1 : 0) : 1;
     }
+    int chimes = params.chimes.load();
+    if (chimes != seenChimes_) {
+        seenChimes_ = chimes;
+        chime_ = Chime{};
+        chime_.t = 0;
+        chime_.kind = params.chimeKind.load();
+    }
     int thunders = params.thunders.load();
     if (thunders != seenThunders_) {
         seenThunders_ = thunders;
@@ -378,6 +385,42 @@ void Audio::render(float* out, int frames, int rate) {
             s = cry_.lp * cry_.gain;
             L += s * (1.f - cry_.pan) * 2.f;
             R += s * cry_.pan * 2.f;
+        }
+
+        // ---- chimes
+        if (chime_.t >= 0) {
+            const float t = chime_.t;
+            chime_.t += dt;
+            float s = 0;
+            if (chime_.kind == 0) {
+                // E5, G#5, B5 a beat apart, each a struck bell: fundamental plus two inharmonic partials
+                static const float notes[3] = {659.3f, 830.6f, 987.8f};
+                static const float parts[3] = {1.f, 2.76f, 5.4f}, amps[3] = {1.f, 0.35f, 0.12f}, decays[3] = {1.1f, 0.45f, 0.18f};
+                for (int n = 0; n < 3; ++n) {
+                    float tn = t - n * 0.13f;
+                    if (tn < 0) continue;
+                    for (int k = 0; k < 3; ++k) {
+                        float& ph = chime_.ph[n * 3 + k];
+                        ph += kTau * notes[n] * parts[k] * dt;
+                        s += std::sin(ph) * amps[k] * std::exp(-tn / decays[k]) * std::fmin(1.f, tn / 0.004f);
+                    }
+                }
+                s *= 0.16f;
+                if (t > 3.f) chime_.t = -1;
+            } else {
+                // a soft A minor swell with a breath of wind sweeping up through it
+                static const float chord[4] = {220.f, 261.6f, 329.6f, 440.f};
+                float env = std::fmin(1.f, t / 0.35f) * std::exp(-std::fmax(0.f, t - 0.35f) / 0.9f);
+                for (int k = 0; k < 4; ++k) {
+                    chime_.ph[k] += kTau * chord[k] * (1.f + 0.002f * std::sin(t * 5.f + k)) * dt;
+                    s += std::sin(chime_.ph[k]) * (k == 3 ? 0.4f : 1.f);
+                }
+                float sweep = chime_.f.process(white(), svfF(400.f + 2400.f * std::fmin(1.f, t / 1.2f), rate), 0.5f);
+                s = (s * 0.1f + sweep * 0.5f) * env;
+                if (t > 4.f) chime_.t = -1;
+            }
+            L += s;
+            R += s;
         }
 
         // ---- footsteps

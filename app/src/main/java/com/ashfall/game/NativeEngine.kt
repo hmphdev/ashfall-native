@@ -5,6 +5,8 @@ object NativeEngine {
     const val FLAG_NEAR_NPC = 1
     const val FLAG_READY = 2
     const val FLAG_DIALOGUE_FOCUSED = 4
+    const val FLAG_NEAR_BEACON = 8
+    const val FLAG_SWIMMING = 16
 
     init {
         System.loadLibrary("ashfall")
@@ -18,7 +20,30 @@ object NativeEngine {
     @JvmStatic external fun onSurfaceChanged(width: Int, height: Int)
     @JvmStatic external fun onDrawFrame()
 
-    // any thread
+    // ---- the world (any thread)
+    /** Starts the endless world of this seed; you appear at its spawn village unless a pose is restored. */
+    @JvmStatic external fun setSeed(seed: Int)
+    @JvmStatic external fun seed(): Int
+    /** Puts the player at (x, z) facing yaw; the loading veil shows until the ground there is built. */
+    @JvmStatic external fun restorePose(x: Float, z: Float, yaw: Float)
+    /** x, z, yaw (radians; 0 = north, increasing turns left). */
+    @JvmStatic external fun pose(): FloatArray
+    /** "<biome title>|<place name>|<place kind>" where you stand (the last two may be empty). */
+    @JvmStatic external fun placeInfo(): String
+    /** Structures near (x, z): "<kind>|<x>|<z>|<name>|<id>" joined with ';'. */
+    @JvmStatic external fun structuresNear(x: Float, z: Float, radius: Float): String
+    /** Ember shrines "<biome>|<x>|<z>|<biome title>" and "home|<x>|<z>|<name>", joined with ';'. */
+    @JvmStatic external fun landmarks(): String
+    /** World map pixels (ARGB) centred on (x, z). Slow-ish: call off the main thread. */
+    @JvmStatic external fun mapImage(x: Float, z: Float, metresPerPixel: Float, size: Int): IntArray
+
+    // ---- the game
+    /** Embers found (bit per biome) and whether the beacon burns: the save tells the engine. */
+    @JvmStatic external fun setProgress(embers: Int, beacon: Boolean)
+    /** Embers found, including any just picked up. */
+    @JvmStatic external fun embers(): Int
+
+    // ---- input and state (any thread)
     @JvmStatic external fun setMove(x: Float, y: Float)
     @JvmStatic external fun addLook(dxRadians: Float, dyRadians: Float)
     @JvmStatic external fun setDialogueOpen(open: Boolean)
@@ -26,15 +51,13 @@ object NativeEngine {
     @JvmStatic external fun setSprint(on: Boolean)
     /** Stamina 0..1; negative while winded (no sprinting until it's back to 35%). */
     @JvmStatic external fun stamina(): Float
-    /** Mesh name of who you can talk to now (or are talking to); "" = nobody in reach. */
+    /** Who you can talk to now (or are talking to): "<key>|<mesh>|<role>|<place>|<kind>|<biome>"; "" = nobody. */
     @JvmStatic external fun talkTarget(): String
-    /** Nearest person within 14 m (or your conversation partner) as "mesh|metres"; "" = nobody. */
+    /** The nearest person within 14 m (or your conversation partner): talkTarget()'s fields + "|<metres>". */
     @JvmStatic external fun nearbyPerson(): String
     @JvmStatic external fun setQuality(level: Int)
     @JvmStatic external fun setPaused(paused: Boolean)
     @JvmStatic external fun setDebugFlags(flags: Int)
-    /** Switches biome; the world is rebuilt on the GL thread and FLAG_READY drops until it draws. */
-    @JvmStatic external fun setBiome(index: Int)
     /** 0 automatic (each biome's chance of rain or snow), 1 always clear, 2 always rain / snow. */
     @JvmStatic external fun setWeather(mode: Int)
     /** Mutes / unmutes the synthesized soundscape. */

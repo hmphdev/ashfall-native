@@ -9,8 +9,9 @@ import com.ashfall.game.talk.CampaignStore
 import com.ashfall.game.talk.CampaignWriter
 import com.ashfall.game.talk.Conversation
 import com.ashfall.game.talk.NpcBrain
-import com.ashfall.game.talk.World
-import com.ashfall.game.talk.persona
+import com.ashfall.game.talk.PeopleWriter
+import com.ashfall.game.talk.isKeeper
+import com.ashfall.game.game.TalkTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -70,11 +71,12 @@ class TalkTest {
     }
 
     @Test
-    fun offlineCampaignFillsEverySlotFromAnswers() {
+    fun offlineCampaignFillsEverythingFromAnswers() {
         val c = CampaignWriter.offlineFor(mapOf("name" to "Wren", "who" to "Surprise me"))
         assertEquals("Wren", c.player.name)
         assertFalse(c.player.who.equals("Surprise me", true))
-        for ((b, m) in World.slots) assertTrue(c.persona(b, m).name.isNotBlank())
+        assertTrue(c.keeper.name.isNotBlank())
+        assertTrue(c.lore.contains("embers"))
         // round trip through storage
         val back = CampaignStore.decode(CampaignStore.encode(c))
         assertEquals(c, back)
@@ -82,12 +84,26 @@ class TalkTest {
 
     @Test
     fun llmCampaignJsonIsReadAndChatterIgnored() {
-        val reply = "Sure!\n```json\n" + """{"title":"Embers","premise":"p","tone":"t","player":{"name":"A","who":"b","why":"c","seeking":"d"},
-            "people":[{"mesh":"pip","name":"Tilly","personality":"x","background":"y"},{"mesh":"nobody","name":"Z"}],
-            "places":[{"slot":"plains/pip","doing":"fishing","knows":"river","greeting":"hey"}]}""" + "\n```"
+        val reply = "Sure!\n```json\n" + """{"title":"Embers","premise":"p","tone":"t","lore":"l","player":{"name":"A","who":"b","why":"c","seeking":"d"},
+            "keeper":{"name":"Tilly","personality":"x","background":"y","knows":"k","greeting":"hey"}}""" + "\n```"
         val c = CampaignStore.decode(CampaignWriter.extractJson(reply)!!)
-        assertEquals("Tilly", c.people["pip"]?.name)
-        assertFalse("nobody" in c.people)
-        assertEquals("fishing", c.persona(Biome.PLAINS, "pip").role)
+        assertEquals("Tilly", c.keeper.name)
+        assertEquals("hey", c.keeper.greeting)
+        assertEquals("l", c.lore)
+    }
+
+    @Test
+    fun offlinePeopleAreStableAndFitWhereTheyLive() {
+        val t = TalkTarget.parse("123:4|bram|blacksmith|Oakford|village|PLAINS|3.5")!!
+        assertEquals("bram", t.mesh)
+        assertEquals(3.5f, t.metres)
+        val a = PeopleWriter.offline(t)
+        val b = PeopleWriter.offline(t)
+        assertEquals(a, b)
+        assertTrue(a.background.contains("Oakford"))
+        assertTrue(a.background.contains("blacksmith"))
+        val keeper = TalkTarget.parse("9:1|mara|keeper of the Ashfall fire|Ashfall|village|PLAINS")!!
+        assertTrue(keeper.isKeeper())
+        assertFalse(t.isKeeper())
     }
 }

@@ -141,7 +141,10 @@ void Renderer::freeBatch(Batch& b) {
 
 bool Renderer::init(const TexturePak& tex, const Quality& q) {
     quality_ = q;
-    world_ = nullptr;
+    chunks_.clear();
+    skies_.clear();
+    shadowTex_ = shadowFbo_ = 0;
+    shadowDirty_ = true;
     const char* ext = (const char*)glGetString(GL_EXTENSIONS);
     hasAniso_ = ext && std::string(ext).find("GL_EXT_texture_filter_anisotropic") != std::string::npos;
     glGetIntegerv(GL_SAMPLES, &samples_);
@@ -165,7 +168,7 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
         lp.sunDir = U("uSunDir"); lp.sunCol = U("uSunCol"); lp.hemiSky = U("uHemiSky");
         lp.hemiGround = U("uHemiGround"); lp.plPos = U("uPLPos"); lp.plCol = U("uPLCol");
         lp.fogCol = U("uFogCol"); lp.fogSunCol = U("uFogSunCol"); lp.skySunDir = U("uSkySunDir");
-        lp.fogDensity = U("uFogDensity"); lp.shadowTexel = U("uShadowTexel"); lp.mode = U("uMode");
+        lp.terrainL = U("uTerrainL"); lp.terrainT = U("uTerrainT"); lp.haze = U("uHaze"); lp.shadowTexel = U("uShadowTexel"); lp.mode = U("uMode");
         lp.fxAlpha = U("uFxAlpha"); lp.exposure = U("uExposure"); lp.grade = U("uGrade"); lp.invRes = U("uInvRes");
         lp.tex = U("uTex"); lp.nrm = U("uNrm"); lp.shadow = U("uShadow"); lp.debug = U("uDebug");
         lp.shadowTaps = U("uShadowTaps"); lp.normalMap = U("uNormalMap"); lp.terrain = U("uTerrain");
@@ -196,12 +199,14 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     skySun_ = U("uSkySunDir"); skyDisc_ = U("uSunDiscCol"); skyFog_ = U("uFogCol"); skyFogSun_ = U("uFogSunCol");
     skyExposure_ = U("uExposure"); skyGrade_ = U("uGrade"); skyInvRes_ = U("uInvRes");
     skyOvercast_ = U("uOvercast"); skyFlash_ = U("uFlash");
+    skyTex1_ = U("uSky"); skyTex2_ = U("uSky2"); skyPrm2_ = U("uSky2Prm"); skyMix_ = U("uSkyMix");
     p = waterProg_;
     wt_.viewProj = U("uViewProj"); wt_.tex = U("uTex"); wt_.nrm = U("uNrm"); wt_.sky = U("uSky"); wt_.ripple = U("uRipple");
     wt_.time = U("uTime"); wt_.cam = U("uCam"); wt_.sunDir = U("uSunDir"); wt_.sunCol = U("uSunCol");
     wt_.hemiSky = U("uHemiSky"); wt_.shallow = U("uShallow"); wt_.deep = U("uDeep"); wt_.skyRot = U("uSkyRot");
     wt_.skyLift = U("uSkyLift"); wt_.skyScale = U("uSkyScale"); wt_.overcast = U("uOvercast"); wt_.weather = U("uWeather");
     wt_.exposure = U("uExposure"); wt_.grade = U("uGrade"); wt_.invRes = U("uInvRes");
+    wt_.haze = U("uHaze"); wt_.fogCol = U("uFogCol");
     p = lineProg_;
     lnVP_ = U("uViewProj");
     p = glowProg_;
@@ -260,67 +265,88 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
     }
     softLayer_ = std::max(0, tex.find("soft"));
-    skyTex_ = shadowTex_ = shadowFbo_ = 0;
-    quality_ = q;
+    rippleLayer_ = std::max(0, tex.find("water_ripple"));
     if (hasAniso_) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
         glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::max(1.f, q.anisotropy));
     }
+    {
+        MeshBuilder ember, flames[3];
+        buildFireFx(std::max(0, tex.find("flat")), ember, flames);
+        ember_ = uploadMesh(ember);
+        for (int i = 0; i < 3; ++i) flames_[i] = uploadMesh(flames[i]);
+    }
+    makeShadowTarget();
     GLenum err = glGetError();
     if (err != GL_NO_ERROR) ASH_LOGE("renderer init: GL error 0x%x", err);
     return err == GL_NO_ERROR;
 }
 
-void Renderer::setWorld(const World& w, const SkyData& sky) {
-    world_ = &w;
-    for (Batch* b : {&clutter_, &clutterCut_, &water_, &grass_, &opaque_, &foliage_, &terrain_, &decals_, &npc_, &characters_, &ember_, &flames_[0], &flames_[1], &flames_[2],
-                     &halos_, &pools_})
+void Renderer::setSkies(const std::vector<SkyData>& skies) {
+    for (auto& s : skies_)
+        if (s.tex) glDeleteTextures(1, &s.tex);
+    skies_.clear();
+    for (const SkyData& sky : skies) {
+        Sky s;
+        if (sky.w > 0) {
+            glGenTextures(1, &s.tex);
+            glBindTexture(GL_TEXTURE_2D, s.tex);
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_COMPRESSED_SRGB8_ETC2, sky.w, sky.h);
+            glCompressedTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, sky.w, sky.h, GL_COMPRESSED_SRGB8_ETC2, (GLsizei)sky.etc2.size(),
+                                      sky.etc2.data());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        s.rotation = (sky.sunAzimuth - kSunAzimuth) / (2 * PI);
+        s.sunElevation = sky.sunElevation;
+        s.zenith = sky.zenith;
+        s.horizon = sky.horizon;
+        skies_.push_back(s);
+    }
+}
+
+void Renderer::addChunk(const World& w) {
+    ChunkGpu c;
+    c.w = &w;
+    c.opaque = uploadMesh(w.opaque);
+    c.foliage = uploadMesh(w.foliage);
+    c.grass = uploadMesh(w.grass);
+    c.clutter = uploadMesh(w.clutter);
+    c.clutterCut = uploadMesh(w.clutterCut);
+    c.terrain = uploadMesh(w.terrain);
+    c.water = uploadMesh(w.water);
+    c.decals = uploadMesh(w.decals);
+    c.characters = uploadMesh(w.characters);
+    c.halos = uploadGlow(w.halos, w.haloIdx);
+    c.pools = uploadGlow(w.pools, w.poolIdx);
+    chunks_.push_back(c);
+    order_.clear();
+    if (std::hypot(w.x0() + kChunk / 2 - shadowCentre_.x, w.z0() + kChunk / 2 - shadowCentre_.z) < 120.f) shadowDirty_ = true;
+}
+
+void Renderer::removeChunk(const World& w) {
+    for (size_t i = 0; i < chunks_.size(); ++i)
+        if (chunks_[i].w == &w) {
+            freeChunk(chunks_[i]);
+            chunks_.erase(chunks_.begin() + i);
+            break;
+        }
+    order_.clear();
+}
+
+void Renderer::clearChunks() {
+    for (auto& c : chunks_) freeChunk(c);
+    chunks_.clear();
+    order_.clear();
+    shadowDirty_ = true;
+}
+
+void Renderer::freeChunk(ChunkGpu& c) {
+    for (Batch* b : {&c.opaque, &c.foliage, &c.grass, &c.clutter, &c.clutterCut, &c.terrain, &c.water, &c.decals,
+                     &c.characters, &c.halos, &c.pools})
         freeBatch(*b);
-    opaque_ = uploadMesh(w.opaque);
-    foliage_ = uploadMesh(w.foliage);
-    grass_ = uploadMesh(w.grass);
-    clutter_ = uploadMesh(w.clutter);
-    clutterCut_ = uploadMesh(w.clutterCut);
-    terrain_ = uploadMesh(w.terrain);
-    water_ = uploadMesh(w.water);
-    decals_ = uploadMesh(w.decals);
-    npc_ = uploadMesh(w.npc);
-    characters_ = uploadMesh(w.characters);
-    ember_ = uploadMesh(w.ember);
-    for (int i = 0; i < 3; ++i) flames_[i] = uploadMesh(w.flames[i]);
-    halos_ = uploadGlow(w.halos, w.haloIdx);
-    pools_ = uploadGlow(w.pools, w.poolIdx);
-
-    if (skyTex_) glDeleteTextures(1, &skyTex_);
-    glGenTextures(1, &skyTex_);
-    glBindTexture(GL_TEXTURE_2D, skyTex_);
-    glTexStorage2D(GL_TEXTURE_2D, 1, GL_COMPRESSED_SRGB8_ETC2, sky.w, sky.h);
-    glCompressedTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, sky.w, sky.h, GL_COMPRESSED_SRGB8_ETC2, (GLsizei)sky.etc2.size(),
-                              sky.etc2.data());
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-    // ---- lighting from the biome and the sky ----
-    const Biome& b = *w.biome;
-    auto dirAt = [](float az, float el) { return Vec3{std::cos(az) * std::cos(el), std::sin(el), std::sin(az) * std::cos(el)}; };
-    skyLiftRad_ = b.skySunLiftDeg * PI / 180.f;
-    skySunDir_ = dirAt(kSunAzimuth, sky.sunElevation + skyLiftRad_);
-    skyRotation_ = (sky.sunAzimuth - kSunAzimuth) / (2 * PI);
-    sunDir_ = dirAt(kSunAzimuth, b.sunElevationDeg * PI / 180.f);
-    sunCol_ = b.sunColor * b.sunIntensity;
-    Vec3 skyAvg = (sky.zenith * 0.6f + sky.horizon * 0.4f) * b.skyScale;
-    hemiSky_ = skyAvg * (b.ambientSky * PI);
-    hemiGround_ = b.groundBounce * (b.ambientGround * PI);
-    fogCol_ = Vec3{sky.horizon.x * b.fogTint.x, sky.horizon.y * b.fogTint.y, sky.horizon.z * b.fogTint.z} * b.skyScale;
-    fogSunCol_ = Vec3{fogCol_.x * 1.7f, fogCol_.y * 1.2f, fogCol_.z * 0.8f};
-    sunDisc_ = b.sunColor * 1.6f;
-    Vec3 hz = sky.horizon * b.skyScale;
-    skyLum_ = hz.x * 0.2126f + hz.y * 0.7152f + hz.z * 0.0722f;
-    curSun_ = sunCol_;
-    curHemiSky_ = hemiSky_;
-    buildShadowMap();
 }
 
 void Renderer::setQuality(const Quality& q) {
@@ -330,10 +356,13 @@ void Renderer::setQuality(const Quality& q) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
         glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::max(1.f, q.anisotropy));
     }
-    if (rebuild && world_) buildShadowMap();
+    if (rebuild) {
+        makeShadowTarget();
+        shadowDirty_ = true;
+    }
 }
 
-void Renderer::buildShadowMap() {
+void Renderer::makeShadowTarget() {
     if (shadowFbo_) glDeleteFramebuffers(1, &shadowFbo_);
     if (shadowTex_) glDeleteTextures(1, &shadowTex_);
     const int size = quality_.shadowSize;
@@ -353,14 +382,30 @@ void Renderer::buildShadowMap() {
     glDrawBuffers(1, &none);
     glReadBuffer(GL_NONE);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) ASH_LOGE("shadow FBO incomplete");
+    glBindFramebuffer(GL_FRAMEBUFFER, target_);
+}
 
-    // The sun never moves, so the shadow map is rendered once per world and costs nothing per frame.
-    Vec3 center{0, 0, 1};
-    Mat4 view = lookAt(center + sunDir_ * 90.f, center, {0, 1, 0});
-    Mat4 proj = ortho(-34, 34, -34, 34, 1, 200);
-    lightVP_ = proj * view;
+// The sun never moves within a frame, and the world is static: the shadow map covers a square around
+// the camera and is only redrawn when you've walked away from its centre (or the sun or nearby chunks
+// changed), so most frames pay nothing for it.
+constexpr float kShadowHalf = 46.f;
+
+void Renderer::renderShadows(Vec3 centre) {
+    shadowCentre_ = centre;
+    shadowSun_ = sunDir_;
+    shadowDirty_ = false;
+    const int size = quality_.shadowSize;
+    // snap the centre to whole shadow texels so standing still never swims
+    const float texel = 2 * kShadowHalf / size;
+    Mat4 view0 = lookAt(sunDir_ * 120.f, {0, 0, 0}, {0, 1, 0});
+    Vec3 lc = view0.point(centre);
+    lc.x = std::floor(lc.x / texel) * texel;
+    lc.y = std::floor(lc.y / texel) * texel;
+    Mat4 proj = ortho(lc.x - kShadowHalf, lc.x + kShadowHalf, lc.y - kShadowHalf, lc.y + kShadowHalf, -lc.z - 160.f, -lc.z + 160.f);
+    lightVP_ = proj * view0;
     shadowVP_ = Mat4::translation({0.5f, 0.5f, 0.5f}) * Mat4::scale({0.5f, 0.5f, 0.5f}) * lightVP_;
 
+    glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo_);
     glViewport(0, 0, size, size);
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
@@ -370,22 +415,32 @@ void Renderer::buildShadowMap() {
     glClear(GL_DEPTH_BUFFER_BIT);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(2.0f, 4.0f);
+    auto near = [&](const ChunkGpu& c) {
+        const World& w = *c.w;
+        float dx = std::max({w.x0() - centre.x, 0.f, centre.x - (w.x0() + kChunk)});
+        float dz = std::max({w.z0() - centre.z, 0.f, centre.z - (w.z0() + kChunk)});
+        return std::hypot(dx, dz) < kShadowHalf * 1.5f;
+    };
     otherProgram(shadowProg_);
     glUniformMatrix4fv(shLightVP_, 1, GL_FALSE, lightVP_.m);
-    drawShadowCaster(shModel_, opaque_, Mat4::identity());
-    drawShadowCaster(shModel_, clutter_, Mat4::identity());
-    drawShadowCaster(shModel_, terrain_, Mat4::identity());
-    if (world_->hasNpc)
-        drawShadowCaster(shModel_, npc_, Mat4::translation(world_->npcPos) * Mat4::rotY(world_->npcYaw));
-    for (const auto& p : world_->people)  // at rest: the shadow map is static
-        drawShadowCaster(shModel_, characters_, Mat4::translation(p.pos) * Mat4::rotY(p.yaw), p.lodFirst, p.lodCount);
+    for (const auto& c : chunks_) {
+        if (!near(c)) continue;
+        drawShadowCaster(shModel_, c.opaque, Mat4::identity());
+        drawShadowCaster(shModel_, c.clutter, Mat4::identity());
+        drawShadowCaster(shModel_, c.terrain, Mat4::identity());
+        for (const auto& p : c.w->people)  // at rest: the shadow map is static
+            drawShadowCaster(shModel_, c.characters, Mat4::translation(p.pos) * Mat4::rotY(p.yaw), p.lodFirst, p.lodCount);
+    }
     otherProgram(shadowCutProg_);
     glUniformMatrix4fv(scLightVP_, 1, GL_FALSE, lightVP_.m);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
     glUniform1i(scTex_, 0);
-    drawShadowCaster(scModel_, foliage_, Mat4::identity());
-    drawShadowCaster(scModel_, clutterCut_, Mat4::identity());
+    for (const auto& c : chunks_) {
+        if (!near(c)) continue;
+        drawShadowCaster(scModel_, c.foliage, Mat4::identity());
+        drawShadowCaster(scModel_, c.clutterCut, Mat4::identity());
+    }
     glDisable(GL_POLYGON_OFFSET_FILL);
     glBindFramebuffer(GL_FRAMEBUFFER, target_);
     glViewport(0, 0, width_, height_);
@@ -400,33 +455,32 @@ void Renderer::drawShadowCaster(GLint modelLoc, const Batch& b, const Mat4& mode
 }
 
 void Renderer::drawCharacters(const FrameParams& f, bool outline) {
-    const World& w = *world_;
-    if (!w.hasNpc && !characters_.count) return;
+    if (f.people.empty()) return;
     setToon(1.f);
     setOutline(outline ? 0.0011f : 0.f);
     const int mode = outline ? 6 : 0;
     useLit(mode);
     // everyone is drawn "skinned": body matrix, head matrix (head weight) and local breathing
-    auto pose = [&](const Mat4& head, const Mat4& breath) {
-        float nm[9];
-        head.normalMatrix(nm);
-        glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, head.m);
-        glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
-        glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, breath.m);
-    };
     setSkin(1);
-    if (w.hasNpc) {
-        pose(f.npcHead, f.npcBreath);
-        drawLit(npc_, f.npcBody, mode);
-    }
-    for (size_t i = 0; i < w.people.size() && i < f.people.size(); ++i) {
-        const auto& p = f.people[i];
-        pose(p.head, p.breath);
-        // the light version beyond ~8 m: there the full one is mostly sub-pixel triangles
-        const auto& wp = w.people[i];
+    const ChunkGpu* cur = nullptr;
+    for (const auto& p : f.people) {
+        if (!cur || cur->w != p.chunk) {
+            cur = nullptr;
+            for (const auto& c : chunks_)
+                if (c.w == p.chunk) cur = &c;
+            if (!cur) continue;
+        }
+        if (p.index < 0 || p.index >= (int)cur->w->people.size()) continue;
+        const auto& wp = cur->w->people[p.index];
         if (!visible(wp.pos - Vec3{1.f, 0.f, 1.f}, wp.pos + Vec3{1.f, 2.2f, 1.f})) continue;
+        float nm[9];
+        p.head.normalMatrix(nm);
+        glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, p.head.m);
+        glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
+        glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, p.breath.m);
+        // the light version beyond ~8 m: there the full one is mostly sub-pixel triangles
         bool far = length(wp.pos - f.camPos) > kCharacterLodDistance;
-        drawLit(characters_, p.body, mode, far ? wp.lodFirst : wp.first, far ? wp.lodCount : wp.count);
+        drawLit(cur->characters, p.body, mode, far ? wp.lodFirst : wp.first, far ? wp.lodCount : wp.count);
     }
     setSkin(0);
     setOutline(0.f);
@@ -455,26 +509,14 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
         if (runCount) glDrawElements(GL_TRIANGLES, runCount, b.indexType, (const void*)(intptr_t)(runFirst * isz)), draws_++;
         runCount = 0;
     };
-    // Near-to-far rings: everything within the first ring is drawn before the second, and so on, so
-    // early-Z rejects what's hidden behind nearer things (overdraw is the Adreno 610's weak spot).
-    // Inside a ring, neighbouring cells still merge into one draw.
-    static const float kRings[] = {12.f, 28.f, 60.f, 1e9f};
-    const int rings = (debug_ & DBG_NO_SORT) ? 1 : 4;
-    float prev = -1.f;
-    for (int ring = 0; ring < rings; ++ring) {
-        const float lim = rings == 1 ? 1e9f : kRings[ring];
-        for (const auto& c : cells) {
-            // distance from the camera to the cell's box on the ground plane
-            float dx = std::max({c.lo.x - camPos_.x, 0.f, camPos_.x - c.hi.x});
-            float dz = std::max({c.lo.z - camPos_.z, 0.f, camPos_.z - c.hi.z});
-            float d = std::sqrt(dx * dx + dz * dz);
-            bool show = d > prev && d <= lim && (maxDist <= 0 || d < maxDist) && visible(c.lo, c.hi);
-            if (!show) { flush(); continue; }
-            if (runCount && (GLsizei)c.first == runFirst + runCount) runCount += (GLsizei)c.count;
-            else { flush(); runFirst = (GLsizei)c.first; runCount = (GLsizei)c.count; }
-        }
-        flush();
-        prev = lim;
+    for (const auto& c : cells) {
+        float dx = std::max({c.lo.x - camPos_.x, 0.f, camPos_.x - c.hi.x});
+        float dz = std::max({c.lo.z - camPos_.z, 0.f, camPos_.z - c.hi.z});
+        float d = std::sqrt(dx * dx + dz * dz);
+        bool show = (maxDist <= 0 || d < maxDist) && d < atmos_.hazeEnd + 10.f && visible(c.lo, c.hi);
+        if (!show) { flush(); continue; }
+        if (runCount && (GLsizei)c.first == runFirst + runCount) runCount += (GLsizei)c.count;
+        else { flush(); runFirst = (GLsizei)c.first; runCount = (GLsizei)c.count; }
     }
     flush();
 }
@@ -521,11 +563,10 @@ void Renderer::useLit(int mode) {
     glUniform1f(lit_.fxAlpha, fxAlphaV_);
 }
 
-// Uniforms that are the same for every draw in a frame (camera, sun, fog, lights, quality, biome).
+// Uniforms that are the same for every draw in a frame (camera, sun, haze, lights, quality).
 void Renderer::frameUniforms() {
     const FrameParams& f = *frame_;
-    const World& w = *world_;
-    const Biome& b = *w.biome;
+    const Atmosphere& a = atmos_;
     const Mat4 viewProj = f.proj * f.view;
     const float invRes[2] = {1.f / width_, 1.f / height_};
     glUniform1i(lit_.tex, 0);
@@ -543,39 +584,58 @@ void Renderer::frameUniforms() {
     const float plCut = (f.debug & DBG_NO_POINT_LIGHTS) ? 0.f : 1.f;
     float plPos[8], plCol[6];
     for (int i = 0; i < 2; ++i) {
-        plPos[i * 4] = w.lightPos[i].x; plPos[i * 4 + 1] = w.lightPos[i].y; plPos[i * 4 + 2] = w.lightPos[i].z;
+        const auto& l = f.lights[i];
+        plPos[i * 4] = l.pos.x; plPos[i * 4 + 1] = l.pos.y; plPos[i * 4 + 2] = l.pos.z;
         // a zero cutoff makes the shader's `d2 < cutoff * cutoff` test fail everywhere
-        plPos[i * 4 + 3] = w.lightKind[i] ? w.lightRadius[i] * plCut : 0.f;
-        Vec3 c = w.lightColor[i] * (f.light[i] * w.lightPower[i]);
-        plCol[i * 3] = c.x; plCol[i * 3 + 1] = c.y; plCol[i * 3 + 2] = c.z;
+        plPos[i * 4 + 3] = l.radius * plCut;
+        plCol[i * 3] = l.color.x; plCol[i * 3 + 1] = l.color.y; plCol[i * 3 + 2] = l.color.z;
     }
     glUniform4fv(lit_.plPos, 2, plPos);
     glUniform3fv(lit_.plCol, 2, plCol);
     setVec3(lit_.fogCol, fogCol_);
     setVec3(lit_.fogSunCol, fogSunCol_);
     setVec3(lit_.skySunDir, skySunDir_);
-    glUniform1f(lit_.fogDensity, b.fogDensity);
     glUniform1f(lit_.shadowTexel, 1.f / quality_.shadowSize);
-    glUniform1f(lit_.exposure, b.exposure);
-    setVec3(lit_.grade, b.grade);
+    glUniform4f(lit_.haze, a.hazeStart, a.hazeEnd, kShadowHalf * 0.6f, kShadowHalf * 0.92f);
+    glUniform1f(lit_.exposure, a.exposure);
+    setVec3(lit_.grade, a.grade);
     glUniform2fv(lit_.invRes, 1, invRes);
     glUniform1i(lit_.debug, f.debug);
     glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
     glUniform1i(lit_.normalMap, quality_.normalMaps ? 1 : 0);
-    if (w.capLayer >= 0)  // a negative strength switches the terrain shader from glowing cracks to a snow cap
-        glUniform4f(lit_.terrain, (float)w.terrainB, b.tileA / b.tileB, (float)w.capLayer, -1.f);
-    else
-        glUniform4f(lit_.terrain, (float)w.terrainB, b.tileA / b.tileB, (float)w.glowLayer, b.glow.empty() ? 0.f : b.glowStrength);
-    setVec3(lit_.glowCol, b.glowColor);
+    glUniform4f(lit_.terrain, -1.f, 0.f, 0.f, 0.f);
+}
 
+// The frame's light from the blended atmosphere and the two skies it fades between.
+void Renderer::lighting(const Atmosphere& a) {
+    atmos_ = a;
+    auto dirAt = [](float az, float el) { return Vec3{std::cos(az) * std::cos(el), std::sin(el), std::sin(az) * std::cos(el)}; };
+    const Sky fallback;
+    const Sky& A = a.skyA >= 0 && a.skyA < (int)skies_.size() ? skies_[a.skyA] : fallback;
+    const Sky& B = a.skyB >= 0 && a.skyB < (int)skies_.size() ? skies_[a.skyB] : A;
+    const float m = clampf(a.skyMix, 0.f, 1.f);
+    const float lift = lerpf(a.skyLiftA, a.skyLiftB, m);
+    skySunDir_ = dirAt(kSunAzimuth, lerpf(A.sunElevation, B.sunElevation, m) + lift);
+    sunDir_ = dirAt(kSunAzimuth, a.sunElevation);
+    sunCol_ = a.sunColor;
+    const float scale = lerpf(a.skyScaleA, a.skyScaleB, m);
+    Vec3 zen = lerp(A.zenith, B.zenith, m), hor = lerp(A.horizon, B.horizon, m);
+    Vec3 skyAvg = (zen * 0.6f + hor * 0.4f) * scale;
+    hemiSky_ = skyAvg * (a.ambientSky * PI);
+    hemiGround_ = a.groundBounce * (a.ambientGround * PI);
+    fogCol_ = Vec3{hor.x * a.fogTint.x, hor.y * a.fogTint.y, hor.z * a.fogTint.z} * scale;
+    fogSunCol_ = Vec3{fogCol_.x * 1.7f, fogCol_.y * 1.2f, fogCol_.z * 0.8f};
+    float intensity = std::max(0.001f, std::max({a.sunColor.x, a.sunColor.y, a.sunColor.z}) / 1.f);
+    sunDisc_ = a.sunColor * (1.6f / std::max(1.f, intensity));
+    Vec3 hz = hor * scale;
+    skyLum_ = hz.x * 0.2126f + hz.y * 0.7152f + hz.z * 0.0722f;
 }
 
 void Renderer::render(const FrameParams& f) {
-    if (!world_) return;
     draws_ = 0;
     debug_ = f.debug;
-    const World& w = *world_;
-    const Biome& b = *w.biome;
+    lighting(f.atmos);
+    const Atmosphere& atm = atmos_;
     const Mat4 viewProj = f.proj * f.view;
     const float invRes[2] = {1.f / width_, 1.f / height_};
     {
@@ -600,6 +660,22 @@ void Renderer::render(const FrameParams& f) {
                       Vec3{0.75f, 0.8f, 1.0f} * (f.flash * 2.5f);
         storm_ = Vec3{0.86f, 0.9f, 1.0f} * (skyLum_ * 0.9f);
     }
+    // the moving shadow map: redraw when we've walked off its centre or the sun has turned
+    if (shadowDirty_ || std::hypot(f.camPos.x - shadowCentre_.x, f.camPos.z - shadowCentre_.z) > kShadowHalf * 0.3f ||
+        length(sunDir_ - shadowSun_) > 0.015f)
+        renderShadows(f.camPos);
+
+    // chunks near to far (early-Z rejects what's hidden behind nearer things), only the visible ones
+    order_.clear();
+    for (auto& c : chunks_) {
+        const World& w = *c.w;
+        float dx = std::max({w.x0() - camPos_.x, 0.f, camPos_.x - (w.x0() + kChunk)});
+        float dz = std::max({w.z0() - camPos_.z, 0.f, camPos_.z - (w.z0() + kChunk)});
+        c.dist = std::hypot(dx, dz);
+        if (c.dist > atm.hazeEnd + 10.f || !visible(w.lo, w.hi)) continue;
+        order_.push_back(&c);
+    }
+    std::sort(order_.begin(), order_.end(), [](const ChunkGpu* a, const ChunkGpu* b) { return a->dist < b->dist; });
 
     glBindFramebuffer(GL_FRAMEBUFFER, target_);
     glViewport(0, 0, width_, height_);
@@ -624,21 +700,33 @@ void Renderer::render(const FrameParams& f) {
     ++frameNo_;
     litCur_ = -1;
     setOutline(0.f);
-    setToon(b.toon);
+    setToon(atm.toon);
     setSkin(0);
     setFade(0.f, 0.f);
     setFxAlpha(1.f);
 
     // big occluders first (houses, rocks, trunks), then the ground, then everything that discards
-    drawCells(opaque_, w.opaqueCells, 0);
     const float lod = quality_.clutterScale;
+    for (auto* c : order_) drawCells(c->opaque, c->w->opaqueCells, 0);
     setFade(lod, 1.f);  // clutter LOD: per-instance cull distances (see kLitVS)
-    drawCells(clutter_, w.clutterCells, 0, kClutterFar * lod);
+    for (auto* c : order_)
+        if (c->dist < kClutterFar * lod) drawCells(c->clutter, c->w->clutterCells, 0, kClutterFar * lod);
     setFade(0.f, 0.f);
     if (!(f.debug & DBG_NO_CHARACTERS)) drawCharacters(f, false);
-    setToon(b.toon);
-    if (!(f.debug & DBG_NO_TERRAIN)) drawCells(terrain_, w.terrainCells, 5);
-    if (w.hasFire) drawLit(ember_, f.ember, 0);
+    setToon(atm.toon);
+    if (!(f.debug & DBG_NO_TERRAIN))
+        for (auto* c : order_) {
+            const World& w = *c->w;
+            useLit(5);
+            glUniform4f(lit_.terrainL, (float)w.terrainLayers[0], (float)w.terrainLayers[1], (float)w.terrainLayers[2],
+                        (float)w.terrainLayers[3]);
+            glUniform4f(lit_.terrainT, w.terrainTile[0], w.terrainTile[1], w.terrainTile[2], w.terrainTile[3]);
+            glUniform4f(lit_.terrain, w.glowSlot >= 0 ? (float)w.glowSlot : -1.f, (float)w.glowLayer, w.glowStrength, 0.f);
+            setVec3(lit_.glowCol, w.glowColor);
+            drawCells(c->terrain, w.terrainCells, 5);
+        }
+    if (!(f.debug & DBG_NO_FLAMES))
+        for (const auto& fx : f.fires) drawLit(ember_, fx.ember, 0);
 
     // ink outlines (inverted hull): only the back faces of a slightly grown copy show
     glCullFace(GL_FRONT);
@@ -646,67 +734,71 @@ void Renderer::render(const FrameParams& f) {
     if (ink && !(f.debug & DBG_NO_CHARACTERS)) drawCharacters(f, true);
     if (ink && quality_.outlines) {
         setOutline(0.0008f);
-        drawCells(opaque_, w.opaqueCells, 6);
-        setFade(lod, 1.f);
-        drawCells(clutter_, w.clutterCells, 6, kClutterFar * lod);
-        setFade(0.f, 0.f);
+        for (auto* c : order_)
+            if (c->dist < 60.f) drawCells(c->opaque, c->w->opaqueCells, 6, 70.f);
         setOutline(0.f);
     }
     glCullFace(GL_BACK);
-    setToon(b.toon);
+    setToon(atm.toon);
 
     glDisable(GL_CULL_FACE);  // cards are two-sided
+    auto cutouts = [&](int mode) {
+        for (auto* c : order_) drawCells(c->foliage, c->w->foliageCells, mode);
+        setFade(lod, 1.f);
+        for (auto* c : order_) {
+            if (c->dist < kClutterFar * lod) drawCells(c->clutterCut, c->w->clutterCutCells, mode, kClutterFar * lod);
+            if (c->dist < kGrassFar * lod) drawCells(c->grass, c->w->grassCells, mode, kGrassFar * lod);
+        }
+        setFade(0.f, 0.f);
+    };
     if (f.debug & DBG_NO_FOLIAGE) {
     } else if (samples_ > 1) {
         glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-        drawCells(foliage_, w.foliageCells, 1);
-        setFade(lod, 1.f);
-        drawCells(clutterCut_, w.clutterCutCells, 1, kClutterFar * lod);
-        drawCells(grass_, w.grassCells, 1, kGrassFar * lod);
-        setFade(0.f, 0.f);
+        cutouts(1);
         glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+    } else if (f.debug & DBG_NO_PREPASS) {
+        cutouts(2);
     } else {
-        auto cutouts = [&](int mode) {
-            drawCells(foliage_, w.foliageCells, mode);
-            setFade(lod, 1.f);
-            drawCells(clutterCut_, w.clutterCutCells, mode, kClutterFar * lod);
-            drawCells(grass_, w.grassCells, mode, kGrassFar * lod);
-            setFade(0.f, 0.f);
-        };
-        if (f.debug & DBG_NO_PREPASS) {
-            cutouts(2);
-        } else {
-            // depth first with a one-fetch shader, then shade only the surviving front layer once
-            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-            cutouts(7);
-            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-            glDepthFunc(GL_EQUAL);
-            glDepthMask(GL_FALSE);
-            cutouts(8);
-            glDepthMask(GL_TRUE);
-            glDepthFunc(GL_LESS);
-        }
+        // depth first with a one-fetch shader, then shade only the surviving front layer once
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        cutouts(7);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthFunc(GL_EQUAL);
+        glDepthMask(GL_FALSE);
+        cutouts(8);
+        glDepthMask(GL_TRUE);
+        glDepthFunc(GL_LESS);
     }
 
     // ---- sky: drawn after opaque at the far plane so only uncovered pixels pay for it ----
+    const Sky fallback;
+    const Sky& skyA = atm.skyA >= 0 && atm.skyA < (int)skies_.size() ? skies_[atm.skyA] : fallback;
+    const Sky& skyB = atm.skyB >= 0 && atm.skyB < (int)skies_.size() ? skies_[atm.skyB] : skyA;
+    const float cloudDrift = f.time * 0.0012f;
     glDepthFunc(GL_LEQUAL);
     glDepthMask(GL_FALSE);
     otherProgram(skyProg_);
     Mat4 viewRot = f.view;
     viewRot.m[12] = viewRot.m[13] = viewRot.m[14] = 0;
     Mat4 vpr = f.proj * viewRot;
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, skyB.tex);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, skyTex_);
+    glBindTexture(GL_TEXTURE_2D, skyA.tex);
+    glUniform1i(skyTex1_, 0);
+    glUniform1i(skyTex2_, 3);
     glUniformMatrix4fv(skyVPR_, 1, GL_FALSE, vpr.m);
-    glUniform1f(skyRot_, skyRotation_ + f.time * 0.0012f);  // clouds drift slowly
-    glUniform1f(skyLift_, skyLiftRad_);
-    glUniform1f(skyScale_, b.skyScale);
+    glUniform1f(skyRot_, skyA.rotation + cloudDrift);  // clouds drift slowly
+    glUniform1f(skyLift_, atm.skyLiftA);
+    glUniform1f(skyScale_, atm.skyScaleA);
+    glUniform3f(skyPrm2_, skyB.rotation + cloudDrift, atm.skyLiftB, atm.skyScaleB);
+    glUniform1f(skyMix_, clampf(atm.skyMix, 0.f, 1.f));
     setVec3(skySun_, skySunDir_);
     setVec3(skyDisc_, sunDisc_ * (1.f - clampf(f.overcast, 0.f, 1.f)));
     setVec3(skyFog_, fogCol_);
     setVec3(skyFogSun_, fogSunCol_);
-    glUniform1f(skyExposure_, b.exposure);
-    setVec3(skyGrade_, b.grade);
+    glUniform1f(skyExposure_, atm.exposure);
+    setVec3(skyGrade_, atm.grade);
     glUniform2fv(skyInvRes_, 1, invRes);
     glUniform4f(skyOvercast_, storm_.x, storm_.y, storm_.z, clampf(f.overcast, 0.f, 1.f));
     glUniform1f(skyFlash_, f.flash);
@@ -714,63 +806,76 @@ void Renderer::render(const FrameParams& f) {
     if (!(f.debug & DBG_NO_SKY)) glDrawElements(GL_TRIANGLES, skyDome_.count, skyDome_.indexType, nullptr), draws_++;
     glDepthFunc(GL_LESS);
 
-    // ---- transparent: water, path decal, flames, particles, rain, glows ----
+    // ---- transparent: water, street decals, flames, particles, rain, glows ----
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    if (water_.count && !(f.debug & DBG_NO_WATER)) {
-        otherProgram(waterProg_);
-        glUniformMatrix4fv(wt_.viewProj, 1, GL_FALSE, viewProj.m);
-        glActiveTexture(GL_TEXTURE0);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
-        glActiveTexture(GL_TEXTURE2);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, nrmArray_);
-        glActiveTexture(GL_TEXTURE3);
-        glBindTexture(GL_TEXTURE_2D, skyTex_);
-        glUniform1i(wt_.tex, 0);
-        glUniform1i(wt_.nrm, 2);
-        glUniform1i(wt_.sky, 3);
-        glUniform1f(wt_.ripple, (float)w.rippleLayer);
-        glUniform1f(wt_.time, f.time);
-        setVec3(wt_.cam, f.camPos);
-        setVec3(wt_.sunDir, sunDir_);
-        setVec3(wt_.sunCol, curSun_);
-        setVec3(wt_.hemiSky, curHemiSky_);
-        setVec3(wt_.shallow, b.waterShallow);
-        setVec3(wt_.deep, b.waterDeep);
-        glUniform1f(wt_.skyRot, skyRotation_ + f.time * 0.0012f);
-        glUniform1f(wt_.skyLift, skyLiftRad_);
-        glUniform1f(wt_.skyScale, b.skyScale);
-        glUniform4f(wt_.overcast, storm_.x, storm_.y, storm_.z, clampf(f.overcast, 0.f, 1.f));
-        glUniform4f(wt_.weather, f.wet, f.rainAmount, f.flash, 0.f);
-        glUniform1f(wt_.exposure, b.exposure);
-        setVec3(wt_.grade, b.grade);
-        glUniform2fv(wt_.invRes, 1, invRes);
-        glBindVertexArray(water_.vao);
-        glDrawElements(GL_TRIANGLES, water_.count, water_.indexType, nullptr);
-        draws_++;
-        glActiveTexture(GL_TEXTURE0);
+    if (!(f.debug & DBG_NO_WATER)) {
+        bool any = false;
+        for (auto* c : order_) any |= c->water.count > 0;
+        if (any) {
+            otherProgram(waterProg_);
+            glUniformMatrix4fv(wt_.viewProj, 1, GL_FALSE, viewProj.m);
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
+            glActiveTexture(GL_TEXTURE2);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, nrmArray_);
+            glActiveTexture(GL_TEXTURE3);
+            glBindTexture(GL_TEXTURE_2D, skyA.tex);
+            glUniform1i(wt_.tex, 0);
+            glUniform1i(wt_.nrm, 2);
+            glUniform1i(wt_.sky, 3);
+            glUniform1f(wt_.ripple, (float)rippleLayer_);
+            glUniform1f(wt_.time, f.time);
+            setVec3(wt_.cam, f.camPos);
+            setVec3(wt_.sunDir, sunDir_);
+            setVec3(wt_.sunCol, curSun_);
+            setVec3(wt_.hemiSky, curHemiSky_);
+            setVec3(wt_.shallow, atm.waterShallow);
+            setVec3(wt_.deep, atm.waterDeep);
+            glUniform1f(wt_.skyRot, skyA.rotation + cloudDrift);
+            glUniform1f(wt_.skyLift, atm.skyLiftA);
+            glUniform1f(wt_.skyScale, atm.skyScaleA);
+            glUniform4f(wt_.overcast, storm_.x, storm_.y, storm_.z, clampf(f.overcast, 0.f, 1.f));
+            glUniform4f(wt_.weather, f.wet, f.rainAmount, f.flash, 0.f);
+            glUniform1f(wt_.exposure, atm.exposure);
+            setVec3(wt_.grade, atm.grade);
+            glUniform2fv(wt_.invRes, 1, invRes);
+            glUniform4f(wt_.haze, atm.hazeStart, atm.hazeEnd, 0.f, 0.f);
+            setVec3(wt_.fogCol, fogCol_);
+            // far to near, so overlapping shores blend in order
+            for (auto it = order_.rbegin(); it != order_.rend(); ++it) {
+                const Batch& b = (*it)->water;
+                if (!b.count) continue;
+                glBindVertexArray(b.vao);
+                glDrawElements(GL_TRIANGLES, b.count, b.indexType, nullptr);
+                draws_++;
+            }
+            glActiveTexture(GL_TEXTURE0);
+        }
     }
     litCur_ = -1;  // rebound by the next lit draw
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
-    if (!(f.debug & DBG_NO_DECALS) && decals_.count) {
+    if (!(f.debug & DBG_NO_DECALS)) {
         glEnable(GL_POLYGON_OFFSET_FILL);
         glPolygonOffset(0.f, -4.f);  // constant bias only: slope bias pushes decals through props
-        drawLit(decals_, Mat4::identity(), 3);
+        for (auto* c : order_)
+            if (c->decals.count && c->dist < 90.f) drawLit(c->decals, Mat4::identity(), 3);
         glDisable(GL_POLYGON_OFFSET_FILL);
     }
 
     glBlendFunc(GL_ONE, GL_ONE);
     setFxAlpha(0.82f);
-    if (!(f.debug & DBG_NO_FLAMES) && w.hasFire)
-        for (int i = 0; i < 3; ++i) drawLit(flames_[i], f.flames[i], 4);
+    if (!(f.debug & DBG_NO_FLAMES))
+        for (const auto& fx : f.fires)
+            for (int i = 0; i < 3; ++i) drawLit(flames_[i], fx.flames[i], 4);
 
     if (f.particles && !f.particles->empty() && !(f.debug & DBG_NO_PARTICLES)) {
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         otherProgram(particleProg_);
         glUniformMatrix4fv(ptVP_, 1, GL_FALSE, viewProj.m);
         glUniform1f(ptScale_, f.proj.m[5] * height_ * 0.5f);
-        glUniform1f(ptFog_, b.fogDensity);
+        glUniform1f(ptFog_, 0.f);
         glUniform1i(ptTex_, 0);
         glUniform1f(ptSoft_, (float)softLayer_);
         glUniform1f(ptMaxSize_, (f.debug & DBG_SMALL_POINTS) ? 32.f : 90.f);
@@ -817,13 +922,16 @@ void Renderer::render(const FrameParams& f) {
         setVec3(glRight_, f.camRight);
         setVec3(glUp_, f.camUp);
         glUniform3f(glFlick_, 1.f, f.fireGlow, f.lanternGlow);
-        if (pools_.count) {
-            glBindVertexArray(pools_.vao);
-            glDrawElements(GL_TRIANGLES, pools_.count, pools_.indexType, nullptr);
-        }
-        if (halos_.count) {
-            glBindVertexArray(halos_.vao);
-            glDrawElements(GL_TRIANGLES, halos_.count, halos_.indexType, nullptr);
+        for (auto* c : order_) {
+            if (c->dist > 110.f) continue;
+            if (c->pools.count) {
+                glBindVertexArray(c->pools.vao);
+                glDrawElements(GL_TRIANGLES, c->pools.count, c->pools.indexType, nullptr);
+            }
+            if (c->halos.count) {
+                glBindVertexArray(c->halos.vao);
+                glDrawElements(GL_TRIANGLES, c->halos.count, c->halos.indexType, nullptr);
+            }
         }
     }
 

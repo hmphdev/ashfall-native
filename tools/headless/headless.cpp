@@ -3,9 +3,13 @@
 //
 //   headless <out_dir> [width height [quality [shot-filter]]]
 //
-// ASH_ASSETS=<dir> points at the built packs (default app/src/main/assets), ASH_BIOME=<index> picks the
-// biome (default: every biome in turn), ASH_DEBUG_FLAGS=<bits> sets DebugFlags, ASH_WEATHER=1/2 forces
-// clear / rain (or snow).
+// ASH_ASSETS=<dir> points at the built packs (default app/src/main/assets), ASH_SEED=<n> picks the world
+// (default 20251029), ASH_DEBUG_FLAGS=<bits> sets DebugFlags, ASH_WEATHER=1/2 forces clear / rain (or snow).
+//
+// ASH_SHOTS="name:x:z:yaw:pitch[:seconds];..." renders custom views; x, z are metres from the spawn point.
+// A name starting with "@<biome id>" puts the camera in the nearest stretch of that biome instead (x, z
+// then offset from there), "@<kind>" (village, city, outpost, ruins, oasis, camp, shrine) by the nearest
+// structure of that kind.
 //
 // Renders a fixed set of camera shots to <out_dir>/<name>.ppm and prints frame timings.
 #include <EGL/egl.h>
@@ -16,6 +20,8 @@
 #include <cstdlib>
 #include <string>
 #include <vector>
+#include <cmath>
+#include <thread>
 
 #include "../../app/src/main/cpp/engine/engine.h"
 
@@ -44,10 +50,8 @@ void GL_APIENTRY onGlDebug(GLenum, GLenum type, GLuint, GLenum severity, GLsizei
 }
 
 struct Shot {
-    const char* name;
-    float x, z, yaw, pitch;
-    bool dialogue;
-    int biome;
+    std::string name;
+    float x, z, yaw, pitch, seconds;
 };
 
 }  // namespace
@@ -109,58 +113,31 @@ int main(int argc, char** argv) {
     std::printf("init %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     engine.onSurfaceChanged(W, H);
 
-    const Shot shots[] = {
-        {"p_spawn", 0, 18, 0, -0.02f, false, 0},
-        {"p_river", 0, -16, 0.49f, -0.10f, false, 0},
-        {"p_bank", -6, -20, 1.09f, -0.12f, false, 0},
-        {"p_pond", 12, -8, -0.83f, -0.08f, false, 0},
-        {"p_stream", 30, 0, -0.91f, -0.10f, false, 0},
-        {"p_side", -30, -24, 2.11f, -0.05f, false, 0},
-        {"d_spawn", 0, 18, 0, -0.02f, false, 1},
-        {"d_oasis", 0, -16, 0.46f, -0.10f, false, 1},
-        {"d_wide", 0, 0, 1.57f, 0.03f, false, 1},
-        {"m_spawn", 0, 18, 0, 0.05f, false, 2},
-        {"m_lake", -20, 24, 1.99f, -0.06f, false, 2},
-        {"m_stream", -6, 40, 2.00f, -0.02f, false, 2},
-        {"m_up", -22, 30, -2.87f, 0.25f, false, 2},
-        {"m_peaks", 0, 0, 3.14f, 0.15f, false, 2},
-        {"s_spawn", 0, 18, 0, 0.05f, false, 3},
-        {"s_peaks", 0, 0, 1.57f, 0.12f, false, 3},
-        {"s_trees", 10, 10, -0.8f, 0.0f, false, 3},
-        {"f_spawn", 0, 18, 0, -0.02f, false, 4},
-        {"f_lake", 0, -18, 0.59f, -0.10f, false, 4},
-        {"f_stream", -6, -44, 1.82f, -0.08f, false, 4},
-        {"f_up", 0, 0, 0.5f, 0.35f, false, 4},
-        {"r_spawn", 0, 18, 0, 0.05f, false, 5},
-        {"r_creek", -2, -20, 0.10f, -0.12f, false, 5},
-        {"r_bank", 10, -30, 0.87f, -0.10f, false, 5},
-        {"r_trib", -22, 12, 1.82f, -0.10f, false, 5},
-        {"r_up", 0, 5, 0.3f, 0.55f, false, 5},
-        {"spawn", 0, 18, 0, -0.02f, false, 6},
-        {"village", -1.5f, 9, 0.12f, -0.05f, false, 6},
-        {"mara", 2.2f, 4.6f, 0.45f, -0.12f, false, 6},
-        {"dialogue", 2.0f, 4.4f, 0.4f, 0, true, 6},
-        {"fire", 1.8f, 1.2f, 1.1f, -0.25f, false, 6},
-        {"sunset", 4, 6, 0.48f, 0.05f, false, 6},
-        {"houses", 2.5f, -4, 1.2f, 0.02f, false, 6},
-        {"meadow", -14, 20, -2.4f, -0.08f, false, 6},
-        {"forest", 16, 18, 0.9f, 0.0f, false, 6},
-        {"mara_close", 3.4f, 4.15f, 0.0f, -0.22f, false, 6},
-        {"mara_face", 3.4f, 3.45f, 0.0f, -0.05f, false, 6},
-        {"extras", 1.0f, 9.0f, -0.2f, -0.1f, false, 6},
-        {"w_rook", 1.8f, 4.0f, 0.0f, -0.12f, false, 7},
-        {"w_spawn", 0, 18, 0, -0.02f, false, 7},
-        {"w_ruins", 2.5f, 6, 0.3f, -0.05f, false, 7},
-        {"w_brazier", 1.5f, 2.5f, 0.2f, -0.3f, false, 7},
-        {"w_wide", -12, 14, -2.5f, 0.0f, false, 7},
-    };
+    const uint32_t seed = std::getenv("ASH_SEED") ? (uint32_t)std::atoll(std::getenv("ASH_SEED")) : 20251029u;
+    engine.setSynchronous(true);
+    engine.setSeed(seed);
+    ash::WorldGen gen(seed);  // the same world, for finding places to point the camera at
+    float yaw0 = 0;
+    const ash::Vec3 spawn = gen.spawn(&yaw0);
+    std::printf("seed %u: spawn at %.0f, %.0f (%s)\n", seed, spawn.x, spawn.z, gen.spawnVillage().name.c_str());
 
-    const char* only = argc > 5 ? argv[5] : nullptr;
-    // ASH_SHOTS="name:biome:x:z:yaw:pitch:seconds;..." renders custom views instead of the list above
-    std::vector<Shot> custom;
-    std::vector<std::string> names;
-    std::vector<float> seconds;
+    std::vector<Shot> shots = {
+        {"spawn", 0, 0, 0, -0.02f, 0.4f},
+        {"village", 0, -16, 0.3f, -0.05f, 0.4f},
+        {"fire", -2.f, -20.5f, 0.9f, -0.2f, 0.4f},
+        {"@plains", 0, 0, 0, 0.02f, 0.4f},
+        {"@forest", 0, 0, 0.6f, 0.02f, 0.4f},
+        {"@desert", 0, 0, 1.2f, 0.02f, 0.4f},
+        {"@mountains", 0, 0, 2.f, 0.1f, 0.4f},
+        {"@snowy_mountains", 0, 0, 0.4f, 0.1f, 0.4f},
+        {"@redwood", 0, 0, 0.4f, 0.1f, 0.4f},
+        {"@wastes", 0, 0, 0.4f, 0.02f, 0.4f},
+        {"@beach", 0, 0, 0.4f, 0.0f, 0.4f},
+        {"@city", 0, 75, 0, 0.05f, 0.4f},
+        {"@outpost", 0, 30, 0, 0.1f, 0.4f},
+    };
     if (const char* list = std::getenv("ASH_SHOTS")) {
+        shots.clear();
         std::string all = list;
         size_t start = 0;
         while (start < all.size()) {
@@ -168,32 +145,90 @@ int main(int argc, char** argv) {
             std::string item = all.substr(start, end == std::string::npos ? std::string::npos : end - start);
             start = end == std::string::npos ? all.size() : end + 1;
             char name[64];
-            int bi = 0;
             float x, z, yaw, pitch, sec = 0.4f;
-            if (std::sscanf(item.c_str(), "%63[^:]:%d:%f:%f:%f:%f:%f", name, &bi, &x, &z, &yaw, &pitch, &sec) >= 6) {
-                names.push_back(name);
-                seconds.push_back(sec);
-                custom.push_back({nullptr, x, z, yaw, pitch, false, bi});
-            }
+            if (std::sscanf(item.c_str(), "%63[^:]:%f:%f:%f:%f:%f", name, &x, &z, &yaw, &pitch, &sec) >= 5)
+                shots.push_back({name, x, z, yaw, pitch, sec});
         }
-        for (size_t i = 0; i < custom.size(); ++i) custom[i].name = names[i].c_str();
     }
-    size_t shotIndex = 0;
-    std::vector<Shot> all(std::begin(shots), std::end(shots));
-    if (!custom.empty()) all = custom;
-    for (const Shot& s : all) {
-        float simSeconds = custom.empty() ? -1.f : seconds[shotIndex];
-        shotIndex++;
+    const char* only = argc > 5 ? argv[5] : nullptr;
+    auto findPlace = [&](const std::string& what, float& ox, float& oz) {
+        // a structure kind?
+        for (int k = 1; k <= 7; ++k)
+            if (what == ash::structureKindName((ash::StructureKind)k)) {
+                for (float r = 200; r < 6000; r += 400) {
+                    std::vector<ash::Structure> list;
+                    gen.structuresNear(spawn.x, spawn.z, r, list);
+                    float best = 1e18f;
+                    for (const auto& s : list)
+                        if ((int)s.kind == k && !s.spawn) {
+                            float d = std::hypot(s.x - spawn.x, s.z - spawn.z);
+                            if (d < best) { best = d; ox = s.x; oz = s.z; }
+                        }
+                    if (best < 1e17f) return true;
+                }
+                return false;
+            }
+        // a biome: the nearest spot well inside it, on dry land
+        int b = ash::biomeIndex(what);
+        if (b < 0) return false;
+        for (float r = 0; r < 8000; r += 48)
+            for (int i = 0; i < 24; ++i) {
+                float a = i * 0.2618f + r * 0.01f;
+                float x = spawn.x + std::cos(a) * r, z = spawn.z + std::sin(a) * r;
+                ash::Ground g = gen.ground(x, z);
+                if (g.mix.top() == b && g.mix.w[0] > 0.9f && g.h > (b == ash::biomeIndex("beach") ? 0.3f : 1.5f)) {
+                    ox = x;
+                    oz = z;
+                    return true;
+                }
+            }
+        return false;
+    };
+    // ASH_WALK=<seconds>: stream asynchronously (like the phone) while sprinting north from the spawn,
+    // checking the worker thread, LOD swaps and unloading; prints chunk stats as it goes
+    if (const char* walk = std::getenv("ASH_WALK")) {
+        engine.setSynchronous(false);
+        const float secs = (float)std::atof(walk);
+        engine.teleport(spawn.x, spawn.z + 40);
+        engine.face(0, 0);
+        engine.setMove(0, 1);
+        engine.setSprint(true);
+        auto w0 = std::chrono::steady_clock::now();
+        int frames = 0, notReady = 0;
+        for (float t = 0; t < secs; t += 1.f / 30.f, ++frames) {
+            engine.simulate(1, 1.f / 30.f);
+            if (!(engine.stateFlags() & ash::STATE_READY)) notReady++;
+            if (frames % 150 == 0) {
+                float p[3];
+                engine.pose(p);
+                std::printf("t=%5.1fs at %7.0f %7.0f  %s\n", t, p[0], p[1], engine.placeInfo().c_str());
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+        engine.renderNow();
+        glFinish();
+        float p[3];
+        engine.pose(p);
+        std::printf("walked %d frames in %.1f s wall, %d frames waiting on ground; ended at %.0f %.0f\n%s\n", frames,
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - w0).count(), notReady, p[0], p[1],
+                    engine.info().c_str());
+        eglTerminate(dpy);
+        return 0;
+    }
+    for (const Shot& s : shots) {
         if (only && std::string(only).find(s.name) == std::string::npos) continue;
-        if (const char* bi = std::getenv("ASH_BIOME"))
-            if (std::atoi(bi) != s.biome) continue;
-        engine.setBiome(s.biome);
-        engine.simulate(1, 1.f / 60.f);  // builds the biome if it changed
-        engine.teleport(s.x, s.z);
+        float bx = spawn.x, bz = spawn.z;
+        if (s.name[0] == '@') {
+            std::string what = s.name.substr(1);
+            size_t dash = what.find('-');
+            if (dash != std::string::npos) what = what.substr(0, dash);
+            if (!findPlace(what, bx, bz)) { std::printf("%s: not found\n", s.name.c_str()); continue; }
+        }
+        auto a0 = std::chrono::steady_clock::now();
+        engine.teleport(bx + s.x, bz + s.z);
         engine.face(s.yaw, s.pitch);
-        engine.setDialogueOpen(s.dialogue);
-        engine.simulate(simSeconds > 0 ? (int)(simSeconds * 60) : (s.dialogue ? 120 : (std::getenv("ASH_WEATHER") ? 90 : 20)),
-                        1.f / 60.f);
+        engine.simulate((int)(s.seconds * 60), 1.f / 60.f);
+        double build = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
         auto a = std::chrono::steady_clock::now();
         const int frames = 3;
         for (int i = 0; i < frames; ++i) engine.renderNow();
@@ -204,9 +239,10 @@ int main(int argc, char** argv) {
         glFinish();
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count() / frames;
         std::string path = out + "/" + s.name + ".ppm";
+        if (path.find('@') != std::string::npos) path.replace(path.find('@'), 1, "");
         writePpm(path, W, H);
-        std::printf("%-9s %6.1f ms/frame (software)  near=%d  gl=0x%x\n", s.name, ms,
-                    (engine.stateFlags() & ash::STATE_NEAR_NPC) ? 1 : 0, glGetError());
+        std::printf("%-18s at %7.0f %7.0f  build %6.0f ms  %6.1f ms/frame (software)  draws %d  %s\n", s.name.c_str(), bx + s.x,
+                    bz + s.z, build, ms, engine.drawCalls(), engine.placeInfo().c_str());
     }
     eglTerminate(dpy);
     return 0;

@@ -2,219 +2,73 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <functional>
-#include <queue>
+#include <array>
+#include <mutex>
+#include <unordered_map>
 
+#include "build_util.h"
 #include "platform.h"
+#include "structures.h"
 
 namespace ash {
 
 namespace {
-
-Material mat(int layer, uint32_t color = 0xffffff, float rough = 1.f, float metal = 0.f, float emissive = 0.f,
-             float outline = 1.f) {
-    Material m;
-    m.outline = outline;
-    m.layer = layer;
-    m.color = color;
-    m.roughness = rough;
-    m.metalness = metal;
-    m.emissive = emissive;
-    return m;
+bool startsWith(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
+uint32_t hash4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    uint32_t h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u) * 0x85EBCA6Bu;
+    h ^= h >> 15;
+    h = (h ^ (c * 0xC2B2AE35u)) * 0x27D4EB2Fu;
+    h ^= h >> 13;
+    h = (h ^ (d * 0x165667B1u)) * 0x9E3779B1u;
+    return h ^ (h >> 16);
 }
-
-// Box-projected UVs in metres / tile, from object-space position and normal: texel density stays
-// constant whatever the size of the box (the primitives' own UVs run 0..1 per face).
-Geo& planarUV(Geo& g, float tile, float rot90 = false) {
-    for (size_t i = 0; i < g.p.size(); ++i) {
-        Vec3 p = g.p[i], n = g.n[i];
-        float ax = std::fabs(n.x), ay = std::fabs(n.y), az = std::fabs(n.z);
-        Vec2 uv;
-        if (ay >= ax && ay >= az) uv = {p.x, p.z};
-        else if (ax >= az) uv = {p.z, -p.y};
-        else uv = {p.x, -p.y};
-        if (rot90) uv = {uv.y, uv.x};
-        g.uv[i] = {uv.x / tile, uv.y / tile};
-    }
-    return g;
+// The rules that make the skyline: placed identically in near and far chunks (far ones use *_far_ meshes).
+bool isSmall(const std::string& f) {
+    for (const char* p : {"grass_", "fern_", "tallgrass_", "reed_", "beachgrass_", "monstera_", "giantfern_"})
+        if (startsWith(f, p)) return true;
+    return false;
 }
-
-// Gable infill: triangle (z,y) = (-d/2,0) (d/2,0) (0,h) extruded along x.
-Geo gablePrism(float w, float d, float h) {
-    Geo g;
-    for (float s : {-1.f, 1.f}) {
-        Vec3 n{s, 0, 0};
-        uint32_t a = g.addVertex({s * w / 2, 0, -d / 2}, n, {0, 0});
-        uint32_t b = g.addVertex({s * w / 2, 0, d / 2}, n, {0, 0});
-        uint32_t c = g.addVertex({s * w / 2, h, 0}, n, {0, 0});
-        Vec3 fn = cross(g.p[b] - g.p[a], g.p[c] - g.p[a]);
-        if (dot(fn, n) < 0) g.tri(a, c, b); else g.tri(a, b, c);
-    }
-    return g;
-}
-
-float footprint(const PakMesh& m) { return std::max(m.hi.x - m.lo.x, m.hi.z - m.lo.z) * 0.5f; }
-
-}  // namespace
-
-float World::naturalHeight(float x, float z) const {
-    const Biome& b = *biome;
-    float d = std::hypot(x, z);
-    float flat = smoothstep(b.flatRadius, b.flatRadius + 18.f, d);
-    float h = (fbm(x * 0.045 + 10, z * 0.045 + 10) - 0.5f) * b.hillAmp + (fbm(x * 0.12, z * 0.12) - 0.5f) * b.bumpAmp;
-    if (b.ridgeAmp > 0) {
-        // ridged noise: sharp crests where the noise crosses its middle, squared into peaks
-        float r = 1.f - std::fabs(fbm(x * 0.017 + 31, z * 0.017 - 13) * 2.f - 1.f);
-        h += r * r * b.ridgeAmp * smoothstep(b.flatRadius + 4.f, 75.f, d);
-    }
-    // a little relief even inside the clearing so the ground isn't a table top
-    return h * flat + (fbm(x * 0.21 + 3, z * 0.21 - 7) - 0.5f) * 0.18f * (1 - flat);
-}
-
-
-float World::lakeRadius(int i, float x, float z) const {
-    const LakeW& l = lakes_[i];
-    float a = std::atan2(z - l.z, x - l.x);
-    return l.r * (1.f + (fbm(std::cos(a) * 1.3 + l.x * 0.1, std::sin(a) * 1.3 + l.z * 0.1) - 0.5f) * 0.5f);
-}
-
-namespace {
-constexpr float kGridMin = -128.f, kGridCell = 6.f;
-constexpr int kGridN = 43;
-constexpr float kValleyReach = 20.f;   // metres beyond the bank that are shaped into a valley
-constexpr float kValleySlope = 0.10f;  // rise per metre of the valley sides
-float smin(float a, float b, float k) {
-    float h = std::max(k - std::fabs(a - b), 0.f) / k;
-    return std::min(a, b) - h * h * k * 0.25f;
+bool isClutter(const std::string& f) {
+    return startsWith(f, "bush_") || startsWith(f, "scrub_") || startsWith(f, "sage_") || startsWith(f, "rock_set_") || startsWith(f, "rock_moss_") ||
+           f == "log" || f == "stump" || f == "branches";
 }
 }  // namespace
 
-void World::indexChannels() {
-    chanGrid_.assign(kGridN * kGridN, {});
-    const float margin = kValleyReach + 8.f;
-    for (size_t ci = 0; ci < channels_.size(); ++ci) {
-        const auto& ch = channels_[ci];
-        for (size_t i = 0; i + 1 < ch.pts.size(); ++i) {
-            const Vec3 &a = ch.pts[i], &b = ch.pts[i + 1];
-            int x0 = (int)std::floor((std::min(a.x, b.x) - margin - kGridMin) / kGridCell);
-            int x1 = (int)std::floor((std::max(a.x, b.x) + margin - kGridMin) / kGridCell);
-            int z0 = (int)std::floor((std::min(a.z, b.z) - margin - kGridMin) / kGridCell);
-            int z1 = (int)std::floor((std::max(a.z, b.z) + margin - kGridMin) / kGridCell);
-            for (int cz = std::max(z0, 0); cz <= std::min(z1, kGridN - 1); ++cz)
-                for (int cx = std::max(x0, 0); cx <= std::min(x1, kGridN - 1); ++cx)
-                    chanGrid_[cz * kGridN + cx].push_back((uint32_t)(ci << 16) | (uint32_t)i);
-        }
+const Biome* World::biomeAt(float x, float z) const { return &biomes()[gen->biomes(x, z).top()]; }
+
+void World::addSegment(float x1, float z1, float x2, float z2, float r) {
+    float len = std::hypot(x2 - x1, z2 - z1);
+    int n = std::max(1, (int)std::ceil(len / (r * 1.2f)));
+    for (int i = 0; i <= n; ++i) {
+        float t = (float)i / n;
+        addCircle(lerpf(x1, x2, t), lerpf(z1, z2, t), r);
     }
 }
-
-void World::nearChannels(float x, float z, ChannelHit* hits) const {
-    if (chanGrid_.empty()) return;
-    int cx = (int)std::floor((x - kGridMin) / kGridCell), cz = (int)std::floor((z - kGridMin) / kGridCell);
-    if (cx < 0 || cz < 0 || cx >= kGridN || cz >= kGridN) return;
-    for (uint32_t e : chanGrid_[cz * kGridN + cx]) {
-        const Channel& ch = channels_[e >> 16];
-        const size_t i = e & 0xffff;
-        const Vec3 &a = ch.pts[i], &b = ch.pts[i + 1];
-        float dx = b.x - a.x, dz = b.z - a.z;
-        float t = clampf(((x - a.x) * dx + (z - a.z) * dz) / std::max(dx * dx + dz * dz, 1e-6f), 0.f, 1.f);
-        float d = std::hypot(x - (a.x + dx * t), z - (a.z + dz * t));
-        ChannelHit& h = hits[e >> 16];
-        if (d < h.d) {
-            h.d = d;
-            h.w = lerpf(ch.width[i], ch.width[i + 1], t);
-            h.level = lerpf(ch.level[i], ch.level[i + 1], t);
-            h.along = lerpf(a.y, b.y, t);
-            h.slope = std::max(0.f, (ch.level[i] - ch.level[i + 1]) / std::max(b.y - a.y, 1e-3f));
-        }
-    }
-}
-
-float World::carve(float x, float z, float h) const {
-    // Every body of water (lakes, rivers, streams) contributes three things, combined so that
-    // bodies that meet join cleanly instead of walling each other off:
-    //  1. a valley (channels only): the land around the water is lowered towards it, so it can be
-    //     seen from nearby ground; it emerges gradually from a stream's source;
-    //  2. banks: land just outside the shore is lifted above the surface so the water never spills;
-    //     the lift fades out smoothly with distance and is switched off inside any other water;
-    //  3. the bed: a rounded basin under the surface; beds combine with min (never raise each other).
-    struct Body { float q, bankQ, level, depth; };
-    Body bodies[kMaxChannels + 4];
-    int n = 0;
-    for (size_t i = 0; i < lakes_.size() && n < kMaxChannels + 4; ++i) {
-        const LakeW& l = lakes_[i];
-        float d = std::hypot(x - l.x, z - l.z);
-        if (d > l.r * 1.6f + 8.f) continue;
-        float r = lakeRadius((int)i, x, z);
-        bodies[n++] = {d / r, 7.f / r, l.level, l.depth};
-    }
-    if (!channels_.empty()) {
-        ChannelHit hits[kMaxChannels];
-        nearChannels(x, z, hits);
-        for (size_t i = 0; i < channels_.size() && n < kMaxChannels + 4; ++i) {
-            const ChannelHit& c = hits[i];
-            if (c.d >= c.w + kValleyReach + 12.f) continue;
-            float w = c.w * (1.f + (fbm(x * 0.05 + 3, z * 0.05 - 2) - 0.5f) * 0.5f);
-            float edge = c.d - w;
-            if (edge < kValleyReach) {
-                float t = 1.f - smoothstep(kValleyReach * 0.5f, kValleyReach, edge);
-                t *= smoothstep(biome->flatRadius, biome->flatRadius + 10.f, std::hypot(x, z));
-                t *= smoothstep(0.f, 18.f, c.along);  // a stream's valley grows out of the hillside
-                float floor = c.level + 0.25f + std::max(kValleySlope, 1.6f * c.slope) * std::max(edge - 1.f, 0.f);
-                h = lerpf(h, smin(h, floor, 0.8f), t);
-            }
-            bodies[n++] = {c.d / w, 10.f / w, c.level, channels_[i].depth};
-        }
-    }
-    if (!n) return h;
-    // banks
-    float lift = 0;
-    for (int i = 0; i < n; ++i) {
-        const Body& b = bodies[i];
-        if (b.q >= 1.f + b.bankQ) continue;
-        float dry = 1.f;  // 0 inside (or right at) another body's water: no wall across a junction
-        for (int j = 0; j < n; ++j)
-            if (j != i) dry *= smoothstep(0.95f, 1.35f, bodies[j].q);
-        float wb = 1.f - smoothstep(1.f, 1.f + b.bankQ, b.q);
-        lift = std::max(lift, std::max(0.f, b.level + 0.25f - h) * wb * dry);
-    }
-    const float hb = h + lift;
-    // beds
-    float out = hb;
-    for (int i = 0; i < n; ++i) {
-        const Body& b = bodies[i];
-        if (b.q >= 1.2f) continue;
-        float inner = b.level - b.depth * (1.f - b.q * b.q);
-        out = std::min(out, lerpf(inner, hb, smoothstep(0.82f, 1.2f, b.q)));
-    }
-    return out;
-}
-
-float World::height(float x, float z) const { return carve(x, z, naturalHeight(x, z)); }
 
 float World::shoreDistance(float x, float z, float* level) const {
-    float best = 1e9f, lv = 0;
-    for (size_t i = 0; i < lakes_.size(); ++i) {
-        float d = std::hypot(x - lakes_[i].x, z - lakes_[i].z);
-        if (d > lakes_[i].r * 1.6f + 40.f) continue;
-        float s = d - lakeRadius((int)i, x, z);
-        if (s < best) { best = s; lv = lakes_[i].level; }
-    }
-    if (!channels_.empty()) {
-        ChannelHit hits[kMaxChannels];
-        nearChannels(x, z, hits);
-        for (size_t i = 0; i < channels_.size(); ++i) {
-            float s = hits[i].d - hits[i].w;
-            if (s < best) { best = s; lv = hits[i].level; }
+    if (level) *level = kSeaLevel;
+    const float h = height(x, z);
+    if (h < kSeaLevel) return -std::min(8.f, (kSeaLevel - h) * 3.f);
+    static const float radii[] = {1.5f, 3.f, 5.f, 8.f, 12.f, 18.f, 26.f};
+    for (float r : radii)
+        for (int k = 0; k < 8; ++k) {
+            float a = k * (PI / 4) + r;
+            if (height(x + std::cos(a) * r, z + std::sin(a) * r) < kSeaLevel) return r - 0.7f;
         }
-    }
-    if (level) *level = lv;
-    return best;
+    return 30.f;
 }
 
-float World::waterDepth(float x, float z) const {
-    float level = 0;
-    if (shoreDistance(x, z, &level) > 2.f) return 0.f;
-    return level - height(x, z);
+float World::streetDistance(float x, float z) const {
+    float best = 1e9f;
+    for (const auto& s : streets_) {
+        const Vec3 &a = s.first, &b = s.second;
+        float dx = b.x - a.x, dz = b.z - a.z;
+        float t = clampf(((x - a.x) * dx + (z - a.z) * dz) / std::max(dx * dx + dz * dz, 1e-6f), 0.f, 1.f);
+        best = std::min(best, std::hypot(x - (a.x + dx * t), z - (a.z + dz * t)) - a.y);  // a.y carries the half width
+    }
+    return best;
 }
 
 void World::addHalo(Vec3 p, Vec3 color, float size, float intensity, int flicker) {
@@ -297,26 +151,13 @@ bool World::blocked(float x, float z, float pad) const {
     return false;
 }
 
-float World::pathDistance(float x, float z) const {
-    float best = 1e9f;
-    for (size_t i = 0; i + 1 < pathPts_.size(); ++i) {
-        Vec3 a = pathPts_[i], b = pathPts_[i + 1];
-        Vec3 ab = b - a, ap = Vec3{x, 0, z} - a;
-        ab.y = ap.y = 0;
-        float t = clampf(dot(ap, ab) / std::max(dot(ab, ab), 1e-6f), 0.f, 1.f);
-        Vec3 q = a + ab * t;
-        best = std::min(best, std::hypot(x - q.x, z - q.z));
-    }
-    return best;
-}
-
 // ---------------------------------------------------------------- village pieces
 
 void World::buildHouse(BuildContext& c, float x, float z, float rot, bool lit, bool chimney, float w, float d,
-                       float h, float roofH) {
+                       float h, float roofH, uint32_t plasterTint, uint32_t roofTint) {
     const Layers& L = c.L;
-    const Material plaster = mat(L.plaster, 0xfff4e6), beam = mat(L.beam, 0x9c8a78), door = mat(L.planks, 0xd8c8b4),
-                   roof = mat(L.shingles, 0xe8e0d8), stone = mat(L.stone), metal = mat(L.flat, 0x2a2a2a, 0.45f, 0.85f);
+    const Material plaster = mat(L.plaster, plasterTint), beam = mat(L.beam, 0x9c8a78), door = mat(L.planks, 0xd8c8b4),
+                   roof = mat(L.shingles, roofTint), stone = mat(L.stone), metal = mat(L.flat, 0x2a2a2a, 0.45f, 0.85f);
     const Material winLit = mat(L.flat, 0xffb466, 0.3f, 0, 1.15f, 0.f), winDark = mat(L.flat, 0x171b1e, 0.18f, 0.25f, 0.f, 0.f);
     Mat4 G = Mat4::translation({x, height(x, z), z}) * Mat4::rotY(rot);
     const float y0 = 0.42f;
@@ -456,12 +297,12 @@ void World::buildFence(BuildContext& c, float x1, float z1, float x2, float z2) 
     addBox((x1 + x2) / 2, (z1 + z2) / 2, std::fabs(x2 - x1) / 2 + 0.12f, std::fabs(z2 - z1) / 2 + 0.12f);
 }
 
-void World::makeFire(BuildContext& c, Vec3 pos, int slot, float scale) {
+void World::makeFire(BuildContext& c, Vec3 pos, float scale) {
     pos.y = height(pos.x, pos.z);
     Mat4 G = Mat4::translation(pos);
     if (const PakMesh* pit = c.meshes.find("fire_pit"))
         place(*pit, G * Mat4::rotY(c.rand(0, 6.28f)) * Mat4::scale({scale, scale, scale}), c.L);
-    // scorched bed and logs
+    // scorched bed and logs (the flames themselves are drawn by the renderer at the nearest fires)
     Geo ash = geoDisc(0.62f * scale, 18);
     opaque.add(planarUV(ash, 1.2f), G * Mat4::translation({0, 0.04f, 0}), mat(c.L.path, 0x1d1a17, 1.f, 0.f, 0.f, 0.f));
     Material logM = mat(c.L.barkOak, 0x5a4a3c);
@@ -470,31 +311,29 @@ void World::makeFire(BuildContext& c, Vec3 pos, int slot, float scale) {
         opaque.add(planarUV(lg, 0.8f, true), G * Mat4::translation({0, 0.16f, 0}) * Mat4::rotY((i / 3.f) * PI + 0.3f) *
                    Mat4::rotZ(PI / 2 - 0.25f), logM);
     }
-    if (slot == 0) {
-        ember.add(geoIcosphere(0.26f, 1), Mat4::identity(), mat(c.L.flat, 0xff7a2a, 1, 0, -1));
-        const uint32_t flameColors[3] = {0xffcf6b, 0xff8a2a, 0xff5a1a};
-        for (int i = 0; i < 3; ++i) {
-            float h = 0.65f + i * 0.2f;
-            Geo cone = geoCylinder(0.f, 0.26f - i * 0.06f, h, 6, true, 3);
-            cone.col.resize(cone.p.size());
-            for (size_t k = 0; k < cone.p.size(); ++k) {
-                float t = clampf(cone.p[k].y / h + 0.5f, 0.f, 1.f);
-                float b = lerpf(1.f, 0.45f, t);
-                cone.col[k] = {b, b * lerpf(1.f, 0.8f, t), b * lerpf(1.f, 0.6f, t)};
-            }
-            flames[i].add(cone, Mat4::identity(), mat(c.L.flat, flameColors[i], 1, 0, -1));
-        }
-        firePos = pos;
-        hasFire = true;
-    }
-    lightPos[slot] = pos + Vec3{0, 0.9f, 0};
-    lightKind[slot] = 1;
+    lights.push_back({pos + Vec3{0, 0.9f, 0}, {1.0f, 0.54f, 0.24f}, 7.f, 1.f, 1});
     addHalo(pos + Vec3{0, 0.7f, 0}, {1.0f, 0.55f, 0.22f}, 2.1f, 0.5f, 1);
     addHalo(pos + Vec3{0, 0.45f, 0}, {1.0f, 0.75f, 0.4f}, 0.8f, 0.55f, 1);
     addPool(G, 3.6f, 3.6f, {1.0f, 0.5f, 0.2f}, 0.22f, 1);
     smoke.push_back({pos + Vec3{0, 0.9f, 0}, 0.6f});
-    fires.push_back(pos + Vec3{0, 0.45f, 0});
+    fires.push_back({pos, scale});
     addCircle(pos.x, pos.z, 0.85f * scale);
+}
+
+void buildFireFx(int flatLayer, MeshBuilder& ember, MeshBuilder flames[3]) {
+    ember.add(geoIcosphere(0.26f, 1), Mat4::identity(), mat(flatLayer, 0xff7a2a, 1, 0, -1));
+    const uint32_t flameColors[3] = {0xffcf6b, 0xff8a2a, 0xff5a1a};
+    for (int i = 0; i < 3; ++i) {
+        float h = 0.65f + i * 0.2f;
+        Geo cone = geoCylinder(0.f, 0.26f - i * 0.06f, h, 6, true, 3);
+        cone.col.resize(cone.p.size());
+        for (size_t k = 0; k < cone.p.size(); ++k) {
+            float t = clampf(cone.p[k].y / h + 0.5f, 0.f, 1.f);
+            float b = lerpf(1.f, 0.45f, t);
+            cone.col[k] = {b, b * lerpf(1.f, 0.8f, t), b * lerpf(1.f, 0.6f, t)};
+        }
+        flames[i].add(cone, Mat4::identity(), mat(flatLayer, flameColors[i], 1, 0, -1));
+    }
 }
 
 void World::makeLantern(BuildContext& c, float x, float z) {
@@ -505,13 +344,14 @@ void World::makeLantern(BuildContext& c, float x, float z) {
     opaque.add(geoCylinder(0.025f, 0.025f, 0.55f, 6), G * Mat4::translation({0.24f, 2.42f, 0}) * Mat4::rotZ(PI / 2), iron);
     opaque.add(geoTorus(0.05f, 0.01f, 5, 12), G * Mat4::translation({0.46f, 2.38f, 0}), iron);
     Mat4 C = G * Mat4::translation({0.46f, 2.32f, 0});
+    Vec3 lp = C.point({0, -0.36f, 0});
     if (const PakMesh* lm = c.meshes.find("lantern")) {
         // the model hangs from its top: 0.54 m tall at scale 1
         place(*lm, C * Mat4::translation({0, -0.62f, 0}) * Mat4::scale({1.15f, 1.15f, 1.15f}), c.L);
-        lightPos[1] = C.point({0, -0.36f, 0});
-        lightKind[1] = 2;
+        lp = C.point({0, -0.36f, 0});
     }
-    addHalo(lightPos[1], {1.0f, 0.7f, 0.38f}, 1.2f, 0.6f, 2);
+    lights.push_back({lp, {1.0f, 0.7f, 0.42f}, 9.f, 1.f, 2});
+    addHalo(lp, {1.0f, 0.7f, 0.38f}, 1.2f, 0.6f, 2);
     addPool(Mat4::translation({x + 0.46f, 0, z}), 2.6f, 2.6f, {1.0f, 0.66f, 0.34f}, 0.16f, 2);
     addCircle(x, z, 0.22f);
 }
@@ -570,6 +410,7 @@ void World::makeRuinWall(BuildContext& c, Vec3 a, Vec3 b, float h, float thick, 
 }
 
 void World::addCharacter(BuildContext& c, const char* name, float x, float z, float yaw) {
+    if (lod > 0) return;
     const PakMesh* m = c.meshes.find(name);
     if (!m) { ASH_LOGE("character %s missing from pack", name); return; }
     // kept in local space: the renderer places each person with its own idle (breathing, sway, head)
@@ -585,319 +426,28 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
     }
     p.pos = {x, height(x, z), z};
     p.yaw = yaw;
-    p.name = name;
+    p.mesh = name;
     p.phase = std::fmod(std::fabs(x * 12.9898f + z * 78.233f), 6.2831f);
     headAndChest(*m, p.headPivotY, p.chestPivotY);
     people.push_back(p);
     addCircle(x, z, 0.35f);
 }
 
-void World::makeCamp(BuildContext& c, const char* person, float x, float z, float faceYaw) {
-    makeFire(c, {x, 0, z}, 0, 1.0f);
-    // the seat and the gear sit on the far side of the fire from the person
-    float sx = x - std::sin(faceYaw) * 2.0f, sz = z - std::cos(faceYaw) * 2.0f;
-    place(c, "log", sx, sz, faceYaw + PI / 2, 0.75f, 0.4f, 0.05f);
-    float gx = x - std::cos(faceYaw) * 2.0f, gz = z + std::sin(faceYaw) * 2.0f;
-    place(c, "basket", gx, gz, faceYaw, 1.0f, 0.6f);
-    place(c, "bucket", gx + 0.5f, gz + 0.3f, 0.4f, 0.9f, 0.6f);
-    // standing beside the fire, turned towards where you arrive from
-    float px = x + std::sin(faceYaw) * 1.7f + std::cos(faceYaw) * 1.1f;
-    float pz = z + std::cos(faceYaw) * 1.7f - std::sin(faceYaw) * 1.1f;
-    addCharacter(c, person, px, pz, faceYaw);
-}
-
-// ---------------------------------------------------------------- terrain, path, hills
-
-void World::makePath(BuildContext& c) {
-    const Vec3 cp[7] = {{0, 0, 22}, {0, 0, 14}, {0.25f, 0, 8}, {0, 0, 2}, {-0.5f, 0, -5}, {-0.9f, 0, -12}, {-1.3f, 0, -18}};
-    auto sample = [&](float t) {
-        float f = t * 6;
-        int i = std::min(5, (int)f);
-        float u = f - i;
-        Vec3 p0 = cp[std::max(0, i - 1)], p1 = cp[i], p2 = cp[i + 1], p3 = cp[std::min(6, i + 2)];
-        float u2 = u * u, u3 = u2 * u;
-        return (p1 * 2 + (p2 - p0) * u + (p0 * 2 - p1 * 5 + p2 * 4 - p3) * u2 + (p1 * 3 - p0 - p2 * 3 + p3) * u3) * 0.5f;
-    };
-    const int N = 120;
-    for (int i = 0; i <= N; i += 4) pathPts_.push_back(sample((float)i / N));
-    if (c.biome.path.empty()) return;
-    const float offs[4] = {-1.9f, -1.0f, 1.0f, 1.9f};
-    const float alph[4] = {0.f, 1.f, 1.f, 0.f};
-    Geo g;
-    for (int i = 0; i <= N; ++i) {
-        float t = (float)i / N;
-        Vec3 p = sample(t);
-        Vec3 tan = normalize(sample(std::min(1.f, t + 0.005f)) - sample(std::max(0.f, t - 0.005f)));
-        Vec3 side = normalize({-tan.z, 0, tan.x});
-        for (int k = 0; k < 4; ++k) {
-            float wob = (fbm(p.z * 0.6 + k * 3.1, 7.0) - 0.5f) * 0.7f;
-            Vec3 q = p + side * (offs[k] + (k == 0 ? -wob : k == 3 ? wob : 0));
-            q.y = height(q.x, q.z) + 0.03f;
-            g.addVertex(q, {0, 1, 0}, {q.x / 2.4f, q.z / 2.4f});
-            g.alpha.push_back(alph[k] * (i == 0 || i == N ? 0.f : 1.f) * 0.95f);
-        }
+void World::makeCairn(BuildContext& c, float x, float z, float s) {
+    const Material stone = mat(c.L.stone, 0xcfc8c0);
+    float y = height(x, z) - 0.05f;
+    float r = 0.42f * s;
+    for (int i = 0; i < 4; ++i) {
+        float h = r * 0.62f;
+        Geo g = geoRoundedBox(r * 2.f, h, r * 1.7f, h * 0.45f, 1);
+        opaque.add(planarUV(g, 1.2f), Mat4::translation({x + c.rand(-0.04f, 0.04f), y + h * 0.5f, z}) *
+                   Mat4::rotY(c.rand(0, PI)) * Mat4::rotX(c.rand(-0.08f, 0.08f)), stone);
+        y += h * 0.92f;
+        r *= 0.74f;
     }
-    for (int i = 0; i < N; ++i)
-        for (int k = 0; k < 3; ++k) {
-            uint32_t a = i * 4 + k, b = a + 1, cc = a + 5, d = a + 4;
-            g.tri(a, cc, d);
-            g.tri(a, b, cc);
-        }
-    decals.add(g, Mat4::identity(), mat(c.tex.find(c.biome.path), 0xffffff, 1.f, 0.f, 0.f, 0.f));
+    addCircle(x, z, 0.4f * s);
 }
 
-namespace {
-// Snow on high ground: from the cap line up (with a ragged noisy edge), sliding off steep slopes.
-float capWeight(const Biome& b, float x, float z, float h, float slope) {
-    if (b.cap.empty()) return 0.f;
-    float n = (fbm(x * 0.06 + 17, z * 0.06 - 5) - 0.5f) * 6.f;
-    return smoothstep(b.capLine - 1.5f, b.capLine + 2.5f, h + n) * (1 - smoothstep(0.9f, 1.5f, slope));
-}
-
-// The cap weight rides in the emissive byte of terrain vertices (terrain is never emissive).
-void setCaps(MeshBuilder& mb, size_t first, const std::vector<float>& caps) {
-    for (size_t i = 0; i < caps.size() && first + i < mb.verts.size(); ++i)
-        mb.verts[first + i].emis = (uint8_t)std::lround(clampf(caps[i], 0.f, 1.f) * 255.f);
-}
-}  // namespace
-
-void World::makeTerrain(BuildContext& c) {
-    const Biome& b = c.biome;
-    const float size = 200.f;
-    const int segs = 160;
-    Geo g;
-    std::vector<float> caps;
-    for (int j = 0; j <= segs; ++j)
-        for (int i = 0; i <= segs; ++i) {
-            float x = -size / 2 + size * i / segs, z = -size / 2 + size * j / segs;
-            float h = height(x, z);
-            g.addVertex({x, h, z}, {0, 1, 0}, {x / b.tileA, z / b.tileA});
-            // splat weight for groundB: noise, more on slopes/hills, around the path and buildings
-            float n = fbm(x * b.blendScale + 5, z * b.blendScale + 5);
-            float w = smoothstep(b.blendBias - 0.2f, b.blendBias + 0.2f, n);
-            w = std::max(w, smoothstep(b.rockLo, b.rockHi, h));
-            float slope = 0;
-            if (b.slopeRock > 0 || !b.cap.empty()) {
-                const float e = 1.2f;
-                slope = std::hypot(height(x + e, z) - height(x - e, z), height(x, z + e) - height(x, z - e)) / (2 * e);
-                if (b.slopeRock > 0) w = std::max(w, smoothstep(b.slopeRock, b.slopeRock + 0.25f, slope));
-            }
-            // shores: wet, darker ground right at the water's edge, groundB under the water
-            float shore = shoreDistance(x, z);
-            w = std::max(w, 1 - smoothstep(-0.5f, 1.2f, shore));
-            if (!b.path.empty()) w = std::max(w, (1 - smoothstep(1.6f, 3.4f, pathDistance(x, z))) * 0.9f);
-            float ao = 1.f;
-            for (auto& bx : boxes) {
-                float dx = std::max({bx.minX - x, 0.f, x - bx.maxX});
-                float dz = std::max({bx.minZ - z, 0.f, z - bx.maxZ});
-                float dd = std::hypot(dx, dz);
-                ao = std::min(ao, lerpf(0.6f, 1.f, smoothstep(0.f, 1.6f, dd)));
-                w = std::max(w, 1 - smoothstep(0.2f, 1.4f, dd));
-            }
-            for (auto& cc : circles) {
-                float dd = std::hypot(x - cc.x, z - cc.z) - cc.r;
-                ao = std::min(ao, lerpf(0.62f, 1.f, smoothstep(-0.2f, 1.2f, dd)));
-            }
-            float big = fbm(x * 0.02 + 40, z * 0.02 + 40);
-            float damp = lerpf(0.72f, 1.f, smoothstep(-0.3f, 1.5f, shore));
-            Vec3 tint = lerp(b.tintA, b.tintB, w) * lerpf(0.86f, 1.1f, big) * ao * damp;
-            g.col.push_back(tint);
-            g.alpha.push_back(clampf(w, 0.f, 1.f));
-            caps.push_back(capWeight(b, x, z, h, slope));
-        }
-    for (int j = 0; j < segs; ++j)
-        for (int i = 0; i < segs; ++i) {
-            uint32_t a = j * (segs + 1) + i, bb = a + 1, cc = a + segs + 2, d = a + segs + 1;
-            g.tri(a, d, cc);
-            g.tri(a, cc, bb);
-        }
-    g.computeNormals();
-    size_t first = terrain.verts.size();
-    terrain.add(g, Mat4::identity(), mat(c.tex.find(b.groundA), 0xffffff, 1.f, 0.f, 0.f, 0.f));
-    setCaps(terrain, first, caps);
-}
-
-void World::makeHills(BuildContext& c) {
-    // Rings of distant hills beyond the terrain square. They join the splat terrain batch, so slopes
-    // turn to groundB (rock) and high ground takes the biome's cap (snow on mountain peaks).
-    const Biome& b = c.biome;
-    const int radial = 96;
-    const float radii[5] = {96, 108, 120, 136, 160};
-    Geo g;
-    std::vector<float> h0(radial + 1), caps;
-    for (int r = 0; r < 5; ++r)
-        for (int i = 0; i <= radial; ++i) {
-            float a = (float)i / radial * PI * 2;
-            float x = std::cos(a) * radii[r], z = std::sin(a) * radii[r];
-            float n = fbm(std::cos(a) * 2.2 + 3, std::sin(a) * 2.2 + 3 + r * 0.3);
-            float ridge = b.ridgeAmp > 0 ? 1.f - std::fabs(fbm(std::cos(a) * 3.1 + 9, std::sin(a) * 3.1 + r * 0.7) * 2 - 1) : 0.f;
-            float hgt;
-            switch (r) {
-                case 0: hgt = h0[i] = height(x * 0.97f, z * 0.97f) - 0.5f; break;
-                case 1: hgt = h0[i] * 0.8f + (1.f + n * 5.f) * b.farHills; break;
-                case 2: hgt = h0[i] * 0.6f + (4.f + n * 10.f + ridge * ridge * 10.f) * b.farHills; break;
-                case 3: hgt = h0[i] * 0.4f + (8.f + n * 18.f + ridge * ridge * 22.f) * b.farHills; break;
-                default: hgt = h0[i] * 0.2f + (5.f + n * 12.f + ridge * ridge * 12.f) * b.farHills; break;
-            }
-            g.addVertex({x, hgt, z}, {0, 1, 0}, {x / (b.tileA * 2.5f), z / (b.tileA * 2.5f)});
-            float shade = lerpf(1.f, 0.7f, r / 4.f);
-            g.col.push_back(b.hillTint * shade);
-        }
-    for (int r = 0; r < 4; ++r)
-        for (int i = 0; i < radial; ++i) {
-            uint32_t a = r * (radial + 1) + i, bb = a + 1, cc = a + radial + 2, d = a + radial + 1;
-            g.tri(a, bb, cc);
-            g.tri(a, cc, d);
-        }
-    g.computeNormals();
-    for (auto& n : g.n)
-        if (n.y < 0) n = -n;
-    for (size_t i = 0; i < g.p.size(); ++i) {
-        float slope = std::sqrt(std::max(0.f, 1 - g.n[i].y * g.n[i].y)) / std::max(g.n[i].y, 0.05f);
-        float w = smoothstep(b.rockLo, b.rockHi, g.p[i].y);
-        if (b.slopeRock > 0) w = std::max(w, smoothstep(b.slopeRock, b.slopeRock + 0.25f, slope));
-        if (i <= (size_t)radial) w = std::max(w, 0.f);  // the inner ring meets the terrain's own weights
-        g.alpha.push_back(w);
-        caps.push_back(capWeight(b, g.p[i].x, g.p[i].z, g.p[i].y, slope));
-    }
-    size_t first = terrain.verts.size();
-    terrain.add(g, Mat4::identity(), mat(c.tex.find(b.groundA), 0xffffff, 1.f, 0.f, 0.f, 0.f));
-    setCaps(terrain, first, caps);
-}
-
-// Water surfaces: a ribbon along the river and a disc per lake, a little wider than the shore (the
-// banks hide the rest). Raw vertex colour: r = depth below the surface ((d + 0.5) / 3.5), g = flow
-// speed (river ribbons: uv.y runs downstream in metres, uv.x across).
-void World::makeWater(BuildContext& c) {
-    (void)c;
-    auto depthByte = [&](float level, float x, float z) { return clampf((level - height(x, z) + 0.5f) / 3.5f, 0.f, 1.f); };
-    Material m = mat(rippleLayer, 0xffffff, 1.f, 0.f, 0.f, 0.f);
-    for (size_t li = 0; li < lakes_.size(); ++li) {
-        const LakeW& l = lakes_[li];
-        Geo g;
-        const int seg = 56, rings = 10;
-        uint32_t centre = g.addVertex({l.x, l.level, l.z}, {0, 1, 0}, {l.x, l.z});
-        g.col.push_back({depthByte(l.level, l.x, l.z), 0.f, 0.f});
-        for (int r = 1; r <= rings; ++r)
-            for (int i = 0; i < seg; ++i) {
-                float a = (float)i / seg * PI * 2;
-                float ex = l.x + std::cos(a), ez = l.z + std::sin(a);
-                float R = lakeRadius((int)li, ex, ez) * 1.3f * r / rings;
-                float x = l.x + std::cos(a) * R, z = l.z + std::sin(a) * R;
-                g.addVertex({x, l.level, z}, {0, 1, 0}, {x, z});
-                g.col.push_back({depthByte(l.level, x, z), 0.f, 0.f});
-            }
-        for (int i = 0; i < seg; ++i) g.tri(centre, 1 + (i + 1) % seg, 1 + i);
-        for (int r = 1; r < rings; ++r)
-            for (int i = 0; i < seg; ++i) {
-                uint32_t a = 1 + (r - 1) * seg + i, bb = 1 + (r - 1) * seg + (i + 1) % seg;
-                uint32_t cc = bb + seg, d = a + seg;
-                g.tri(a, bb, cc);
-                g.tri(a, cc, d);
-            }
-        water.add(g, Mat4::identity(), m);
-    }
-    for (const Channel& ch : channels_) {
-        if (ch.pts.size() < 2) continue;
-        Geo g;
-        const int across = 8;
-        const size_t n = ch.pts.size();
-        for (size_t i = 0; i < n; ++i) {
-            Vec3 p = ch.pts[i];
-            const float lv = ch.level[i];
-            const float half = ch.width[i] * (ch.width[i] < 2.2f ? 1.3f : 1.75f);
-            Vec3 t = normalize(Vec3{ch.pts[std::min(i + 1, n - 1)].x - ch.pts[i ? i - 1 : 0].x, 0,
-                                    ch.pts[std::min(i + 1, n - 1)].z - ch.pts[i ? i - 1 : 0].z});
-            Vec3 side{-t.z, 0, t.x};
-            for (int k = 0; k <= across; ++k) {
-                float o = ((float)k / across * 2 - 1) * half;
-                float x = p.x + side.x * o, z = p.z + side.z * o;
-                g.addVertex({x, lv, z}, {0, 1, 0}, {o, p.y});
-                // the current is fastest in the middle of the channel
-                g.col.push_back({depthByte(lv, x, z), ch.flow * (1 - 0.6f * std::fabs(o) / half) / 2.f, 0.f});
-            }
-        }
-        for (size_t i = 0; i + 1 < n; ++i)
-            for (int k = 0; k < across; ++k) {
-                uint32_t a = (uint32_t)(i * (across + 1) + k), bb = a + 1, cc = a + across + 2, d = a + across + 1;
-                g.tri(a, d, cc);
-                g.tri(a, cc, bb);
-            }
-        water.add(g, Mat4::identity(), m);
-    }
-}
-
-namespace {
-bool startsWith(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
-}  // namespace
-
-void World::scatter(BuildContext& c, const ScatterRule& r) {
-    // Ground cover goes to the grass batch and thins out with distance (each clump gets its own cull
-    // distance between 12 and 30 m, so density falls off gradually instead of at a hard edge).
-    // Clutter (bushes, small rocks, logs, stumps, scrub) goes to the clutter batches and is culled at
-    // 35-60 m. Trees, boulders and cacti shape the skyline and stay in the static batches.
-    const std::string& f = r.family;
-    const bool small = startsWith(f, "grass_") || startsWith(f, "fern_");
-    const bool clut = !small && (startsWith(f, "bush_") || startsWith(f, "scrub_") || startsWith(f, "rock_set_") ||
-                                 startsWith(f, "rock_moss_") || f == "log" || f == "stump" || f == "branches");
-    cutoutTarget_ = small ? &grass : clut ? &clutterCut : &foliage;
-    opaqueTarget_ = (small || clut) ? &clutter : &opaque;
-    struct Restore { World& w; ~Restore() { w.cutoutTarget_ = &w.foliage; w.opaqueTarget_ = &w.opaque; } } restore{*this};
-    auto fam = c.meshes.family(r.family);
-    if (fam.empty()) { ASH_LOGE("scatter: no meshes for %s", r.family.c_str()); return; }
-    int placed = 0;
-    for (int i = 0; i < r.count; ++i) {
-        float a = c.rand(0, PI * 2);
-        float rr = std::sqrt(c.rand(r.rMin * r.rMin, r.rMax * r.rMax));
-        float x = std::cos(a) * rr, z = std::sin(a) * rr;
-        if (r.clusterScale > 0 && fbm(x * r.clusterScale + 11, z * r.clusterScale - 4) < r.clusterBias) continue;
-        if (!r.onPath && pathDistance(x, z) < 2.2f + r.keepOut) continue;
-        if (blocked(x, z, r.keepOut)) continue;
-        float shore = shoreDistance(x, z);
-        if (shore < (r.nearWater > 0 ? 0.6f : 1.2f)) continue;  // nothing grows in the water or right at its edge
-        if (r.nearWater > 0 && shore > r.nearWater) continue;
-        bool near = false;
-        for (const auto& k : scatterKeep_)
-            if (std::hypot(x - k.x, z - k.z) < k.r + r.keepOut) { near = true; break; }
-        if (near) continue;
-        const PakMesh& m = *fam[c.rng.nextU() % fam.size()];
-        float s = c.rand(r.sMin, r.sMax);
-        Vec3 tint = lerp(r.tintLo, r.tintHi, c.rand(0, 1));
-        // Seat anything wider than a grass clump on the lowest ground under its footprint, so the
-        // downhill side doesn't hover on a slope (river banks, lake shores). Too steep: skip it.
-        float y = height(x, z);
-        if (!small) {
-            const float fr = footprint(m) * s * 0.7f;
-            float lo = y, hi = y;
-            for (int k = 0; k < 8; ++k) {
-                float ang = k * (PI / 4);
-                float h = height(x + std::cos(ang) * fr, z + std::sin(ang) * fr);
-                lo = std::min(lo, h);
-                hi = std::max(hi, h);
-            }
-            if (hi - lo > std::max(0.6f, fr * 0.9f)) continue;
-            y = std::min(y, lo + 0.04f);
-        }
-        Mat4 xf = Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(c.rand(0, PI * 2));
-        if (r.tilt) xf = xf * Mat4::rotX(c.rand(-0.2f, 0.2f)) * Mat4::rotZ(c.rand(-0.2f, 0.2f));
-        const size_t g0 = grass.verts.size(), c0 = clutter.verts.size(), k0 = clutterCut.verts.size();
-        place(m, xf * Mat4::scale({s, s, s}), c.L, tint, r.wind);
-        if (small || clut) {
-            float far = small ? lerpf(12.f, 30.f, std::sqrt(c.rand(0, 1))) : c.rand(35.f, 50.f) + 10.f * std::min(s, 1.5f);
-            uint8_t a = (uint8_t)std::lround(clampf(far * 0.5f, 1.f, 255.f));
-            for (size_t v = g0; v < grass.verts.size(); ++v) grass.verts[v].a = a;
-            for (size_t v = c0; v < clutter.verts.size(); ++v) clutter.verts[v].a = a;
-            for (size_t v = k0; v < clutterCut.verts.size(); ++v) clutterCut.verts[v].a = a;
-        }
-        if (r.collide > 0) addCircle(x, z, footprint(m) * s * r.collide);
-        if (r.collide > 0) scatterKeep_.push_back({x, z, footprint(m) * s * 0.5f});  // big items only
-        placed++;
-    }
-    ASH_LOGI("  scatter %-10s %4d placed", r.family.c_str(), placed);
-}
-
-// Head pivot: just below the lowest head-weighted vertex (the neck); chest: a third of the way down
-// from there to the feet's height above the ground (the base bodies are ~1.5 m tall).
 void World::headAndChest(const PakMesh& m, float& head, float& chest) {
     float pivot = 1e9f;
     for (const auto& v : m.verts)
@@ -908,12 +458,12 @@ void World::headAndChest(const PakMesh& m, float& head, float& chest) {
 
 // Reorders a batch's triangles cell by cell (10 m squares, by triangle centroid) and records each
 // cell's index range and bounds (all of its triangles' vertices, so big triangles stay covered).
-void World::sortCells(MeshBuilder& mb, std::vector<Cell>& cells) {
+void World::sortCells(MeshBuilder& mb, std::vector<Cell>& cells, float kCell) {
     cells.clear();
     if (mb.idx.empty()) return;
     std::vector<std::pair<int64_t, uint32_t>> tri;  // (cell key, first index of the triangle)
     tri.reserve(mb.idx.size() / 3);
-    auto cellOf = [](float v) { return (int)std::floor(v / kCell); };
+    auto cellOf = [kCell](float v) { return (int)std::floor(v / kCell); };
     for (uint32_t i = 0; i + 2 < mb.idx.size(); i += 3) {
         const Vertex &a = mb.verts[mb.idx[i]], &b = mb.verts[mb.idx[i + 1]], &d = mb.verts[mb.idx[i + 2]];
         int cx = cellOf((a.px + b.px + d.px) / 3), cz = cellOf((a.pz + b.pz + d.pz) / 3);
@@ -938,434 +488,359 @@ void World::sortCells(MeshBuilder& mb, std::vector<Cell>& cells) {
     mb.idx.swap(idx);
 }
 
-void World::makeNpc(BuildContext& c) {
-    const PakMesh* m = c.meshes.find("mara");
-    if (!m) return;
-    npcPos.y = height(npcPos.x, npcPos.z);
-    appendMesh(npc, *m, Mat4::identity());
-    headAndChest(*m, npcHeadPivotY, npcChestPivotY);
-    hasNpc = true;
-    addCircle(npcPos.x, npcPos.z, 0.38f);
+void World::makeShrine(BuildContext& c, float x, float z, float rot, int ember) {
+    // a little shrine: a stepped plinth, a short column and a stone dish, in a ring of standing stones
+    const Material stone = mat(c.L.ruin, 0xe0d8ce), dark = mat(c.L.stone, 0xa09890);
+    Rng rng(hash4((uint32_t)std::lround(x * 10), (uint32_t)std::lround(z * 10), 5, 9));
+    const float y0 = height(x, z) - 0.05f;
+    Mat4 G = Mat4::translation({x, y0, z}) * Mat4::rotY(rot);
+    Geo s1 = geoRoundedBox(1.6f, 0.3f, 1.6f, 0.05f, 1);
+    opaque.add(planarUV(s1, 1.6f), G * Mat4::translation({0, 0.15f, 0}), dark);
+    Geo s2 = geoRoundedBox(1.15f, 0.28f, 1.15f, 0.05f, 1);
+    opaque.add(planarUV(s2, 1.6f), G * Mat4::translation({0, 0.43f, 0}), stone);
+    Geo col = geoCylinder(0.26f, 0.32f, 0.75f, 10);
+    opaque.add(planarUV(col, 1.2f), G * Mat4::translation({0, 0.95f, 0}), stone);
+    Geo dish = geoCylinder(0.5f, 0.3f, 0.16f, 12);
+    opaque.add(planarUV(dish, 1.2f), G * Mat4::translation({0, 1.4f, 0}), dark);
+    for (int k = 0; k < 6; ++k) {
+        float ang = k * PI / 3 + 0.3f;
+        float sx = x + std::cos(ang) * 2.8f, sz = z + std::sin(ang) * 2.8f;
+        float sh = rng.range(0.8f, 1.6f);
+        Geo st = geoRoundedBox(0.45f, sh, 0.32f, 0.06f, 1);
+        opaque.add(planarUV(st, 1.4f), Mat4::translation({sx, height(sx, sz) + sh / 2 - 0.12f, sz}) * Mat4::rotY(-ang) *
+                   Mat4::rotZ(rng.range(-0.08f, 0.08f)), stone);
+        addCircle(sx, sz, 0.3f);
+    }
+    addCircle(x, z, 0.9f);
+    hasEmber = true;
+    emberIndex = ember;
+    emberPos = {x, y0 + 2.05f, z};
 }
 
-// ---------------------------------------------------------------- build
-
-// ---- water generation -------------------------------------------------------------------------
-// Everything below reads only naturalHeight(), so it runs before any carving exists. It works like
-// a little hydrology model on a 2 m grid of the (smoothed) terrain:
-//  * lakes: scan for hollows (every sample of a ring around the spot is higher than its middle);
-//    the surface is the lowest rim. They become pits in the grid.
-//  * priority-flood the grid from its border inwards: every cell gets a downstream neighbour, pits
-//    fill up to their spill point, so any path from any cell reaches the map edge or a lake.
-//  * rivers: pick high ground, follow the drainage down to the edge; the best candidate wins.
-//  * streams: pick high ground whose drainage ends in a lake (or joins a river) within ~100 m.
-// The courses are smoothed (and meander a little); surfaces are monotone: each sample is at most
-// the one upstream, a small slope lower, and below the land beside it.
-void World::genWater() {
-    const WaterGen& g = biome->water;
-    if (g.rivers + g.lakes + g.streams <= 0) return;
-    struct P { float x, z; };
-    Rng rng(0x9E3779B1u * (uint32_t)(g.seed + 3) + 1013u);
-    const float flatR = biome->flatRadius;
-
-    auto nat = [&](float x, float z) { return naturalHeight(x, z); };
-    auto smoothH = [&](float x, float z) {
-        const float e = 4.f;
-        return nat(x, z) * 0.4f + 0.15f * (nat(x + e, z) + nat(x - e, z) + nat(x, z + e) + nat(x, z - e));
-    };
-    // distance to the keep-clear zone (spawn clearing + the path); negative inside
-    auto clearDist = [&](float x, float z) {
-        float d0 = std::hypot(x, z) - (flatR + 8.f);
-        float d1 = std::hypot(x, z - clampf(z, -20.f, 24.f)) - 10.f;
-        return std::min(d0, d1);
-    };
-    auto norm = [](P v) { float l = std::hypot(v.x, v.z); return l > 1e-6f ? P{v.x / l, v.z / l} : P{0, 1}; };
-
-    // ---- drainage grid (only needed for rivers) ----
-    const int GN = 109;
-    const float GC = 2.f, G0 = -108.f;
-    auto cx = [&](int i) { return G0 + GC * (float)(i % GN); };
-    auto cz = [&](int i) { return G0 + GC * (float)(i / GN); };
-    // The land is taken to slope gently away from highlands on one side of the map (a regional tilt,
-    // only for routing), so the rivers run across it instead of wandering out the nearest edge.
-    const float tiltA = (rng.next() < 0.5f ? 0.f : PI) + rng.range(-0.5f, 0.5f);
-    const float tiltX = std::cos(tiltA), tiltZ = std::sin(tiltA);
-    std::vector<float> H(GN * GN), F(GN * GN);
-    std::vector<int> par(GN * GN, -2);
-    // fills the grid's pits and gives every cell a downstream neighbour
-    auto flood = [&]() {
-        for (int i = 0; i < GN * GN; ++i) {
-            float x = cx(i), z = cz(i);
-            float h = smoothH(x, z) - 0.02f * (x * tiltX + z * tiltZ);
-            h += 12.f * clampf((10.f - clearDist(x, z)) / 12.f, 0.f, 1.f);  // water goes round the clearing
-            H[i] = h;
-            par[i] = -2;
+std::string World::pickCharacter(const MeshPak& meshes, const std::string& role, uint32_t seed) {
+    // the cast: every character model that has a distance version
+    static std::vector<std::string> roster;
+    static const MeshPak* rosterOf = nullptr;
+    static std::mutex m;
+    {
+        std::lock_guard<std::mutex> lock(m);
+        if (rosterOf != &meshes) {
+            roster.clear();
+            for (const auto& pm : meshes.meshes) {
+                const std::string& n = pm.name;
+                if (n.size() > 5 && n.compare(n.size() - 5, 5, "_lod1") == 0) roster.push_back(n.substr(0, n.size() - 5));
+            }
+            std::sort(roster.begin(), roster.end());
+            rosterOf = &meshes;
         }
-        using QE = std::pair<float, int>;
-        std::priority_queue<QE, std::vector<QE>, std::greater<QE>> pq;
-        for (int i = 0; i < GN * GN; ++i) {
-            int x = i % GN, z = i / GN;
-            if (x == 0 || z == 0 || x == GN - 1 || z == GN - 1) { F[i] = H[i]; par[i] = -1; pq.push({F[i], i}); }
+    }
+    if (roster.empty()) return "";
+    // models made for a role: their names say it (characterRoles in structures.cpp)
+    std::vector<std::string> fit;
+    for (const auto& r : roster)
+        if (characterSuits(r, role)) fit.push_back(r);
+    const auto& from = fit.empty() ? roster : fit;
+    return from[seed % from.size()];
+}
+
+void World::makeTerrain(BuildContext& c) {
+    const auto& all = biomes();
+    const int step = lod == 0 ? 2 : 4;
+    const int n = (int)kChunk / step;  // quads per side
+    const int G = n + 3;               // heights with a one-sample border (for normals)
+    std::vector<float> H(G * G);
+    std::vector<Ground> grd((n + 1) * (n + 1));
+    for (int j = 0; j < G; ++j)
+        for (int i = 0; i < G; ++i) {
+            float x = x0() + (i - 1) * step, z = z0() + (j - 1) * step;
+            if (i >= 1 && j >= 1 && i <= n + 1 && j <= n + 1) {
+                Ground g = gen->ground(x, z);
+                grd[(j - 1) * (n + 1) + (i - 1)] = g;
+                H[j * G + i] = g.h;
+            } else {
+                H[j * G + i] = gen->height(x, z);
+            }
         }
-        while (!pq.empty()) {
-            auto [f, c] = pq.top();
-            pq.pop();
-            int x = c % GN, z = c / GN;
-            for (int dz = -1; dz <= 1; ++dz)
-                for (int dx = -1; dx <= 1; ++dx) {
-                    int nx = x + dx, nz = z + dz;
-                    if ((!dx && !dz) || nx < 0 || nz < 0 || nx >= GN || nz >= GN) continue;
-                    int n = nz * GN + nx;
-                    if (par[n] != -2) continue;
-                    F[n] = std::max(H[n], f + (dx && dz ? 0.0028f : 0.002f));
-                    par[n] = c;
-                    pq.push({F[n], n});
+    auto Hs = [&](int i, int j) { return H[(j + 1) * G + (i + 1)]; };
+
+    // per vertex: a small list of (layer, weight), gathered from every biome present
+    struct LW { int layer; float w; };
+    const int NV = (n + 1) * (n + 1);
+    std::vector<std::array<LW, 6>> vw(NV);
+    std::vector<int> vwn(NV, 0);
+    std::vector<Vec3> tints(NV);
+    std::vector<Vec3> nrms(NV);
+    std::unordered_map<int, float> total, tile;
+    int glowLayerId = -1;
+    float glowStr = 0;
+    Vec3 glowCol{1, 0.4f, 0.12f};
+    auto add = [&](int v, int layer, float w, float t) {
+        if (layer < 0 || w <= 0.001f) return;
+        auto& a = vw[v];
+        for (int k = 0; k < vwn[v]; ++k)
+            if (a[k].layer == layer) { a[k].w += w; total[layer] += w; return; }
+        if (vwn[v] < 6) { a[vwn[v]++] = {layer, w}; total[layer] += w; }
+        if (!tile.count(layer)) tile[layer] = t;
+    };
+    for (int j = 0; j <= n; ++j)
+        for (int i = 0; i <= n; ++i) {
+            const int v = j * (n + 1) + i;
+            const float x = x0() + i * step, z = z0() + j * step;
+            const Ground& g = grd[v];
+            const float h = Hs(i, j);
+            const float sx = (Hs(i + 1, j) - Hs(i - 1, j)) / (2.f * step), sz = (Hs(i, j + 1) - Hs(i, j - 1)) / (2.f * step);
+            const float slope = std::hypot(sx, sz);
+            nrms[v] = normalize(Vec3{-sx, 1.f, -sz});
+            Vec3 tint{0, 0, 0};
+            for (int k = 0; k < g.mix.n; ++k) {
+                const Biome& b = all[g.mix.id[k]];
+                const float w = g.mix.w[k];
+                float nb = fbm(x * b.blendScale + 5, z * b.blendScale + 5);
+                float s = smoothstep(b.blendBias - 0.2f, b.blendBias + 0.2f, nb);
+                s = std::max(s, smoothstep(b.rockLo, b.rockHi, h - g.base));
+                if (b.slopeRock > 0) s = std::max(s, smoothstep(b.slopeRock, b.slopeRock + 0.25f, slope));
+                float cap = 0;
+                if (!b.cap.empty()) {
+                    float cn = (fbm(x * 0.06 + 17, z * 0.06 - 5) - 0.5f) * 6.f;
+                    cap = smoothstep(b.capLine - 1.5f, b.capLine + 2.5f, h + cn) * (1 - smoothstep(0.9f, 1.5f, slope));
                 }
+                int la = c.tex.find(b.groundA), lb = c.tex.find(b.groundB);
+                add(v, la, w * (1 - s) * (1 - cap), b.tileA);
+                add(v, lb, w * s * (1 - cap), b.tileB);
+                if (cap > 0) add(v, c.tex.find(b.cap), w * cap, 3.2f);
+                if (!b.glow.empty() && w > 0.01f) { glowLayerId = la; glowStr = b.glowStrength; glowCol = b.glowColor; glowLayer = std::max(0, c.tex.find(b.glow)); }
+                tint = tint + lerp(b.tintA, b.tintB, s) * w;
+            }
+            float big = fbm(x * 0.02 + 40, z * 0.02 - 40);
+            tint = tint * lerpf(0.86f, 1.1f, big);
+            // wet, darker ground at the water's edge
+            tint = tint * lerpf(0.72f, 1.f, smoothstep(-0.3f, 0.7f, h - kSeaLevel));
+            tints[v] = tint;
         }
-    };
-    if (g.rivers > 0) flood();  // (streams that feed lakes climb the terrain instead, see below)
-    auto cellAt = [&](float x, float z) {
-        int i = (int)std::lround((x - G0) / GC), j = (int)std::lround((z - G0) / GC);
-        return std::max(0, std::min(GN - 1, j)) * GN + std::max(0, std::min(GN - 1, i));
-    };
-    // follows the drainage from a cell; `stop` ends the walk early (returns true when it did)
-    auto flowFrom = [&](int c, const std::function<bool(int)>& stop, std::vector<P>& out, int* endCell) {
-        out.clear();
-        for (int guard = 0; guard < GN * 3; ++guard) {
-            out.push_back({cx(c), cz(c)});
-            if (stop && stop(c)) { if (endCell) *endCell = c; return true; }
-            if (par[c] < 0) break;
-            c = par[c];
-        }
-        if (endCell) *endCell = c;
-        return false;
-    };
+    // the chunk's four strongest layers
+    std::vector<std::pair<float, int>> rank;
+    for (auto& kv : total) rank.push_back({kv.second, kv.first});
+    std::sort(rank.begin(), rank.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    int L4[4];
+    for (int k = 0; k < 4; ++k) {
+        L4[k] = k < (int)rank.size() ? rank[k].second : (rank.empty() ? c.L.flat : rank[0].second);
+        terrainLayers[k] = L4[k];
+        terrainTile[k] = tile.count(L4[k]) ? tile[L4[k]] : 3.f;
+        if (L4[k] == glowLayerId && glowSlot < 0 && k < (int)rank.size()) glowSlot = k;
+    }
+    glowStrength = glowStr;
+    glowColor = glowCol;
 
-    // Smooth, wander sideways (zero at both ends) and resample every 2 m.
-    auto finish = [&](std::vector<P> pts, float meander, float phase) {
-        for (int pass = 0; pass < 4; ++pass) {
-            std::vector<P> q = pts;
-            const int n = (int)pts.size();
-            for (int i = 1; i + 1 < n; ++i) {
-                float sx = 0, sz = 0, sw = 0;
-                for (int k = -2; k <= 2; ++k) {
-                    int j = std::max(0, std::min(n - 1, i + k));
-                    float w = 3.f - std::abs(k);
-                    sx += pts[j].x * w; sz += pts[j].z * w; sw += w;
-                }
-                q[i] = {sx / sw, sz / sw};
-            }
-            pts = q;
-        }
-        std::vector<P> res{pts[0]};
-        float carry = 0;
-        for (size_t i = 0; i + 1 < pts.size(); ++i) {
-            float seg = std::hypot(pts[i + 1].x - pts[i].x, pts[i + 1].z - pts[i].z);
-            float at = 2.f - carry;
-            while (at <= seg) {
-                float t = at / seg;
-                res.push_back({lerpf(pts[i].x, pts[i + 1].x, t), lerpf(pts[i].z, pts[i + 1].z, t)});
-                at += 2.f;
-            }
-            carry = seg - (at - 2.f);
-        }
-        res.push_back(pts.back());
-        if (meander > 0 && res.size() > 6) {
-            std::vector<P> m = res;
-            const float total = 2.f * (float)(res.size() - 1);
-            for (size_t i = 1; i + 1 < res.size(); ++i) {
-                P t = norm({res[i + 1].x - res[i - 1].x, res[i + 1].z - res[i - 1].z});
-                float s = 2.f * (float)i;
-                float env = std::min({1.f, s / 25.f, (total - s) / 25.f});
-                float o = meander * env * (std::sin(s / 52.f * 2.f * PI + phase) * 0.8f + std::sin(s / 23.f * 2.f * PI + phase * 2.3f) * 0.3f);
-                m[i] = {res[i].x - t.z * o, res[i].z + t.x * o};
-            }
-            res = m;
-        }
-        return res;
-    };
-
-    auto makeChannel = [&](const std::vector<P>& pts, float halfWidth, float depth, float flow, float slope,
-                           float endFloor, float taper) {
-        Channel ch;
-        ch.depth = depth;
-        ch.flow = flow;
-        float along = 0;
-        for (size_t i = 0; i < pts.size(); ++i) {
-            if (i) along += std::hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z);
-            ch.pts.push_back({pts[i].x, along, pts[i].z});
-            ch.width.push_back(halfWidth * (0.15f + 0.85f * smoothstep(0.f, taper, along)));
-        }
-        const size_t n = pts.size();
-        std::vector<float> raw(n), lev(n);
-        for (size_t i = 0; i < n; ++i) {
-            P t = norm({pts[std::min(i + 1, n - 1)].x - pts[i ? i - 1 : 0].x, pts[std::min(i + 1, n - 1)].z - pts[i ? i - 1 : 0].z});
-            float o = ch.width[i] + 2.f, lo = nat(pts[i].x, pts[i].z);
-            lo = std::min(lo, nat(pts[i].x - t.z * o, pts[i].z + t.x * o));
-            lo = std::min(lo, nat(pts[i].x + t.z * o, pts[i].z - t.x * o));
-            raw[i] = lo - 0.5f;
-        }
-        for (size_t i = 0; i < n; ++i) {
+    Geo g;
+    std::vector<std::array<float, 4>> weights;
+    for (int j = 0; j <= n; ++j)
+        for (int i = 0; i <= n; ++i) {
+            const int v = j * (n + 1) + i;
+            const float x = x0() + i * step, z = z0() + j * step;
+            g.addVertex({x, Hs(i, j), z}, nrms[v], {x, z});
+            g.col.push_back(tints[v]);
+            std::array<float, 4> w4{0, 0, 0, 0};
             float sum = 0;
-            int cnt = 0;
-            for (int k = -6; k <= 6; ++k) {
-                long j = (long)i + k;
-                if (j >= 0 && j < (long)n) { sum += raw[j]; cnt++; }
-            }
-            lev[i] = sum / cnt;
+            for (int k = 0; k < vwn[v]; ++k)
+                for (int s = 0; s < 4; ++s)
+                    if (vw[v][k].layer == L4[s] && (s == 0 || L4[s] != L4[0])) { w4[s] += vw[v][k].w; break; }
+            for (float f : w4) sum += f;
+            if (sum <= 1e-4f) w4 = {1, 0, 0, 0}, sum = 1;
+            for (float& f : w4) f /= sum;
+            weights.push_back(w4);
         }
-        for (size_t i = 1; i < n; ++i) lev[i] = std::min(lev[i], lev[i - 1] - slope * (ch.pts[i].y - ch.pts[i - 1].y));
-        if (endFloor > -1e8f) {
-            const float L = ch.pts.back().y;
-            for (size_t i = 0; i < n; ++i) lev[i] = std::max(lev[i], endFloor + 0.004f * (L - ch.pts[i].y));
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            uint32_t a = j * (n + 1) + i, bb = a + 1, cc = a + n + 2, d = a + n + 1;
+            g.tri(a, d, cc);
+            g.tri(a, cc, bb);
         }
-        ch.level = lev;
-        return ch;
+    // skirts hang down from every edge so a coarser neighbour never shows a crack
+    auto skirt = [&](int i0, int j0, int di, int dj, bool flip) {
+        for (int k = 0; k < n; ++k) {
+            int i = i0 + di * k, j = j0 + dj * k;
+            uint32_t a = j * (n + 1) + i, b = (j + dj) * (n + 1) + (i + di);
+            uint32_t a2 = g.addVertex(g.p[a] - Vec3{0, 2.f, 0}, g.n[a], g.uv[a]);
+            g.col.push_back(g.col[a]);
+            weights.push_back(weights[a]);
+            uint32_t b2 = g.addVertex(g.p[b] - Vec3{0, 2.f, 0}, g.n[b], g.uv[b]);
+            g.col.push_back(g.col[b]);
+            weights.push_back(weights[b]);
+            if (flip) { g.tri(a, a2, b2); g.tri(a, b2, b); }
+            else { g.tri(a, b2, a2); g.tri(a, b, b2); }
+        }
     };
-    auto pathClear = [&](const std::vector<P>& path) {
-        float worst = 1e9f;
-        for (const auto& p : path) worst = std::min(worst, clearDist(p.x, p.z));
-        return worst;
-    };
-    auto nearLake = [&](const std::vector<P>& path, float margin) {
-        for (const auto& l : lakes_)
-            for (const auto& p : path)
-                if (std::hypot(p.x - l.x, p.z - l.z) < l.r * 1.3f + margin) return true;
-        return false;
-    };
-
-    // ---- rivers ----
-    std::vector<int> riverCell(GN * GN, 0);
-    for (int ri = 0; ri < g.rivers && (int)channels_.size() < kMaxChannels; ++ri) {
-        struct Cand { float h; int c; };
-        std::vector<Cand> cands;
-        for (int i = 0; i < 1500; ++i) {
-            float a = rng.range(0, PI * 2), r = std::sqrt(rng.range(g.riverSrcMin * g.riverSrcMin, 96.f * 96.f));
-            float x = std::cos(a) * r, z = std::sin(a) * r;
-            if (clearDist(x, z) < 8.f) continue;
-            int c = cellAt(x, z);
-            if (riverCell[c]) continue;
-            cands.push_back({H[c], c});
-        }
-        std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) { return a.h > b.h; });
-        cands.resize(std::min<size_t>(cands.size(), 150));
-        float bestScore = -1e9f;
-        std::vector<P> best;
-        std::vector<P> path;
-        for (const auto& c : cands) {
-            int end = 0;
-            flowFrom(c.c, nullptr, path, &end);
-            float len = 2.f * (float)path.size();
-            if (len < 100.f || nearLake(path, 6.f)) continue;
-            float cmin = 1e9f, cminZ = 0, cminX = 0;
-            for (const auto& p : path) {
-                float d = std::hypot(p.x, p.z);
-                if (d < cmin) { cmin = d; cminX = p.x; cminZ = p.z; }
-            }
-                        float srcR = std::hypot(path[0].x, path[0].z);
-            float score = -0.8f * std::max({0.f, flatR + 12.f - cmin, cmin - 56.f}) + (c.h - H[end]) * 1.f + std::min(len, 300.f) * 0.04f + srcR * 0.12f;
-            if (pathClear(path) < 4.f) score -= 20.f;
-            if (cminZ < -std::fabs(cminX) * 0.6f) score += 15.f;  // passes where the player looks from the path's end
-            score += rng.range(0.f, 3.f);
-            if (score > bestScore) { bestScore = score; best = path; }
-        }
-        if (best.empty()) { ASH_LOGE("water: no river %d", ri); continue; }
-        for (const auto& p : best) riverCell[cellAt(p.x, p.z)] = ri + 1;
-        auto pts = finish(best, g.meander, rng.range(0.f, 6.f));
-        channels_.push_back(makeChannel(pts, g.riverWidth, g.riverDepth, g.flow, 0.005f, -1e9f, 60.f));
+    skirt(0, 0, 1, 0, false);
+    skirt(0, n, 1, 0, true);
+    skirt(0, 0, 0, 1, true);
+    skirt(n, 0, 0, 1, false);
+    size_t first = terrain.verts.size();
+    terrain.add(g, Mat4::identity(), mat(L4[0], 0xffffff, 1.f, 0.f, 0.f, 0.f));
+    for (size_t k = 0; k < weights.size() && first + k < terrain.verts.size(); ++k) {
+        Vertex& vx = terrain.verts[first + k];
+        auto byte = [](float f) { return (uint8_t)std::lround(clampf(f, 0.f, 1.f) * 255.f); };
+        vx.a = byte(weights[k][0]);
+        vx.rough = byte(weights[k][1]);
+        vx.emis = byte(weights[k][2]);
+        vx.wind = 0;
     }
-
-    // ---- lakes: hollows in the natural terrain ----
-    for (int li = 0; li < g.lakes; ++li) {
-        const float R = g.lakeRadius, ring = R * 1.1f;
-        float bestScore = -1e9f;
-        P bestP{0, 0};
-        for (float z = -g.lakeMax; z <= g.lakeMax; z += 2.5f)
-            for (float x = -g.lakeMax; x <= g.lakeMax; x += 2.5f) {
-                float d = std::hypot(x, z);
-                if (d < g.lakeMin || d > g.lakeMax) continue;
-                if (clearDist(x, z) < R * 1.3f + 4.f) continue;
-                bool bad = false;
-                for (const auto& l : lakes_) if (std::hypot(x - l.x, z - l.z) < R + l.r + 12.f) bad = true;
-                for (const auto& ch : channels_)
-                    for (size_t k = 0; k < ch.pts.size() && !bad; k += 2)
-                        if (std::hypot(x - ch.pts[k].x, z - ch.pts[k].z) < ch.width[k] + R * 1.3f + 8.f) bad = true;
-                if (bad) continue;
-                float c = nat(x, z);
-                for (int k = 0; k < 4; ++k) c = std::min(c, nat(x + std::cos(k * 1.57f) * R * 0.4f, z + std::sin(k * 1.57f) * R * 0.4f));
-                float rmin = 1e9f, rmax = -1e9f, rsum = 0;
-                for (int k = 0; k < 16; ++k) {
-                    float h = nat(x + std::cos(k * PI / 8) * ring, z + std::sin(k * PI / 8) * ring);
-                    rmin = std::min(rmin, h);
-                    rmax = std::max(rmax, h);
-                    rsum += h;
-                }
-                // hollow-ness: how far the lowest rim sample and the average rim sit above the middle
-                // (capped: a lake wants a bowl, not a pit between cliffs)
-                float score = std::min(rmin - c, 1.5f) + 0.6f * std::min(rsum / 16.f - c, 2.5f) - 1.0f * std::max(0.f, rmax - c - 2.5f - biome->ridgeAmp * 0.06f) +
-                              g.lakeHigh * 0.06f * c - 0.03f * d;
-                // can it be seen from the end of the path (eye height, looking across the natural terrain)?
-                {
-                    float eye = nat(0.f, -18.f) + 1.6f, lvl = rmin - 0.15f;
-                    float ex = x - 0.f, ez = z + 18.f, el = std::hypot(ex, ez);
-                    bool seen = el > R + 2.f;
-                    for (int k = 1; k <= 24 && seen; ++k) {
-                        float t = (float)k / 24.f * (1.f - R * 0.9f / std::max(el, 1.f));
-                        if (nat(ex * t, -18.f + ez * t) > lerpf(eye, lvl, t) + 0.1f) seen = false;
-                    }
-                    if (z < -std::fabs(x) * 0.5f) score += seen ? 5.0f : 0.5f;  // in front of the player, and not hidden
-                }
-                if (score > bestScore) { bestScore = score; bestP = {x, z}; }
-            }
-        if (bestScore < -1e8f) { ASH_LOGE("water: no basin for lake %d", li); continue; }
-        float lo = nat(bestP.x, bestP.z);
-        for (int i = 0; i < 24; ++i) lo = std::min(lo, nat(bestP.x + std::cos(i * PI / 12) * R, bestP.z + std::sin(i * PI / 12) * R));
-        lakes_.push_back({bestP.x, bestP.z, R, g.lakeDepth, lo - 0.15f});
-    }
-
-    // ---- streams: first one into each lake, then tributaries of the rivers ----
-    const size_t riverCount = channels_.size();
-    for (int si = 0; si < g.streams && (int)channels_.size() < kMaxChannels; ++si) {
-        bool toLake = si < g.lakeStreams && si < (int)lakes_.size();
-        if (!toLake && riverCount == 0) break;
-        const int lakeIdx = si;
-        auto stop = [&](int c) {
-            if (toLake) return std::hypot(cx(c) - lakes_[lakeIdx].x, cz(c) - lakes_[lakeIdx].z) < lakes_[lakeIdx].r * 0.85f;
-            return riverCell[c] != 0;
-        };
-        float bestScore = -1e9f;
-        std::vector<P> best, path;
-        int bestEnd = 0;
-        if (toLake) {
-            // lakes sit in hollows of the natural terrain, so climbing from the shore leads up onto the
-            // surrounding high ground; the stream is that line run backwards (always downhill)
-            const LakeW& l = lakes_[lakeIdx];
-            for (int tryI = 0; tryI < 72 && !(tryI >= 24 && !best.empty()) && !(tryI >= 48 && !best.empty()); ++tryI) {
-                const float needStraight = tryI < 24 ? 0.7f : tryI < 48 ? 0.5f : 0.35f;  // loosen if nothing fits
-                float a = (tryI % 24 + rng.range(0.f, 1.f)) / 24.f * PI * 2;
-                float rr = lakeRadius(lakeIdx, l.x + std::cos(a), l.z + std::sin(a)) * 0.97f;
-                P p{l.x + std::cos(a) * rr, l.z + std::sin(a) * rr}, dir{std::cos(a), std::sin(a)};
-                path.assign(1, p);
-                for (int k = 0; k < 55; ++k) {
-                    const float e = 3.f;
-                    float gx = smoothH(p.x + e, p.z) - smoothH(p.x - e, p.z), gz = smoothH(p.x, p.z + e) - smoothH(p.x, p.z - e);
-                    float gl = std::hypot(gx, gz);
-                    P want = gl > 0.02f ? P{gx / gl, gz / gl} : dir;
-                    float cd = clearDist(p.x, p.z);
-                    if (cd < 14.f) {
-                        P away = norm({clearDist(p.x + 1, p.z) - clearDist(p.x - 1, p.z), clearDist(p.x, p.z + 1) - clearDist(p.x, p.z - 1)});
-                        float kk = 2.5f * (1.f - std::max(cd, 0.f) / 14.f) + (cd < 0 ? 2.f : 0.f);
-                        want = {want.x + away.x * kk, want.z + away.z * kk};
-                    }
-                    want = norm(want);
-                    dir = norm({dir.x * 0.7f + want.x * 0.3f, dir.z * 0.7f + want.z * 0.3f});
-                    p = {p.x + dir.x * 2.f, p.z + dir.z * 2.f};
-                    if (std::fabs(p.x) > 98.f || std::fabs(p.z) > 98.f) break;
-                    path.push_back(p);
-                }
-                size_t top = 0;  // stop at the highest point
-                float topH = -1e9f;
-                for (size_t k = 0; k < path.size(); ++k) {
-                    float h = smoothH(path[k].x, path[k].z);
-                    if (h > topH - 0.08f) { topH = std::max(topH, h); top = k; }
-                }
-                path.resize(top + 1);
-                float len = 2.f * (float)path.size();
-                if (len < 30.f || pathClear(path) < 2.f) continue;
-                float straight = std::hypot(path.back().x - path[0].x, path.back().z - path[0].z) / len;
-                if (straight < needStraight) continue;  // no loops
-                float gain = topH - smoothH(path[0].x, path[0].z);
-                float score = gain * 2.f + std::min(len, 80.f) * 0.05f + rng.range(0.f, 0.5f);
-                if (score > bestScore) { bestScore = score; best = path; }
-            }
-            std::reverse(best.begin(), best.end());  // now it flows downhill, ending on the shore
-        } else {
-        // everything upstream of the target: BFS over the drainage tree from the lake / river cells
-        std::vector<int> dist(GN * GN, -1), queue;
-        for (int c = 0; c < GN * GN; ++c)
-            if (stop(c)) { dist[c] = 0; queue.push_back(c); }
-        std::vector<std::vector<int>> kids(GN * GN);
-        for (int c = 0; c < GN * GN; ++c)
-            if (par[c] >= 0) kids[par[c]].push_back(c);
-        for (size_t qi = 0; qi < queue.size(); ++qi)
-            for (int k : kids[queue[qi]])
-                if (dist[k] < 0) { dist[k] = dist[queue[qi]] + 1; queue.push_back(k); }
-        struct SC { float gain; int c; };
-        std::vector<SC> sc;
-        for (int c = 0; c < GN * GN; ++c) {
-            if (dist[c] <= 0 || clearDist(cx(c), cz(c)) < 4.f) continue;
-            float len = 2.2f * (float)dist[c];
-            if (len < (toLake ? 30.f : 18.f) || len > 120.f) continue;
-            sc.push_back({H[c], c});
-        }
-        std::sort(sc.begin(), sc.end(), [](const SC& a, const SC& b) { return a.gain > b.gain; });
-                int tested = 0;
-        for (const auto& cand : sc) {
-            if (tested >= 80) break;
-            int c = cand.c, end = 0;
-            flowFrom(c, stop, path, &end);
-            float len = 2.2f * (float)path.size();
-            if (pathClear(path) < 3.f) continue;
-            bool overlap = false;
-            for (const auto& ch : channels_)
-                for (size_t k = 0; k < ch.pts.size() && !overlap; k += 3)
-                    for (size_t m = 0; m + 4 < path.size(); m += 2)
-                        if (std::hypot(ch.pts[k].x - path[m].x, ch.pts[k].z - path[m].z) < 7.f) { overlap = true; break; }
-            if (overlap) continue;
-            if (!toLake && nearLake(path, 4.f)) continue;
-            tested++;
-            float score = (H[c] - H[end]) * 1.5f + std::min(len, 90.f) * 0.05f - 0.08f * std::hypot(cx(end), cz(end)) + rng.range(0.f, 1.f);
-            if (score > bestScore) { bestScore = score; best = path; bestEnd = end; }
-        }
-        }
-        if (best.empty()) { ASH_LOGE("water: no stream %d", si); continue; }
-        float endFloor;
-        if (toLake) {
-            endFloor = lakes_[lakeIdx].level + 0.03f;
-        } else {
-            endFloor = 0;  // set below, once the river's final course is known
-        }
-        auto pts = finish(best, 1.2f, rng.range(0.f, 6.f));
-        if (!toLake) {
-            // end on the bank of the river's final course, at its surface
-            const Channel& rv = channels_[riverCell[bestEnd] - 1];
-            size_t jn = 0;
-            float bd = 1e9f;
-            for (size_t k = 0; k < rv.pts.size(); ++k) {
-                float d = std::hypot(rv.pts[k].x - pts.back().x, rv.pts[k].z - pts.back().z);
-                if (d < bd) { bd = d; jn = k; }
-            }
-            // the drainage led to the river's course before it was smoothed and meandered: cut the
-            // stream where it first reaches the final course, then end it inside the river
-            for (size_t m = 0; m < pts.size(); ++m) {
-                float md = 1e9f;
-                size_t mk = 0;
-                for (size_t k = 0; k < rv.pts.size(); ++k) {
-                    float d = std::hypot(rv.pts[k].x - pts[m].x, rv.pts[k].z - pts[m].z);
-                    if (d < md) { md = d; mk = k; }
-                }
-                if (md < rv.width[mk] + 3.f && m > 4) { pts.resize(m + 1); jn = mk; break; }
-            }
-            const P& from = pts[pts.size() > 3 ? pts.size() - 4 : 0];
-            P dir = norm({from.x - rv.pts[jn].x, from.z - rv.pts[jn].z});
-            pts.back() = {rv.pts[jn].x + dir.x * rv.width[jn] * 0.5f, rv.pts[jn].z + dir.z * rv.width[jn] * 0.5f};
-            endFloor = rv.level[jn] + 0.02f;
-        }
-        channels_.push_back(makeChannel(pts, g.streamWidth, g.streamDepth, g.flow * 1.3f, 0.012f, endFloor, 22.f));
-    }
-    indexChannels();
-    for (size_t i = 0; i < channels_.size(); ++i)
-        ASH_LOGI("  water: channel %zu: %zu pts, %.0f m, level %.2f -> %.2f", i, channels_[i].pts.size(), channels_[i].pts.back().y,
-                 channels_[i].level.front(), channels_[i].level.back());
-    for (const auto& l : lakes_) ASH_LOGI("  water: lake at %.1f, %.1f r %.1f level %.2f", l.x, l.z, l.r, l.level);
 }
 
-void World::build(const Biome& b, const TexturePak& tex, const MeshPak& meshes) {
+void World::makeWater(BuildContext& c) {
+    // the sea level fills everything below it: the sea, lakes in hollows, river channels. One quad per
+    // terrain cell that dips under it (a little beyond the shore: the banks hide the rest).
+    const int step = lod == 0 ? 4 : 8;
+    const int n = (int)kChunk / step;
+    std::vector<float> H((n + 1) * (n + 1)), R((n + 1) * (n + 1));
+    for (int j = 0; j <= n; ++j)
+        for (int i = 0; i <= n; ++i) {
+            Ground gr = gen->ground(x0() + i * step, z0() + j * step);
+            H[j * (n + 1) + i] = gr.h;
+            R[j * (n + 1) + i] = gr.river;
+        }
+    Geo g;
+    std::vector<int> id((n + 1) * (n + 1), -1);
+    auto vert = [&](int i, int j) {
+        int k = j * (n + 1) + i;
+        if (id[k] >= 0) return (uint32_t)id[k];
+        float x = x0() + i * step, z = z0() + j * step;
+        id[k] = (int)g.addVertex({x, kSeaLevel, z}, {0, 1, 0}, {x, z});
+        g.col.push_back({clampf((kSeaLevel - H[k] + 0.5f) / 3.5f, 0.f, 1.f), clampf(R[k] * 0.3f, 0.f, 1.f), 0.f});
+        return (uint32_t)id[k];
+    };
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            float lo = std::min({H[j * (n + 1) + i], H[j * (n + 1) + i + 1], H[(j + 1) * (n + 1) + i], H[(j + 1) * (n + 1) + i + 1]});
+            if (lo > kSeaLevel + 0.1f) continue;
+            uint32_t a = vert(i, j), b = vert(i + 1, j), cc = vert(i + 1, j + 1), d = vert(i, j + 1);
+            g.tri(a, d, cc);
+            g.tri(a, cc, b);
+        }
+    if (!g.idx.empty()) water.add(g, Mat4::identity(), mat(std::max(0, c.tex.find("water_ripple")), 0xffffff, 1.f, 0.f, 0.f, 0.f));
+}
+
+void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIndex, const std::vector<Structure>& near) {
+    // Ground cover goes to the grass batch and thins out with distance (each clump gets its own cull
+    // distance between 12 and 30 m). Clutter (bushes, small rocks, logs, stumps, scrub) goes to the
+    // clutter batches and is culled at 35-60 m. Trees, boulders and cacti shape the skyline: they're
+    // placed the same way in far chunks, which draw their cheap *_far_ versions.
+    const std::string& f = r.family;
+    const bool small = isSmall(f), clut = !small && isClutter(f);
+    if (lod > 0 && (small || clut)) return;
+    cutoutTarget_ = small ? &grass : clut ? &clutterCut : &foliage;
+    opaqueTarget_ = (small || clut) ? &clutter : &opaque;
+    struct Restore { World& w; ~Restore() { w.cutoutTarget_ = &w.foliage; w.opaqueTarget_ = &w.opaque; } } restore{*this};
+    auto fam = c.meshes.family(f);
+    if (fam.empty()) return;
+    std::vector<const PakMesh*> far;
+    if (lod > 0) {
+        std::string base = f.back() == '_' ? f : f + "_";
+        far = c.meshes.family(base + "far_");
+    }
+    Rng rng(hash4(gen->seed(), (uint32_t)cx, (uint32_t)cz, (uint32_t)(biome * 64 + ruleIndex)));
+    const float expected = r.density() * kChunk * kChunk;
+    const int count = (int)expected + (rng.next() < expected - std::floor(expected) ? 1 : 0);
+    for (int i = 0; i < count; ++i) {
+        // every candidate draws the same random numbers, accepted or not: near and far chunks agree
+        const float x = x0() + rng.next() * kChunk, z = z0() + rng.next() * kChunk;
+        const float acc = rng.next();
+        const uint32_t pick = rng.nextU();
+        const float su = rng.next(), tu = rng.next(), rot = rng.next() * PI * 2, t1 = rng.range(-0.2f, 0.2f),
+                    t2 = rng.range(-0.2f, 0.2f), farU = rng.next();
+        if (r.clusterScale > 0 && fbm(x * r.clusterScale + 11, z * r.clusterScale - 4) < r.clusterBias) continue;
+        const Ground g = gen->ground(x, z);
+        float w = g.mix.weight(biome);
+        if (acc >= w) continue;
+        if (g.h < kSeaLevel + 0.3f || g.river > 0.05f) continue;
+        if (r.nearWater > 0 && shoreDistance(x, z) > r.nearWater) continue;
+        bool inside = false;
+        for (const auto& s : near) {
+            float d = std::hypot(x - s.x, z - s.z);
+            // grass may grow in a village's yards; nothing else does
+            if (d < s.radius * (small ? (s.kind == StructureKind::CITY ? 1.05f : 0.35f) : 1.15f)) inside = true;
+        }
+        if (inside) continue;
+        if (!r.onPath && streetDistance(x, z) < 1.4f + r.keepOut) continue;
+        if (blocked(x, z, r.keepOut)) continue;
+        bool nearKeep = false;
+        for (const auto& k : scatterKeep_)
+            if (std::hypot(x - k.x, z - k.z) < k.r + r.keepOut) { nearKeep = true; break; }
+        if (nearKeep) continue;
+        const PakMesh& m = *fam[pick % fam.size()];
+        float s = lerpf(r.sMin, r.sMax, su);
+        Vec3 tint = lerp(r.tintLo, r.tintHi, tu);
+        float y = g.h;
+        if (!small) {
+            // seat it on the lowest ground under its footprint; too steep: skip it
+            const float fr = footprint(m) * s * 0.7f;
+            float lo = y, hi = y;
+            for (int k = 0; k < 8; ++k) {
+                float ang = k * (PI / 4);
+                float h = height(x + std::cos(ang) * fr, z + std::sin(ang) * fr);
+                lo = std::min(lo, h);
+                hi = std::max(hi, h);
+            }
+            if (hi - lo > std::max(0.6f, fr * 0.9f)) continue;
+            y = std::min(y, lo + 0.04f);
+        }
+        if (!small && !clut && r.collide > 0) scatterKeep_.push_back({x, z, footprint(m) * s * 0.5f});
+        if (lod > 0) {
+            if (far.empty()) continue;
+            const PakMesh& fm = *far[(uint32_t)(farU * 1000) % far.size()];
+            place(fm, Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot) * Mat4::scale({s, s, s}), c.L, tint, r.wind);
+            continue;
+        }
+        Mat4 xf = Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot);
+        if (r.tilt) xf = xf * Mat4::rotX(t1) * Mat4::rotZ(t2);
+        const size_t g0 = grass.verts.size(), c0 = clutter.verts.size(), k0 = clutterCut.verts.size();
+        place(m, xf * Mat4::scale({s, s, s}), c.L, tint, r.wind);
+        if (small || clut) {
+            float farD = small ? lerpf(12.f, 30.f, std::sqrt(farU)) : lerpf(35.f, 50.f, farU) + 10.f * std::min(s, 1.5f);
+            uint8_t a = (uint8_t)std::lround(clampf(farD * 0.5f, 1.f, 255.f));
+            for (size_t v = g0; v < grass.verts.size(); ++v) grass.verts[v].a = a;
+            for (size_t v = c0; v < clutter.verts.size(); ++v) clutter.verts[v].a = a;
+            for (size_t v = k0; v < clutterCut.verts.size(); ++v) clutterCut.verts[v].a = a;
+        }
+        if (r.collide > 0) addCircle(x, z, footprint(m) * s * r.collide);
+    }
+}
+
+void World::buildStructures(BuildContext& c) {
+    std::vector<Structure> near;
+    gen->structuresNear(x0() + kChunk / 2, z0() + kChunk / 2, kChunk * 0.75f, near);
+    std::vector<Piece> pieces;
+    for (const Structure& s : near) {
+        pieces.clear();
+        layoutStructure(s, *gen, pieces);
+        for (const Piece& p : pieces)
+            if (p.type == Piece::STREET) streets_.push_back({{p.x, p.c > 0 ? p.c : 1.6f, p.z}, {p.a, 0, p.b}});
+        uint32_t n = 0;
+        for (const Piece& p : pieces) {
+            n++;
+            if (!owns(p.x, p.z) || (lod > 0 && !p.landmark)) continue;
+            c.rng = Rng(hash4(s.seed, n, 3, 7));
+            buildPiece(c, p, s);
+            if (p.type == Piece::PERSON && !people.empty() && people.back().key.empty()) {
+                auto& who = people.back();
+                who.key = std::to_string((long long)s.id) + ":" + std::to_string(n);
+                who.role = p.role;
+                who.place = s.name;
+                who.kind = structureKindName(s.kind);
+                who.biome = s.biome;
+            }
+        }
+    }
+}
+
+void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const TexturePak& tex, const MeshPak& meshes) {
     *this = World();
     cutoutTarget_ = &foliage;  // the copy above took the temporary's addresses
     opaqueTarget_ = &opaque;
-    biome = &b;
-    BuildContext c{b, tex, meshes, {}, Rng(20251029)};
+    gen = &g;
+    cx = chunkX;
+    cz = chunkZ;
+    lod = detail;
+    BuildContext c{tex, meshes, {}, Rng(hash4(g.seed(), (uint32_t)cx, (uint32_t)cz, 1))};
     auto L = [&](const char* n) {
         int i = tex.find(n);
         if (i < 0) ASH_LOGE("texture %s missing", n);
@@ -1373,49 +848,51 @@ void World::build(const Biome& b, const TexturePak& tex, const MeshPak& meshes) 
     };
     c.L.flat = L("flat"); c.L.soft = L("soft"); c.L.plaster = L("plaster"); c.L.beam = L("beam");
     c.L.planks = L("planks"); c.L.shingles = L("shingles"); c.L.stone = L("stone_wall");
-    c.L.path = b.path.empty() ? L("path_dirt") : L(b.path.c_str());
+    c.L.path = L("path_dirt"); c.L.sandstone = L("sandstone");
     c.L.barkPine = L("bark_pine"); c.L.barkOak = L("bark_oak"); c.L.ruin = L("ruin_wall");
+    c.L.linen = std::max(0, tex.find("linen")); c.L.wool = std::max(0, tex.find("wool"));
+    c.L.leather = std::max(0, tex.find("leather"));
     for (const auto& l : tex.layers) c.L.cutout.push_back(l.cutout);
-    terrainB = L(b.groundB.c_str());
-    glowLayer = b.glow.empty() ? 0 : L(b.glow.c_str());
-    capLayer = b.cap.empty() ? -1 : L(b.cap.c_str());
-    rippleLayer = L("water_ripple");
 
-    // water first: every height() from here on (layout, scatter, terrain) sees the carved ground
-    {
-        auto w0 = std::chrono::steady_clock::now();
-        genWater();
-        ASH_LOGI("  water gen %5.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count());
-    }
-
-    auto t0 = std::chrono::steady_clock::now();
-    auto lap = [&](const char* what) {
-        auto now = std::chrono::steady_clock::now();
-        ASH_LOGI("  %-8s %5.0f ms", what, std::chrono::duration<double, std::milli>(now - t0).count());
-        t0 = now;
-    };
-    makePath(c);
-    if (b.layout) b.layout(*this, c);  // hand-placed content first: it claims space and colliders
-    if (b.npc) makeNpc(c);
-    lap("layout");
-    for (const auto& r : b.scatter) scatter(c, r);
-    lap("scatter");
+    buildStructures(c);  // structures first: they claim space and colliders
+    // which biomes reach into this chunk
+    std::vector<int> present;
+    for (int j = 0; j <= 4; ++j)
+        for (int i = 0; i <= 4; ++i) {
+            BiomeMix m = g.biomes(x0() + i * kChunk / 4, z0() + j * kChunk / 4);
+            for (int k = 0; k < m.n; ++k)
+                if (std::find(present.begin(), present.end(), m.id[k]) == present.end()) present.push_back(m.id[k]);
+        }
+    std::sort(present.begin(), present.end());
+    std::vector<Structure> near;
+    g.structuresNear(x0() + kChunk / 2, z0() + kChunk / 2, kChunk * 0.75f, near);
+    // big things first (trees claim space before clutter), in a stable order
+    for (int pass = 0; pass < 2; ++pass)
+        for (int b : present) {
+            const auto& rules = biomes()[b].scatter;
+            for (int ri = 0; ri < (int)rules.size(); ++ri) {
+                bool big = !isSmall(rules[ri].family) && !isClutter(rules[ri].family);
+                if (big == (pass == 0)) scatter(c, rules[ri], b, ri, near);
+            }
+        }
     makeTerrain(c);
-    lap("terrain");
-    makeHills(c);
     makeWater(c);
-    lap("hills+water");
-    sortCells(opaque, opaqueCells);
-    sortCells(foliage, foliageCells);
-    sortCells(terrain, terrainCells);
-    sortCells(grass, grassCells);
-    sortCells(clutter, clutterCells);
-    sortCells(clutterCut, clutterCutCells);
-    ASH_LOGI("cells: opaque %zu, foliage %zu, terrain %zu, grass %zu (%zu verts), clutter %zu + %zu (%zu + %zu verts)",
-             opaqueCells.size(), foliageCells.size(), terrainCells.size(), grassCells.size(), grass.verts.size(),
-             clutterCells.size(), clutterCutCells.size(), clutter.verts.size(), clutterCut.verts.size());
-    ASH_LOGI("world %s: %zu opaque, %zu foliage, %zu terrain, %zu water, %zu npc verts", b.id.c_str(), opaque.verts.size(),
-             foliage.verts.size(), terrain.verts.size(), water.verts.size(), npc.verts.size());
+    const float cell = lod == 0 ? kCell : kChunk;
+    sortCells(opaque, opaqueCells, cell);
+    sortCells(foliage, foliageCells, cell);
+    sortCells(terrain, terrainCells, cell);
+    sortCells(grass, grassCells, cell);
+    sortCells(clutter, clutterCells, cell);
+    sortCells(clutterCut, clutterCutCells, cell);
+    for (const auto* cells : {&opaqueCells, &foliageCells, &terrainCells, &grassCells, &clutterCells, &clutterCutCells})
+        for (const auto& cl : *cells) {
+            lo = {std::min(lo.x, cl.lo.x), std::min(lo.y, cl.lo.y), std::min(lo.z, cl.lo.z)};
+            hi = {std::max(hi.x, cl.hi.x), std::max(hi.y, cl.hi.y), std::max(hi.z, cl.hi.z)};
+        }
+    for (const auto& v : water.verts) {
+        lo = {std::min(lo.x, v.px), std::min(lo.y, v.py), std::min(lo.z, v.pz)};
+        hi = {std::max(hi.x, v.px), std::max(hi.y, v.py), std::max(hi.z, v.pz)};
+    }
 }
 
 }  // namespace ash

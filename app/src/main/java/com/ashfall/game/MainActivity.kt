@@ -8,6 +8,8 @@ import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.ashfall.game.game.SaveState
+import com.ashfall.game.game.SaveStore
 import com.ashfall.game.ui.GameScreen
 
 class MainActivity : ComponentActivity() {
@@ -25,9 +27,14 @@ class MainActivity : ComponentActivity() {
 
         NativeEngine.setAssetManager(applicationContext.assets)
         val prefs = GamePrefs(this)
-        NativeEngine.setBiome(prefs.biome.ordinal)
+        // the world: the saved one (seed and where you stood), or a brand new one
+        val saves = SaveStore(this)
+        val save = saves.load() ?: SaveState.newWorld().also { saves.save(it) }
+        NativeEngine.setSeed(save.seed)
+        if (save.hasPose && savedInstanceState == null) NativeEngine.restorePose(save.x, save.z, save.yaw)
+        NativeEngine.setProgress(save.embers, save.beacon)
         surface = GameSurfaceView(this, msaaSamples = prefs.surfaceSamples)
-        setContent { GameScreen(surface, prefs, keyboard) }
+        setContent { GameScreen(surface, prefs, keyboard, saves, save) }
     }
 
     override fun onResume() {

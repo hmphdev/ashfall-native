@@ -1,6 +1,8 @@
 #include "engine.h"
 
+#include <algorithm>
 #include <cstdio>
+#include <set>
 
 namespace ash {
 
@@ -8,7 +10,18 @@ namespace {
 const float kEye = 1.68f;
 const float kWalkSpeed = 2.75f;
 const float kSprintSpeed = 5.9f;
+const int kRing = 3;              // chunks kept loaded around you in each direction (7 x 7)
+const float kNearLod = 72.f;      // chunks closer than this (box distance) get full detail
+const float kNearKeep = 90.f;     // ...and keep it until further than this
 }  // namespace
+
+Engine::Engine() : thread_([this] { worker(); }) {}
+
+Engine::~Engine() {
+    quit_.store(true);
+    jobCv_.notify_all();
+    if (thread_.joinable()) thread_.join();
+}
 
 Quality Engine::qualityFor(int level) {
     Quality q;
@@ -28,76 +41,273 @@ bool Engine::loadAssets() {
     if (assetsLoaded_) return true;
     auto t0 = std::chrono::steady_clock::now();
     if (!textures_.load("textures.pak") || !meshes_.load("meshes.pak", textures_)) return false;
+    // every sky some biome uses, in a fixed order
+    for (const auto& b : biomes())
+        if (std::find(skyNames_.begin(), skyNames_.end(), b.sky) == skyNames_.end()) skyNames_.push_back(b.sky);
+    for (const auto& n : skyNames_) {
+        SkyData s;
+        if (!s.load("sky_" + n + ".sky")) ASH_LOGE("sky %s failed to load", n.c_str());
+        skies_.push_back(std::move(s));
+    }
     assetsLoaded_ = true;
     ASH_LOGI("assets loaded in %.0f ms",
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    if (!gen()) setSeed(seed_.load() ? seed_.load() : 20251029u);
     return true;
 }
 
-void Engine::buildBiome(int index) {
-    const auto& all = biomes();
-    index = std::max(0, std::min((int)all.size() - 1, index));
-    const Biome& b = all[index];
-    auto t0 = std::chrono::steady_clock::now();
-    world_.build(b, textures_, meshes_);
-    if (!sky_.load("sky_" + b.sky + ".sky")) ASH_LOGE("sky %s failed to load", b.sky.c_str());
-
-    smoke_.clear();
-    embers_.clear();
-    fireflies_.clear();
-    flakes_.clear();
-    for (const auto& s : world_.smoke) {
-        SmokeSystem sys{s.pos, s.size, {}};
-        for (int i = 0; i < 26; ++i)
-            sys.seeds.push_back({rng_.next(), rng_.range(0.22f, 0.42f), rng_.range(-0.35f, 0.35f), rng_.range(0.2f, 0.6f)});
-        smoke_.push_back(sys);
-    }
-    embers_.resize(world_.fires.size() * 36 + (b.emberDrift ? 60 : 0));
-    for (auto& e : embers_) e.life = e.maxLife = 0;  // spawn on first update, staggered
-    if (b.fireflies)
-        for (int i = 0; i < 34; ++i) {
-            float a = rng_.range(0, PI * 2), r = rng_.range(5, 24);
-            Vec3 home{std::cos(a) * r, 0, std::sin(a) * r};
-            home.y = world_.height(home.x, home.z) + rng_.range(0.4f, 1.7f);
-            fireflies_.push_back({home, rng_.range(0, 10), rng_.range(0.3f, 0.7f), rng_.range(0.4f, 1.4f)});
-        }
-    if (b.ashFall)
-        for (int i = 0; i < 260; ++i)
-            flakes_.push_back({{rng_.range(-14, 14), rng_.range(0, 9), rng_.range(-14, 14)}, rng_.range(0, 10),
-                               rng_.range(0.25f, 0.6f), rng_.range(0.025f, 0.06f)});
-
-    // weather starts clear (or already raining when forced); the first change comes within a minute
-    wx_.rain = wx_.target = weatherMode_.load() == 2 ? 1.f : 0.f;
-    wx_.wet = wx_.rain;
-    wx_.timer = rng_.range(20, 60);
-    wx_.flash = 0;
-    drops_.clear();
-    snow_.clear();
-    splashes_.assign(48, Splash{{0, 0, 0}, 0});
-
-    player_.x = b.spawn.x;
-    player_.z = b.spawn.z;
-    player_.vx = player_.vz = 0;
-    player_.yaw = b.spawnYaw;
-    player_.pitch = -0.02f;
-    npcYaw_ = world_.npcYaw;
-    ambient_.build(world_, (uint32_t)index + 1);
-    builtBiome_ = index;
-    if (glReady_) renderer_.setWorld(world_, sky_);
-    updateInfo();
-    ASH_LOGI("biome %s built in %.0f ms", b.id.c_str(),
-             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+std::shared_ptr<const WorldGen> Engine::gen() const {
+    std::lock_guard<std::mutex> lock(genMutex_);
+    return gen_;
 }
+
+void Engine::setSeed(uint32_t seed) {
+    if (!seed) seed = 1;
+    auto g = std::make_shared<const WorldGen>(seed);
+    {
+        std::lock_guard<std::mutex> lock(genMutex_);
+        if (gen_ && gen_->seed() == seed) return;
+        gen_ = g;
+    }
+    seed_.store(seed);
+    {
+        std::lock_guard<std::mutex> lock(jobMutex_);
+        jobs_.clear();
+    }
+    genId_.fetch_add(1);
+    flags_.fetch_and(~STATE_READY);
+    spawnPending_ = true;
+}
+
+void Engine::restorePose(float x, float z, float yaw) {
+    std::lock_guard<std::mutex> lock(poseMutex_);
+    pendingPose_[0] = x;
+    pendingPose_[1] = z;
+    pendingPose_[2] = yaw;
+    posePending_ = true;
+    flags_.fetch_and(~STATE_READY);  // the veil stays up until the ground there is built
+}
+
+// ---------------------------------------------------------------- streaming
+
+void Engine::worker() {
+    for (;;) {
+        Job job;
+        std::shared_ptr<const WorldGen> g;
+        {
+            std::unique_lock<std::mutex> lock(jobMutex_);
+            jobCv_.wait(lock, [&] { return quit_.load() || !jobs_.empty(); });
+            if (quit_.load()) return;
+            // nearest first
+            const float fx = focusX_.load(), fz = focusZ_.load();
+            size_t best = 0;
+            float bd = 1e18f;
+            for (size_t i = 0; i < jobs_.size(); ++i) {
+                float dx = (jobs_[i].cx + 0.5f) * kChunk - fx, dz = (jobs_[i].cz + 0.5f) * kChunk - fz;
+                float d = dx * dx + dz * dz - (jobs_[i].lod == 0 ? 2e4f : 0.f);
+                if (d < bd) { bd = d; best = i; }
+            }
+            job = jobs_[best];
+            jobs_.erase(jobs_.begin() + best);
+        }
+        g = gen();
+        if (!g || job.gen != genId_.load()) continue;
+        auto w = std::make_unique<World>();
+        w->build(*g, job.cx, job.cz, job.lod, textures_, meshes_);
+        std::lock_guard<std::mutex> lock(jobMutex_);
+        done_.push_back({job, std::move(w)});
+    }
+}
+
+void Engine::resetWorld() {
+    renderer_.clearChunks();
+    chunks_.clear();
+    pending_.clear();
+    {
+        std::lock_guard<std::mutex> lock(jobMutex_);
+        jobs_.clear();
+        done_.clear();
+    }
+    heads_.clear();
+    builtGen_ = genId_.load();
+}
+
+void Engine::stream(bool all) {
+    auto g = gen();
+    if (!g) return;
+    if (builtGen_ != genId_.load()) {
+        resetWorld();
+        auto& v = g->spawnVillage();
+        beaconPos_ = {v.x - 4.5f, 0, v.z - 4.5f};
+        beaconPos_.y = g->height(beaconPos_.x, beaconPos_.z);
+    }
+    if (spawnPending_) {
+        spawnPending_ = false;
+        std::lock_guard<std::mutex> lock(poseMutex_);
+        if (!posePending_) {
+            float yaw = 0;
+            Vec3 s = g->spawn(&yaw);
+            player_.x = s.x;
+            player_.z = s.z;
+            player_.yaw = yaw;
+            camPos_ = {s.x, s.y + kEye, s.z};
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(poseMutex_);
+        if (posePending_) {
+            player_.x = pendingPose_[0];
+            player_.z = pendingPose_[1];
+            player_.yaw = pendingPose_[2];
+            player_.vx = player_.vz = 0;
+            posePending_ = false;
+            placeTimer_ = gatherTimer_ = 0;
+            flags_.fetch_and(~STATE_READY);  // the veil stays up until the ground here is in
+            camPos_ = {player_.x, g->height(player_.x, player_.z) + kEye, player_.z};
+            updateAtmosphere(0.f, true);
+        }
+    }
+    const float px = player_.x, pz = player_.z;
+    focusX_.store(px);
+    focusZ_.store(pz);
+    const int pcx = (int)std::floor(px / kChunk), pcz = (int)std::floor(pz / kChunk);
+    auto boxDist = [&](int cx, int cz) {
+        float dx = std::max({cx * kChunk - px, 0.f, px - (cx + 1) * kChunk});
+        float dz = std::max({cz * kChunk - pz, 0.f, pz - (cz + 1) * kChunk});
+        return std::hypot(dx, dz);
+    };
+    // drop what's out of range
+    bool nearChanged = false;
+    for (auto it = chunks_.begin(); it != chunks_.end();) {
+        const World& w = *it->second.w;
+        if (std::max(std::abs(w.cx - pcx), std::abs(w.cz - pcz)) > kRing + 1) {
+            if (it->second.uploaded) renderer_.removeChunk(w);
+            it = chunks_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    // ask for what's missing (or at the wrong detail)
+    std::vector<Job> want;
+    const uint32_t gid = genId_.load();
+    for (int dz = -kRing; dz <= kRing; ++dz)
+        for (int dx = -kRing; dx <= kRing; ++dx) {
+            const int cx = pcx + dx, cz = pcz + dz;
+            const float d = boxDist(cx, cz);
+            auto it = chunks_.find(key(cx, cz));
+            int lod = d < kNearLod ? 0 : 1;
+            if (it != chunks_.end() && it->second.w->lod == 0 && d < kNearKeep) lod = 0;
+            if (it != chunks_.end() && it->second.w->lod == lod) continue;
+            auto p = pending_.find(key(cx, cz));
+            if (p != pending_.end() && p->second == lod) continue;
+            pending_[key(cx, cz)] = lod;
+            want.push_back({cx, cz, lod, gid});
+        }
+    if (!want.empty()) {
+        if (sync_) {
+            for (const Job& j : want) {
+                auto w = std::make_unique<World>();
+                w->build(*g, j.cx, j.cz, j.lod, textures_, meshes_);
+                std::lock_guard<std::mutex> lock(jobMutex_);
+                done_.push_back({j, std::move(w)});
+            }
+        } else {
+            std::lock_guard<std::mutex> lock(jobMutex_);
+            for (const Job& j : want) {
+                // replace an older request for the same chunk
+                jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), [&](const Job& o) { return o.cx == j.cx && o.cz == j.cz; }),
+                            jobs_.end());
+                jobs_.push_back(j);
+            }
+            jobCv_.notify_one();
+        }
+    }
+    // take finished chunks: a few per frame (uploads cost a few ms each), all of them when asked
+    std::vector<std::pair<Job, std::unique_ptr<World>>> got;
+    {
+        std::lock_guard<std::mutex> lock(jobMutex_);
+        size_t n = all || sync_ ? done_.size() : std::min<size_t>(done_.size(), 2);
+        // nearest first
+        std::sort(done_.begin(), done_.end(), [&](const auto& a, const auto& b) {
+            return boxDist(a.first.cx, a.first.cz) < boxDist(b.first.cx, b.first.cz);
+        });
+        for (size_t i = 0; i < n; ++i) got.push_back(std::move(done_[i]));
+        done_.erase(done_.begin(), done_.begin() + n);
+    }
+    for (auto& [job, w] : got) {
+        const int64_t k = key(job.cx, job.cz);
+        if (job.gen != gid) continue;
+        auto p = pending_.find(k);
+        if (p == pending_.end() || p->second != job.lod) continue;  // superseded
+        pending_.erase(p);
+        if (std::max(std::abs(job.cx - pcx), std::abs(job.cz - pcz)) > kRing + 1) continue;
+        auto it = chunks_.find(k);
+        if (it != chunks_.end() && it->second.uploaded) renderer_.removeChunk(*it->second.w);
+        Loaded l;
+        l.w = std::move(w);
+        if (glReady_) {
+            renderer_.addChunk(*l.w);
+            l.uploaded = true;
+        }
+        if (boxDist(job.cx, job.cz) < 60.f) nearChanged = true;
+        chunks_[k] = std::move(l);
+    }
+    if (nearChanged) gatherTimer_ = 0;
+    if (groundReady()) flags_.fetch_or(STATE_READY);
+}
+
+bool Engine::groundReady() const {
+    const float px = player_.x, pz = player_.z;
+    const int pcx = (int)std::floor(px / kChunk), pcz = (int)std::floor(pz / kChunk);
+    for (int dz = -kRing; dz <= kRing; ++dz)
+        for (int dx = -kRing; dx <= kRing; ++dx) {
+            const int cx = pcx + dx, cz = pcz + dz;
+            float bx = std::max({cx * kChunk - px, 0.f, px - (cx + 1) * kChunk});
+            float bz = std::max({cz * kChunk - pz, 0.f, pz - (cz + 1) * kChunk});
+            float d = std::hypot(bx, bz);
+            if (d > 130.f) continue;
+            auto it = chunks_.find(key(cx, cz));
+            if (it == chunks_.end() || !it->second.uploaded) return false;
+            if (d < 30.f && it->second.w->lod != 0) return false;
+        }
+    return true;
+}
+
+template <class F>
+void Engine::forNear(float radius, F&& f) const {
+    const int pcx = (int)std::floor(player_.x / kChunk), pcz = (int)std::floor(player_.z / kChunk);
+    const int r = (int)std::ceil(radius / kChunk);
+    for (int dz = -r; dz <= r; ++dz)
+        for (int dx = -r; dx <= r; ++dx) {
+            auto it = chunks_.find(key(pcx + dx, pcz + dz));
+            if (it == chunks_.end()) continue;
+            const World& w = *it->second.w;
+            float bx = std::max({w.x0() - player_.x, 0.f, player_.x - (w.x0() + kChunk)});
+            float bz = std::max({w.z0() - player_.z, 0.f, player_.z - (w.z0() + kChunk)});
+            if (std::hypot(bx, bz) <= radius) f(w);
+        }
+}
+
+// ---------------------------------------------------------------- GL thread
 
 bool Engine::onSurfaceCreated() {
     if (!loadAssets()) return false;
+    {
+        std::lock_guard<std::mutex> lock(jobMutex_);
+        jobCv_.notify_all();  // the worker waits for the packs
+    }
     audio_.start();
     int level = quality_.load();
     glReady_ = renderer_.init(textures_, qualityFor(level));
     appliedQuality_ = level;
     if (!glReady_) return false;
-    if (builtBiome_ != biomeWanted_.load()) buildBiome(biomeWanted_.load());
-    else renderer_.setWorld(world_, sky_);  // new GL context, same world
+    renderer_.setSkies(skies_);
+    // a new GL context: upload every chunk we already have again
+    for (auto& [k, l] : chunks_) {
+        renderer_.addChunk(*l.w);
+        l.uploaded = true;
+    }
+    probe_.gen = nullptr;
     haveLast_ = false;
     {
         std::lock_guard<std::mutex> lock(infoMutex_);
@@ -106,7 +316,6 @@ bool Engine::onSurfaceCreated() {
         glGetIntegerv(GL_SAMPLES, &samples);
         glInfo_ = "gpu: " + str(GL_RENDERER) + "\ngl: " + str(GL_VERSION) + "\nsurface msaa: " + std::to_string(samples);
     }
-    updateInfo();
     return true;
 }
 
@@ -114,33 +323,26 @@ void Engine::onSurfaceChanged(int w, int h) {
     width_ = std::max(1, w);
     height_ = std::max(1, h);
     renderer_.resize(width_, height_);
-    updateInfo();
-}
-
-void Engine::updateInfo() {
-    char buf[512];
-    std::snprintf(buf, sizeof buf,
-                  "render: %dx%d  quality level %d\nbiome: %s\nverts: opaque %zu, foliage %zu (%zu tris), terrain %zu, "
-                  "npc %zu, people %zu (%zu verts)\nparticles budget: fires %zu, smoke %zu",
-                  width_, height_, appliedQuality_, world_.biome ? world_.biome->id.c_str() : "-",
-                  world_.opaque.verts.size(), world_.foliage.verts.size(), world_.foliage.idx.size() / 3,
-                  world_.terrain.verts.size(), world_.npc.verts.size(), world_.people.size(),
-                  world_.characters.verts.size(), world_.fires.size(), world_.smoke.size());
-    std::lock_guard<std::mutex> lock(infoMutex_);
-    worldInfo_ = buf;
 }
 
 std::string Engine::info() {
+    char buf[512];
+    size_t verts = 0, near = 0;
+    for (auto& [k, l] : chunks_) {
+        const World& w = *l.w;
+        verts += w.opaque.verts.size() + w.foliage.verts.size() + w.terrain.verts.size() + w.grass.verts.size() +
+                 w.clutter.verts.size() + w.clutterCut.verts.size();
+        near += w.lod == 0;
+    }
+    std::snprintf(buf, sizeof buf, "render: %dx%d  quality level %d\nseed %u at %.0f, %.0f\nchunks: %zu (%zu near), %zu verts\nbiome: %s",
+                  width_, height_, appliedQuality_, seed_.load(), player_.x, player_.z, chunks_.size(), near, verts,
+                  dominant_ >= 0 ? biomes()[dominant_].id.c_str() : "-");
     std::lock_guard<std::mutex> lock(infoMutex_);
-    return glInfo_ + "\n" + worldInfo_;
+    return glInfo_ + "\n" + buf;
 }
 
 void Engine::onDrawFrame() {
     if (!glReady_) return;
-    if (biomeWanted_.load() != builtBiome_) {
-        buildBiome(biomeWanted_.load());
-        haveLast_ = false;  // don't count the rebuild as a frame
-    }
     auto now = std::chrono::steady_clock::now();
     float raw = haveLast_ ? std::chrono::duration<float>(now - last_).count() : 1.f / 60.f;
     last_ = now;
@@ -151,7 +353,13 @@ void Engine::onDrawFrame() {
         renderer_.setQuality(qualityFor(q));
         appliedQuality_ = q;
     }
-
+    const bool wasReady = flags_.load() & STATE_READY;
+    stream(!wasReady);
+    if (!(flags_.load() & STATE_READY)) {
+        haveLast_ = false;  // building the ground under you: don't count it as a frame
+        updateAtmosphere(0.f, true);
+        return;
+    }
     if (paused_.load()) haveLast_ = false;  // no catch-up jump after resuming
     else update(std::min(raw, 0.05f));
     renderer_.render(frameParams());
@@ -167,7 +375,6 @@ void Engine::onDrawFrame() {
         fpsFrames_ = 0;
         fpsTime_ = 0;
     }
-    flags_.fetch_or(STATE_READY);
 }
 
 // ---------------------------------------------------------------- input
@@ -190,21 +397,73 @@ void Engine::setPaused(bool paused) {
     if (paused) audio_.pause();
     else audio_.resume();
 }
-void Engine::setBiome(int index) {
-    int n = (int)biomes().size();
-    index = ((index % n) + n) % n;
-    if (index != biomeWanted_.load()) {
-        flags_.fetch_and(~STATE_READY);  // the UI shows its loading veil until the new world draws
-        biomeWanted_.store(index);
-    }
-}
 int Engine::stateFlags() const { return flags_.load(); }
+
+// ---------------------------------------------------------------- the world, for the app
+
+std::string Engine::placeInfo() {
+    std::lock_guard<std::mutex> lock(talkMutex_);
+    return place_;
+}
+
+std::string Engine::talkTarget() {
+    std::lock_guard<std::mutex> lock(talkMutex_);
+    return talkName_;
+}
+
+std::string Engine::nearbyPerson() {
+    std::lock_guard<std::mutex> lock(talkMutex_);
+    return nearbyName_;
+}
+
+std::string Engine::structuresNear(float x, float z, float radius) {
+    auto g = gen();
+    if (!g) return "";
+    std::vector<Structure> list;
+    g->structuresNear(x, z, radius, list);
+    std::string out;
+    char buf[64];
+    for (const auto& s : list) {
+        if (!out.empty()) out += ';';
+        std::snprintf(buf, sizeof buf, "|%.1f|%.1f|", s.x, s.z);
+        out += std::string(structureKindName(s.kind)) + buf + s.name + "|" + std::to_string((long long)s.id);
+    }
+    return out;
+}
+
+std::string Engine::landmarks() {
+    auto g = gen();
+    if (!g) return "";
+    std::string out;
+    char buf[64];
+    const auto& all = biomes();
+    for (const auto& s : g->shrines()) {
+        if (s.kind == StructureKind::NONE) continue;
+        std::snprintf(buf, sizeof buf, "%d|%.1f|%.1f|", s.ember, s.x, s.z);
+        out += buf + all[s.ember].title + ";";
+    }
+    const auto& v = g->spawnVillage();
+    std::snprintf(buf, sizeof buf, "home|%.1f|%.1f|", v.x - 4.5f, v.z - 4.5f);
+    out += buf + v.name;
+    return out;
+}
+
+std::vector<uint32_t> Engine::mapImage(float x, float z, float mpp, int size) {
+    std::vector<uint32_t> out;
+    auto g = gen();
+    if (!g || size <= 0 || size > 1024) return out;
+    out.resize((size_t)size * size);
+    g->mapImage(x, z, mpp, size, out.data());
+    return out;
+}
 
 // ---------------------------------------------------------------- simulation
 
 void Engine::update(float dt) {
     time_ += dt;
     updatePlayer(dt);
+    updateAtmosphere(dt, false);
+    updateGame(dt);
     updateNpc(dt);
     updateWeather(dt);
     updateAudio(dt);
@@ -215,8 +474,8 @@ void Engine::update(float dt) {
     float flicker2 = 0.5f + std::sin(t * 9.1f + 2.0f) * 0.22f + std::sin(t * 5.3f + 0.4f) * 0.16f;
     for (int i = 0; i < 2; ++i) {
         float f = i == 0 ? flicker_ : flicker2;
-        light_[i] = world_.lightKind[i] == 2 ? 12.5f + std::sin(t * 8.1f) * 1.2f + std::sin(t * 13.7f) * 0.7f
-                                             : 7.5f + f * 4.5f;
+        int kind = i < (int)lights_.size() ? lights_[i].kind : 1;
+        light_[i] = kind == 2 ? 12.5f + std::sin(t * 8.1f) * 1.2f + std::sin(t * 13.7f) * 0.7f : 7.5f + f * 4.5f;
     }
 }
 
@@ -230,6 +489,8 @@ void Engine::updatePlayer(float dt) {
         player_.pitch = clampf(player_.pitch - lookDY_, -1.15f, 1.15f);
         lookDX_ = lookDY_ = 0;
     }
+    auto g = gen();
+    if (!g) return;
     const bool dlg = dialogueOpen_.load();
     float ix = moveX_.load();
     float iz = moveY_.load();
@@ -238,9 +499,10 @@ void Engine::updatePlayer(float dt) {
 
     Vec3 fwd{-std::sin(player_.yaw), 0, -std::cos(player_.yaw)};
     Vec3 rgt{std::cos(player_.yaw), 0, -std::sin(player_.yaw)};
-    const float px0 = player_.x, pz0 = player_.z;
-    // wading slows you down; deeper than the hips you can't go
-    const float wade = clampf(world_.waterDepth(player_.x, player_.z), 0.f, 1.f);
+    // wading slows you down; deeper than the chest you swim (slower still, no running)
+    const float depth = g->waterDepth(player_.x, player_.z);
+    const float wade = clampf(depth, 0.f, 1.f);
+    swim_ = lerpf(swim_, depth > 1.15f ? 1.f : 0.f, 1 - std::exp(-4 * dt));
     // sprint: only pushing forward, on dry-ish ground, with stamina left (~7 s of running, ~5 s to recover)
     const bool sprinting = sprintWanted_.load() && !dlg && iz > 0.5f && wade < 0.35f && !winded_;
     if (sprinting) {
@@ -252,63 +514,77 @@ void Engine::updatePlayer(float dt) {
     }
     staminaOut_.store(winded_ ? -stamina_ : stamina_);  // negative = winded (the HUD shows it red)
     sprintK_ = lerpf(sprintK_, sprinting ? 1.f : 0.f, 1 - std::exp(-5 * dt));
-    const float topSpeed = lerpf(kWalkSpeed, kSprintSpeed, sprintK_);
-    Vec3 want = (fwd * iz + rgt * ix) * (topSpeed * (1.f - 0.45f * wade));
-    float k = 1.f - std::exp(-(len > 0.01f ? 10.f : 14.f) * dt);
+    const float topSpeed = lerpf(kWalkSpeed, kSprintSpeed, sprintK_) * (1.f - 0.45f * wade * (1 - swim_)) * (1.f - 0.5f * swim_);
+    Vec3 want = (fwd * iz + rgt * ix) * topSpeed;
+    float k = 1.f - std::exp(-(len > 0.01f ? 10.f : 14.f) * dt * (1.f - 0.6f * swim_));
     player_.vx = lerpf(player_.vx, want.x, k);
     player_.vz = lerpf(player_.vz, want.z, k);
+    const float px0 = player_.x, pz0 = player_.z;
     player_.x += player_.vx * dt;
     player_.z += player_.vz * dt;
+    // too steep to climb (cliffs, mountain faces): slide back
+    {
+        float h0 = g->height(px0, pz0), h1 = g->height(player_.x, player_.z);
+        float step = std::hypot(player_.x - px0, player_.z - pz0);
+        if (step > 1e-4f && (h1 - h0) / step > 1.35f && depth < 0.5f) {
+            player_.x = px0;
+            player_.z = pz0;
+            player_.vx *= 0.2f;
+            player_.vz *= 0.2f;
+        }
+    }
     float speed = std::hypot(player_.vx, player_.vz);
     bool moving = speed > 0.15f;
     // longer strides when running: the cadence rises slower than the speed
-    if (moving) walkPhase_ += dt * 7.2f * std::pow(speed / kWalkSpeed, 0.6f);
+    if (moving) walkPhase_ += dt * 7.2f * std::pow(speed / kWalkSpeed, 0.6f) * (1.f - 0.5f * swim_);
 
-    float dist = std::hypot(player_.x, player_.z);
-    if (dist > 55) { player_.x *= 55 / dist; player_.z *= 55 / dist; }
-    if (world_.waterDepth(player_.x, player_.z) > 0.85f) {
-        player_.x = px0;
-        player_.z = pz0;
-        player_.vx *= 0.3f;
-        player_.vz *= 0.3f;
-    }
-
-    for (const auto& c : world_.boxes) {
-        const float pad = 0.34f;
-        if (player_.x > c.minX - pad && player_.x < c.maxX + pad && player_.z > c.minZ - pad && player_.z < c.maxZ + pad) {
-            float dl = player_.x - (c.minX - pad), dr = (c.maxX + pad) - player_.x;
-            float db = player_.z - (c.minZ - pad), df = (c.maxZ + pad) - player_.z;
-            float m = std::min({dl, dr, db, df});
-            if (m == dl) player_.x = c.minX - pad;
-            else if (m == dr) player_.x = c.maxX + pad;
-            else if (m == db) player_.z = c.minZ - pad;
-            else player_.z = c.maxZ + pad;
+    // colliders of the chunks around you
+    forNear(4.f, [&](const World& w) {
+        for (const auto& c : w.boxes) {
+            const float pad = 0.34f;
+            if (player_.x > c.minX - pad && player_.x < c.maxX + pad && player_.z > c.minZ - pad && player_.z < c.maxZ + pad) {
+                float dl = player_.x - (c.minX - pad), dr = (c.maxX + pad) - player_.x;
+                float db = player_.z - (c.minZ - pad), df = (c.maxZ + pad) - player_.z;
+                float m = std::min({dl, dr, db, df});
+                if (m == dl) player_.x = c.minX - pad;
+                else if (m == dr) player_.x = c.maxX + pad;
+                else if (m == db) player_.z = c.minZ - pad;
+                else player_.z = c.maxZ + pad;
+            }
         }
-    }
-    for (const auto& c : world_.circles) {
-        float dx = player_.x - c.x, dz = player_.z - c.z;
-        float d = std::hypot(dx, dz), mn = c.r + 0.3f;
-        if (d < mn && d > 0.0001f) {
-            player_.x = c.x + dx / d * mn;
-            player_.z = c.z + dz / d * mn;
+        for (const auto& c : w.circles) {
+            float dx = player_.x - c.x, dz = player_.z - c.z;
+            float d = std::hypot(dx, dz), mn = c.r + 0.3f;
+            if (d < mn && d > 0.0001f) {
+                player_.x = c.x + dx / d * mn;
+                player_.z = c.z + dz / d * mn;
+            }
         }
-    }
+    });
 
     float bob = moving ? std::sin(walkPhase_) * 0.026f * std::min(speed / kWalkSpeed, 1.6f) : std::sin(time_ * 1.35f) * 0.005f;
+    if (swim_ > 0.5f) bob = std::sin(time_ * 1.6f) * 0.05f;  // bobbing in the water
     player_.bob = lerpf(player_.bob, bob, 1 - std::exp(-18 * dt));
     player_.roll = lerpf(player_.roll, -ix * 0.012f + (moving ? std::sin(walkPhase_ * 0.5f) * 0.004f : 0.f), 1 - std::exp(-6 * dt));
-    camPos_ = {player_.x, world_.height(player_.x, player_.z) + kEye + player_.bob, player_.z};
+    const float ground = g->height(player_.x, player_.z);
+    // swimming: the eyes ride just above the surface
+    const float eyeY = std::max(ground + kEye, lerpf(ground + kEye, kSeaLevel + 0.45f, swim_));
+    camPos_ = {player_.x, eyeY + player_.bob, player_.z};
 
-    if (dlg && !wasDialogue_) activeTalker_ = nearestTalker_;
-    if (!dlg) activeTalker_ = -2;
-    if (dlg && !wasDialogue_ && activeTalker_ != -2) {
-        Vec3 h = talkerHead(activeTalker_);
-        float dx = h.x - camPos_.x, dz = h.z - camPos_.z, dy = h.y - camPos_.y;
-        focusYaw_ = std::atan2(-dx, -dz);
-        focusPitch_ = clampf(std::atan2(dy, std::max(std::hypot(dx, dz), 0.001f)), -0.5f, 0.4f);
-        focusT_ = 0.9f;
-        focusSettled_ = false;
+    if (dlg && !wasDialogue_) {
+        activeKey_.clear();
+        if (nearest_.chunk && nearest_.index >= 0) {
+            const auto& p = nearest_.chunk->people[nearest_.index];
+            activeKey_ = p.key;
+            Vec3 h = p.pos + Vec3{0, p.headPivotY + 0.08f, 0};
+            float dx = h.x - camPos_.x, dz = h.z - camPos_.z, dy = h.y - camPos_.y;
+            focusYaw_ = std::atan2(-dx, -dz);
+            focusPitch_ = clampf(std::atan2(dy, std::max(std::hypot(dx, dz), 0.001f)), -0.5f, 0.4f);
+            focusT_ = 0.9f;
+            focusSettled_ = false;
+        }
     }
+    if (!dlg) activeKey_.clear();
     wasDialogue_ = dlg;
     if (dlg && focusT_ > 0) {
         focusT_ -= dt;
@@ -318,35 +594,160 @@ void Engine::updatePlayer(float dt) {
     } else {
         focusSettled_ = dlg;
     }
+    poseX_.store(player_.x);
+    poseZ_.store(player_.z);
+    poseYaw_.store(player_.yaw);
 }
 
-Vec3 Engine::talkerHead(int i) const {
-    if (i == -1) return world_.npcPos + Vec3{0, world_.npcHeadPivotY + 0.08f, 0};
-    if (i >= 0 && i < (int)world_.people.size()) {
-        const auto& p = world_.people[i];
-        return p.pos + Vec3{0, p.headPivotY + 0.08f, 0};
+// Where you are, as light and air: every biome's settings weighted by how much of it is around you,
+// eased over a second or two so crossing a border feels like walking into a different place.
+void Engine::updateAtmosphere(float dt, bool snap) {
+    auto g = gen();
+    if (!g) return;
+    const auto& all = biomes();
+    const int n = std::min((int)all.size(), 32);
+    here_ = g->biomes(camPos_.x, camPos_.z);
+    float target[32] = {};
+    for (int i = 0; i < here_.n; ++i) target[here_.id[i]] = here_.w[i];
+    const float k = snap ? 1.f : 1.f - std::exp(-dt / 1.4f);
+    float sum = 0;
+    for (int i = 0; i < n; ++i) {
+        hereWeights_[i] += (target[i] - hereWeights_[i]) * k;
+        sum += hereWeights_[i];
     }
-    return camPos_;
+    if (sum <= 1e-5f) { hereWeights_[here_.top()] = 1; sum = 1; }
+    for (int i = 0; i < n; ++i) hereWeights_[i] /= sum;
+    int dom = 0;
+    for (int i = 1; i < n; ++i)
+        if (hereWeights_[i] > hereWeights_[dom]) dom = i;
+    dominant_ = dom;
+
+    Atmosphere a;
+    a.sunColor = {0, 0, 0};
+    a.groundBounce = a.fogTint = a.grade = a.waterShallow = a.waterDeep = {0, 0, 0};
+    a.ambientSky = a.ambientGround = a.exposure = a.toon = a.sunElevation = 0;
+    float skyScale = 0, skyLift = 0;
+    float skyW[16] = {};
+    for (int i = 0; i < n; ++i) {
+        const float w = hereWeights_[i];
+        if (w <= 0) continue;
+        const Biome& b = all[i];
+        a.sunColor = a.sunColor + b.sunColor * (b.sunIntensity * w);
+        a.sunElevation += b.sunElevationDeg * (PI / 180.f) * w;
+        a.ambientSky += b.ambientSky * w;
+        a.ambientGround += b.ambientGround * w;
+        a.groundBounce = a.groundBounce + b.groundBounce * w;
+        a.fogTint = a.fogTint + b.fogTint * w;
+        a.exposure += b.exposure * w;
+        a.grade = a.grade + b.grade * w;
+        a.toon += b.toon * w;
+        a.waterShallow = a.waterShallow + b.waterShallow * w;
+        a.waterDeep = a.waterDeep + b.waterDeep * w;
+        skyScale += b.skyScale * w;
+        skyLift += b.skySunLiftDeg * (PI / 180.f) * w;
+        auto it = std::find(skyNames_.begin(), skyNames_.end(), b.sky);
+        if (it != skyNames_.end() && it - skyNames_.begin() < 16) skyW[it - skyNames_.begin()] += w;
+    }
+    // the sky: the one most of the land around you calls for, faded in over a few seconds
+    int best = 0;
+    for (int i = 1; i < (int)skyNames_.size() && i < 16; ++i)
+        if (skyW[i] > skyW[best]) best = i;
+    if (snap || skyTo_ < 0) { skyFrom_ = skyTo_ = best; skyFade_ = 1; }
+    else if (best != skyTo_) {
+        skyFrom_ = skyFade_ > 0.5f ? skyTo_ : skyFrom_;
+        skyTo_ = best;
+        skyFade_ = 0;
+    }
+    skyFade_ = std::min(1.f, skyFade_ + dt / 4.f);
+    a.skyA = skyFrom_;
+    a.skyB = skyTo_;
+    a.skyMix = smoothstep(0.f, 1.f, skyFade_);
+    a.skyScaleA = a.skyScaleB = skyScale;
+    a.skyLiftA = a.skyLiftB = skyLift;
+    atmos_ = a;
+
+    // ambient life follows the strongest biome
+    if (all[dom].id != ambientBiome_) {
+        ambientBiome_ = all[dom].id;
+        probe_.gen = g.get();
+        ambient_.build(probe_, ambientBiome_, (uint32_t)dom + 1);
+    }
 }
 
-std::string Engine::talkerName(int i) const {
-    if (i == -1) return "mara";
-    if (i >= 0 && i < (int)world_.people.size()) return world_.people[i].name;
-    return "";
+void Engine::updateGame(float dt) {
+    // the nearest fires, lights and smoke: re-gathered a few times a second
+    gatherTimer_ -= dt;
+    if (gatherTimer_ <= 0) {
+        gatherTimer_ = 0.3f;
+        fires_.clear();
+        lights_.clear();
+        smokeNear_.clear();
+        const Vec3 c = camPos_;
+        forNear(70.f, [&](const World& w) {
+            for (const auto& f : w.fires)
+                if (std::hypot(f.pos.x - c.x, f.pos.z - c.z) < 45.f) fires_.push_back(f);
+            for (const auto& l : w.lights)
+                if (std::hypot(l.pos.x - c.x, l.pos.z - c.z) < 30.f) lights_.push_back(l);
+            for (const auto& s : w.smoke)
+                if (std::hypot(s.pos.x - c.x, s.pos.z - c.z) < 60.f) smokeNear_.push_back(s);
+        });
+        auto byDist = [&](auto& v) {
+            std::sort(v.begin(), v.end(), [&](const auto& a, const auto& b) {
+                return std::hypot(a.pos.x - c.x, a.pos.z - c.z) < std::hypot(b.pos.x - c.x, b.pos.z - c.z);
+            });
+        };
+        byDist(fires_);
+        byDist(lights_);
+        byDist(smokeNear_);
+        if (fires_.size() > 4) fires_.resize(4);
+        if (lights_.size() > 2) lights_.resize(2);
+        if (smokeNear_.size() > 8) smokeNear_.resize(8);
+        // embers rise from the nearest fires (36 each)
+        const size_t wantEmbers = fires_.size() * 36 + 60;
+        if (embers_.size() != wantEmbers) {
+            embers_.resize(wantEmbers);
+            for (auto& e : embers_) e.life = e.maxLife = 0;
+        }
+    }
+    // the ember shrines: walk into one to take its ember
+    const float px = player_.x, pz = player_.z;
+    forNear(4.f, [&](const World& w) {
+        if (!w.hasEmber || w.emberIndex < 0) return;
+        const int bit = 1 << w.emberIndex;
+        if ((found_.load() & bit) || std::hypot(px - w.emberPos.x, pz - w.emberPos.z) > 1.9f) return;
+        found_.fetch_or(bit);
+        burstT_ = 0;
+        burstAt_ = w.emberPos;
+        audio_.params.chimeKind.store(0);
+        audio_.params.chimes.fetch_add(1);
+    });
+    if (burstT_ >= 0 && (burstT_ += dt) > 2.5f) burstT_ = -1;
+
+    // where you are, for the HUD: the biome and any place you're inside
+    placeTimer_ -= dt;
+    if (placeTimer_ <= 0) {
+        placeTimer_ = 0.4f;
+        auto g = gen();
+        std::string where = dominant_ >= 0 ? biomes()[dominant_].title : "";
+        std::string inside, kind;
+        if (g) {
+            std::vector<Structure> near;
+            g->structuresNear(px, pz, 0.f, near);
+            float best = 1e9f;
+            for (const auto& s : near) {
+                float d = std::hypot(px - s.x, pz - s.z);
+                if (d < s.radius * 1.1f && d < best && s.kind != StructureKind::CAMP) {
+                    best = d;
+                    inside = s.name;
+                    kind = structureKindName(s.kind);
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lock(talkMutex_);
+        place_ = where + "|" + inside + "|" + kind;
+    }
 }
 
-std::string Engine::talkTarget() {
-    std::lock_guard<std::mutex> lock(talkMutex_);
-    return talkName_;
-}
-
-std::string Engine::nearbyPerson() {
-    std::lock_guard<std::mutex> lock(talkMutex_);
-    return nearbyName_;
-}
-
-// Idle motion, all in the character's local space (feet at the origin, facing +z).
-// Weight shift: a slow lean side to side about the feet, with a little twist.
 Mat4 Engine::idleSway(float t, float phase) {
     float s = std::sin(t * 0.55f + phase);
     return Mat4::rotZ(s * 0.012f) * Mat4::rotY(std::sin(t * 0.37f + phase * 1.7f) * 0.03f);
@@ -362,54 +763,52 @@ Mat4 Engine::breath(float t, float phase, float chestY) {
 void Engine::updateNpc(float dt) {
     int f = flags_.load() & STATE_READY;
     const bool dlg = dialogueOpen_.load();
-    // nearest person you could talk to (Mara and everyone standing around)
-    nearestTalker_ = -2;
+    // the nearest person you could talk to, and the one you're talking to (by key: chunks get rebuilt)
+    nearest_ = {};
     nearestDist_ = 1e9f;
-    auto consider = [&](int i, Vec3 p) {
-        float d = std::hypot(camPos_.x - p.x, camPos_.z - p.z);
-        if (d < nearestDist_) { nearestDist_ = d; nearestTalker_ = i; }
-    };
-    if (world_.hasNpc) consider(-1, world_.npcPos);
-    for (size_t i = 0; i < world_.people.size(); ++i) consider((int)i, world_.people[i].pos);
-
-    if (world_.hasNpc) {
-        float dx = camPos_.x - world_.npcPos.x, dz = camPos_.z - world_.npcPos.z;
-        float d = std::hypot(dx, dz);
-        float worldYaw = std::atan2(dx, dz);
-        if (d < 6.5f) npcYaw_ = lerpAngle(npcYaw_, worldYaw, 1 - std::exp(-3.2f * dt));
-        float local = worldYaw - npcYaw_;
-        local = std::atan2(std::sin(local), std::cos(local));
-        local = clampf(local, -0.65f, 0.65f);
-        headYaw_ = lerpf(headYaw_, d < 5 ? local : 0.f, 1 - std::exp(-7 * dt));
-        float nod = dlg && activeTalker_ == -1 ? std::sin(time_ * 3.1f) * 0.025f + std::sin(time_ * 1.7f) * 0.015f : 0.f;
-        headPitch_ = std::sin(time_ * 1.15f) * 0.018f + nod;
-    }
-
-    const int reach = nearestDist_ < 3.2f ? nearestTalker_ : -2;
-    nearNpc_ = reach != -2 && !dlg;
-    if (nearNpc_) f |= STATE_NEAR_NPC;
-    if (focusSettled_) f |= STATE_DIALOGUE_FOCUSED;
-    flags_.store(f);
-    {
-        std::lock_guard<std::mutex> lock(talkMutex_);
-        talkName_ = dlg ? talkerName(activeTalker_) : talkerName(reach);
-        nearbyName_.clear();
-        // while talking, report the person you're talking to (the app ends the chat if you walk off)
-        int who = dlg && activeTalker_ != -2 ? activeTalker_ : nearestTalker_;
-        if (who != -2) {
-            Vec3 h = talkerHead(who);
-            float d = std::hypot(camPos_.x - h.x, camPos_.z - h.z);
-            if (d < 14.f || dlg) {
-                char buf[64];
-                std::snprintf(buf, sizeof buf, "%s|%.1f", talkerName(who).c_str(), d);
-                nearbyName_ = buf;
-            }
+    Talker active;
+    float activeDist = 1e9f;
+    forNear(16.f, [&](const World& w) {
+        for (size_t i = 0; i < w.people.size(); ++i) {
+            const auto& p = w.people[i];
+            float d = std::hypot(camPos_.x - p.pos.x, camPos_.z - p.pos.z);
+            if (d < nearestDist_) { nearestDist_ = d; nearest_ = {&w, (int)i}; }
+            if (!activeKey_.empty() && p.key == activeKey_) { active = {&w, (int)i}; activeDist = d; }
         }
+    });
+    const bool reach = nearest_.chunk && nearestDist_ < 3.2f;
+    if (reach && !dlg) f |= STATE_NEAR_NPC;
+    if (focusSettled_) f |= STATE_DIALOGUE_FOCUSED;
+    if (std::hypot(camPos_.x - beaconPos_.x, camPos_.z - beaconPos_.z) < 3.8f) f |= STATE_NEAR_BEACON;
+    if (swim_ > 0.5f) f |= STATE_SWIMMING;
+    flags_.store(f);
+    auto describe = [&](const Talker& t) {
+        if (!t.chunk) return std::string();
+        const auto& p = t.chunk->people[t.index];
+        std::string biome = biomes()[std::max(0, std::min((int)biomes().size() - 1, p.biome))].title;
+        return p.key + "|" + p.mesh + "|" + p.role + "|" + p.place + "|" + p.kind + "|" + biome;
+    };
+    std::lock_guard<std::mutex> lock(talkMutex_);
+    talkName_ = dlg ? describe(active) : (reach ? describe(nearest_) : std::string());
+    nearbyName_.clear();
+    // while talking, report the person you're talking to (the app ends the chat if you walk off)
+    const Talker& who = dlg && active.chunk ? active : nearest_;
+    const float d = dlg && active.chunk ? activeDist : nearestDist_;
+    if (who.chunk && (d < 14.f || dlg)) {
+        char buf[32];
+        std::snprintf(buf, sizeof buf, "|%.1f", d);
+        nearbyName_ = describe(who) + buf;
+    } else if (dlg && !activeKey_.empty()) {
+        nearbyName_ = activeKey_ + "|||||-|99";  // they're gone (their chunk unloaded): far away
     }
+    (void)dt;
 }
 
 void Engine::updateWeather(float dt) {
-    const Biome* b = world_.biome;
+    const auto& all = biomes();
+    float chance = 0;
+    for (int i = 0; i < (int)all.size() && i < 32; ++i) chance += hereWeights_[i] * all[i].rainChance;
+    const bool snow = dominant_ >= 0 && all[dominant_].snow;
     const int mode = weatherMode_.load();
     float rate = 0.06f;  // ~15 s from clear to a full downpour
     if (mode == 1) { wx_.target = 0; rate = 0.35f; }
@@ -417,7 +816,6 @@ void Engine::updateWeather(float dt) {
     else {
         wx_.timer -= dt;
         if (wx_.timer <= 0) {
-            float chance = b ? b->rainChance : 0.f;
             wx_.target = rng_.next() < chance ? rng_.range(0.55f, 1.f) : 0.f;
             wx_.timer = wx_.target > 0 ? rng_.range(50, 110) : rng_.range(40, 120);
         }
@@ -426,7 +824,6 @@ void Engine::updateWeather(float dt) {
     // the ground soaks up within ~20 s and dries over a minute or so
     wx_.wet += wx_.rain > wx_.wet ? std::min(wx_.rain - wx_.wet, dt * 0.05f) : -std::min(wx_.wet - wx_.rain, dt * 0.015f);
     // lightning in heavy rain (never in snow): a double flicker every 8-25 s
-    const bool snow = b && b->snow;
     wx_.flash = 0;
     if (!snow && wx_.rain > 0.75f) {
         wx_.flashTimer -= dt;
@@ -475,19 +872,23 @@ const SoundProfile kSoundProfiles[] = {
     {"snowy_mountains", 0.75f, 0.f, 0.f, 0.f, Surface::Snow},
     {"forest", 0.2f, 1.f, 0.05f, 0.f, Surface::Grass},
     {"redwood", 0.15f, 0.7f, 0.f, 0.f, Surface::Grass},
-    {"village", 0.2f, 0.15f, 0.7f, 0.f, Surface::Grass},
+    {"snowfields", 0.7f, 0.f, 0.f, 0.f, Surface::Snow},
     {"wastes", 0.45f, 0.f, 0.f, 1.f, Surface::Ash},
+    {"ocean", 0.6f, 0.15f, 0.f, 0.f, Surface::Sand},
+    {"beach", 0.55f, 0.25f, 0.f, 0.f, Surface::Sand},
 };
 }  // namespace
 
 void Engine::updateAudio(float dt) {
     audio_.poll();
     auto& p = audio_.params;
-    const Biome* b = world_.biome;
+    const Biome* b = dominant_ >= 0 ? &biomes()[dominant_] : nullptr;
     SoundProfile prof{"", 0.3f, 0.f, 0.f, 0.f, Surface::Grass};
     if (b)
         for (const auto& sp : kSoundProfiles)
             if (b->id == sp.id) prof = sp;
+    // crickets at the fireside places, a little everywhere green
+    if (b && b->fireflies) prof.crickets = std::max(prof.crickets, 0.35f);
     const bool snow = b && b->snow;
     const float rain = wx_.rain;
     const float x = camPos_.x, z = camPos_.z;
@@ -498,9 +899,14 @@ void Engine::updateAudio(float dt) {
     p.crickets.store(prof.crickets * (1.f - rain));
     p.drone.store(prof.drone);
     p.rain.store(snow ? 0.f : rain);
-    p.water.store(1.f - smoothstep(0.f, 22.f, world_.shoreDistance(x, z)));
+    waterTimer_ -= dt;
+    if (waterTimer_ <= 0 && probe_.gen) {
+        waterTimer_ = 0.35f;
+        waterNear_ = 1.f - smoothstep(0.f, 22.f, probe_.shoreDistance(x, z));
+    }
+    p.water.store(swim_ > 0.5f ? 1.f : waterNear_);
     float fire = 0;
-    for (const auto& f : world_.fires) fire = std::max(fire, 1.f - smoothstep(1.5f, 14.f, std::hypot(f.x - x, f.z - z)));
+    for (const auto& f : fires_) fire = std::max(fire, 1.f - smoothstep(1.5f, 14.f, std::hypot(f.pos.x - x, f.pos.z - z)));
     p.fire.store(fire);
     p.master.store(soundOn_.load() ? 1.6f : 0.f);
 
@@ -509,8 +915,7 @@ void Engine::updateAudio(float dt) {
     if (step != lastStep_) {
         lastStep_ = step;
         Surface s = prof.ground;
-        if (world_.waterDepth(x, z) > 0.05f) s = Surface::Water;
-        else if (b && !b->path.empty() && world_.pathDistance(x, z) < 1.8f) s = Surface::Dirt;
+        if (gen() && gen()->waterDepth(x, z) > 0.05f) s = Surface::Water;
         float speed = std::hypot(player_.vx, player_.vz) / kWalkSpeed;
         p.stepSurface.store((int)s);
         // quiet when strolling, heavier when running
@@ -544,9 +949,13 @@ void Engine::updateParticles(float dt) {
     const float t = time_;
     points_.clear();
 
-    for (const auto& sys : smoke_) {
-        for (size_t i = 0; i < sys.seeds.size(); ++i) {
-            const auto& s = sys.seeds[i];
+    // smoke from the nearest chimneys and fires: each column's seeds come from its position, so it
+    // looks the same every time you pass
+    for (const auto& src : smokeNear_) {
+        Rng sr((uint32_t)(std::lround(src.pos.x * 7.f) * 73856093) ^ (uint32_t)(std::lround(src.pos.z * 7.f) * 19349663));
+        struct { Vec3 origin; float size; } sys{src.pos, src.size};
+        for (size_t i = 0; i < 22; ++i) {
+            SmokeSeed s{sr.next(), sr.range(0.22f, 0.42f), sr.range(-0.35f, 0.35f), sr.range(0.2f, 0.6f)};
             float life = std::fmod(t * s.speed + s.phase, 1.f);
             Vec3 p = sys.origin + Vec3{std::sin(t * 0.55f + i) * s.sway + s.drift * life + life * life * 0.9f, life * 3.6f,
                                        std::cos(t * 0.42f + i * 1.7f) * s.sway * 0.7f};
@@ -557,24 +966,35 @@ void Engine::updateParticles(float dt) {
     }
 
     // embers rising from each fire; in the wastes some also drift up from the ground around you
-    const auto& fires = world_.fires;
-    const bool drift = world_.biome && world_.biome->emberDrift;
+    const auto& all = biomes();
+    float driftW = 0, flyW = 0, ashW = 0;
+    for (int i = 0; i < (int)all.size() && i < 32; ++i) {
+        if (all[i].emberDrift) driftW += hereWeights_[i];
+        if (all[i].fireflies) flyW += hereWeights_[i];
+        if (all[i].ashFall) ashW += hereWeights_[i];
+    }
+    const bool drift = driftW > 0.35f;
+    const float groundHere = gen() ? gen()->height(camPos_.x, camPos_.z) : 0.f;
     for (size_t i = 0; i < embers_.size(); ++i) {
         auto& e = embers_[i];
         e.life -= dt;
         if (e.life <= 0) {
             size_t fi = i / 36;
             e.maxLife = e.life = rng_.range(0.9f, 2.6f);
-            if (fi < fires.size()) {
-                e.p = fires[fi] + Vec3{rng_.range(-0.25f, 0.25f), rng_.range(0, 0.2f), rng_.range(-0.25f, 0.25f)};
+            if (fi < fires_.size()) {
+                e.p = fires_[fi].pos + Vec3{rng_.range(-0.25f, 0.25f), 0.45f + rng_.range(0, 0.2f), rng_.range(-0.25f, 0.25f)};
                 e.v = {rng_.range(-0.15f, 0.15f), rng_.range(0.7f, 1.6f), rng_.range(-0.15f, 0.15f)};
             } else if (drift) {
                 float a = rng_.range(0, PI * 2), r = rng_.range(2, 16);
                 Vec3 p{camPos_.x + std::cos(a) * r, 0, camPos_.z + std::sin(a) * r};
-                p.y = world_.height(p.x, p.z) + rng_.range(0.0f, 0.5f);
+                p.y = (gen() ? gen()->height(p.x, p.z) : groundHere) + rng_.range(0.0f, 0.5f);
                 e.p = p;
                 e.v = {rng_.range(-0.2f, 0.2f), rng_.range(0.3f, 0.8f), rng_.range(-0.2f, 0.2f)};
                 e.maxLife = e.life = rng_.range(2.5f, 5.0f);
+            } else {
+                e.life = rng_.range(0.5f, 2.f);  // nothing to rise from yet
+                e.maxLife = e.life;
+                e.p = {0, -1000, 0};
             }
             e.size = rng_.range(0.035f, 0.07f);
         }
@@ -586,6 +1006,22 @@ void Engine::updateParticles(float dt) {
         points_.push_back({e.p.x, e.p.y, e.p.z, e.size, 255, (uint8_t)(120 + 90 * k), 50, (uint8_t)(clampf(a, 0, 1) * 255), 1});
     }
 
+    // fireflies over the green country at dusk: a cloud of them around you, re-seeded as you move on
+    if (flyW > 0.3f) {
+        if (std::hypot(camPos_.x - fireflyCentre_.x, camPos_.z - fireflyCentre_.z) > 25.f || fireflies_.empty()) {
+            fireflyCentre_ = camPos_;
+            fireflies_.clear();
+            for (int i = 0; i < 34; ++i) {
+                float a = rng_.range(0, PI * 2), r = rng_.range(5, 24);
+                Vec3 home{camPos_.x + std::cos(a) * r, 0, camPos_.z + std::sin(a) * r};
+                home.y = (gen() ? gen()->height(home.x, home.z) : groundHere) + rng_.range(0.4f, 1.7f);
+                if (home.y < kSeaLevel + 0.5f) continue;
+                fireflies_.push_back({home, rng_.range(0, 10), rng_.range(0.3f, 0.7f), rng_.range(0.4f, 1.4f)});
+            }
+        }
+    } else {
+        fireflies_.clear();
+    }
     for (const auto& f : fireflies_) {
         float tt = t * f.speed + f.phase;
         Vec3 p = f.home + Vec3{std::sin(tt * 1.1f) * f.radius, std::sin(tt * 1.7f) * 0.25f, std::cos(tt * 0.8f) * f.radius};
@@ -596,18 +1032,25 @@ void Engine::updateParticles(float dt) {
     }
 
     // ash snow: a box of flakes that wraps around the camera
+    {
+        size_t want = (size_t)(smoothstep(0.2f, 0.8f, ashW) * 260);
+        while (flakes_.size() < want)
+            flakes_.push_back({{rng_.range(-14, 14), rng_.range(0, 9), rng_.range(-14, 14)}, rng_.range(0, 10),
+                               rng_.range(0.25f, 0.6f), rng_.range(0.025f, 0.06f)});
+        if (flakes_.size() > want) flakes_.resize(want);
+    }
     for (auto& fl : flakes_) {
         fl.p.y -= fl.speed * dt;
         fl.p.x += (std::sin(t * 0.7f + fl.phase) * 0.3f + 0.25f) * dt;
         if (fl.p.y < 0) fl.p.y += 9;
         float rx = std::fmod(fl.p.x - camPos_.x + 14 + 2800, 28.f) - 14;
         float rz = std::fmod(fl.p.z - camPos_.z + 14 + 2800, 28.f) - 14;
-        Vec3 p{camPos_.x + rx, world_.height(camPos_.x, camPos_.z) + fl.p.y - 1.0f, camPos_.z + rz};
+        Vec3 p{camPos_.x + rx, groundHere + fl.p.y - 1.0f, camPos_.z + rz};
         points_.push_back({p.x, p.y, p.z, fl.size, 150, 144, 140, 170, 0});
     }
 
     // snowfall: big soft flakes tumbling down in a box that wraps around the camera
-    const float ground = world_.height(camPos_.x, camPos_.z);
+    const float ground = std::max(groundHere, kSeaLevel);
     for (auto& fl : snow_) {
         fl.p.y -= fl.speed * dt;
         fl.p.x += (std::sin(t * 0.9f + fl.phase) * 0.5f + 0.35f) * dt;
@@ -629,8 +1072,7 @@ void Engine::updateParticles(float dt) {
         for (int j = 0; j < G; ++j)
             for (int i = 0; i < G; ++i) {
                 float x = camPos_.x - span / 2 + i * cellSz, z = camPos_.z - span / 2 + j * cellSz;
-                float level = 0, gy = world_.height(x, z);
-                if (world_.shoreDistance(x, z, &level) < 0.f) gy = std::max(gy, level);
+                float gy = gen() ? std::max(gen()->height(x, z), kSeaLevel) : groundHere;
                 grid[j][i] = gy;
             }
     auto groundAt = [&](float x, float z) {
@@ -661,8 +1103,50 @@ void Engine::updateParticles(float dt) {
         rainLines_.push_back({tail.x, tail.y, tail.z, 190, 205, 225, 0});
         rainLines_.push_back({d.p.x, d.p.y, d.p.z, 210, 222, 240, a});
     }
+    // the embers in their shrines: a hot core, sparks circling it, and a column of sparks rising high
+    // enough to be seen over the trees
+    forNear(140.f, [&](const World& w) {
+        if (!w.hasEmber || w.emberIndex < 0 || (found_.load() & (1 << w.emberIndex))) return;
+        Vec3 c = w.emberPos + Vec3{0, std::sin(t * 1.6f) * 0.08f, 0};
+        float pulse = 0.85f + 0.15f * std::sin(t * 3.3f);
+        points_.push_back({c.x, c.y, c.z, 0.95f * pulse, 255, 130, 40, 70, 1});
+        points_.push_back({c.x, c.y, c.z, 0.34f * pulse, 255, 190, 90, 255, 1});
+        points_.push_back({c.x, c.y, c.z, 0.15f, 255, 245, 210, 255, 1});
+        for (int i = 0; i < 10; ++i) {
+            float a = t * (1.2f + i * 0.13f) + i * 0.63f, r = 0.32f + 0.12f * std::sin(t * 0.9f + i);
+            points_.push_back({c.x + std::cos(a) * r, c.y + std::sin(a * 1.7f + i) * 0.2f, c.z + std::sin(a) * r, 0.045f,
+                               255, 200, 110, 230, 1});
+        }
+        for (int i = 0; i < 40; ++i) {
+            float life = std::fmod(t * 0.14f + i * 0.025f, 1.f);
+            float sway = std::sin(t * 0.8f + i * 1.9f) * (0.15f + life * 1.2f);
+            Vec3 q = c + Vec3{sway, 0.3f + life * 28.f, std::cos(t * 0.6f + i * 2.3f) * (0.15f + life * 1.2f)};
+            points_.push_back({q.x, q.y, q.z, 0.1f + 0.14f * life, 255, (uint8_t)(200 - 90 * life), 80,
+                               (uint8_t)(std::sin(life * PI) * 230), 1});
+        }
+    });
+    if (burstT_ >= 0) {  // taken: the sparks fly out and fade
+        for (int i = 0; i < 60; ++i) {
+            float a = i * 2.39996f, e = std::fmod(i * 0.618f, 1.f) * 2.f - 1.f;
+            Vec3 dir{std::cos(a) * std::sqrt(1 - e * e), e * 0.6f + 0.4f, std::sin(a) * std::sqrt(1 - e * e)};
+            float k = burstT_ / 2.5f;
+            Vec3 q = burstAt_ + dir * (burstT_ * (2.5f + (i % 5) * 0.5f)) + Vec3{0, -burstT_ * burstT_ * 0.3f, 0};
+            points_.push_back({q.x, q.y, q.z, 0.08f, 255, 200, 110, (uint8_t)((1 - k) * 255), 1});
+        }
+    }
+    // the lit beacon: a roaring pillar of embers above the Ashfall fire, seen from far away
+    if (beacon_.load() && std::hypot(beaconPos_.x - camPos_.x, beaconPos_.z - camPos_.z) < 400.f) {
+        const Vec3 f = beaconPos_;
+        for (int i = 0; i < 110; ++i) {
+            float life = std::fmod(t * 0.2f + i * 0.00909f, 1.f);
+            float a = i * 2.39996f + t * 0.5f, r = 0.2f + life * (1.4f + 0.6f * std::sin(i * 3.1f));
+            Vec3 q = f + Vec3{std::cos(a) * r, 0.6f + life * 40.f, std::sin(a) * r};
+            points_.push_back({q.x, q.y, q.z, 0.14f + 0.2f * life, 255, (uint8_t)(210 - 120 * life), 70,
+                               (uint8_t)(std::sin(life * PI) * 240), 1});
+        }
+    }
     creatures_.clear();
-    ambient_.update(dt, t, camPos_, player_.yaw, world_, wx_.rain, points_, creatures_, ambientEv_);
+    if (probe_.gen) ambient_.update(dt, t, camPos_, player_.yaw, probe_, wx_.rain, points_, creatures_, ambientEv_);
 
     for (auto& sp : splashes_) {
         if (sp.life <= 0) continue;
@@ -676,74 +1160,87 @@ FrameParams Engine::frameParams() {
     FrameParams f;
     float aspect = (float)width_ / height_;
     float fov = (aspect < 0.9f ? 84.f : (aspect > 1.7f ? 62.f : 70.f)) + 5.f * sprintK_;
-    f.proj = perspective(fov * PI / 180.f, aspect, 0.05f, 260.f);
+    f.proj = perspective(fov * PI / 180.f, aspect, 0.05f, 400.f);
     f.view = Mat4::rotZ(-player_.roll) * Mat4::rotX(-player_.pitch) * Mat4::rotY(-player_.yaw) * Mat4::translation(-camPos_);
     f.camPos = camPos_;
     f.camRight = {f.view.m[0], f.view.m[4], f.view.m[8]};
     f.camUp = {f.view.m[1], f.view.m[5], f.view.m[9]};
     f.time = time_;
-    f.light[0] = light_[0];
-    f.light[1] = light_[1];
+    f.atmos = atmos_;
+    for (int i = 0; i < 2; ++i) {
+        if (i >= (int)lights_.size()) continue;
+        const auto& l = lights_[i];
+        float boost = l.kind == 1 && beacon_.load() && std::hypot(l.pos.x - beaconPos_.x, l.pos.z - beaconPos_.z) < 1.5f ? 1.7f : 1.f;
+        f.lights[i] = {l.pos, l.color * (light_[i] * l.power * boost), l.radius * (boost > 1 ? 1.6f : 1.f)};
+    }
     f.fireGlow = light_[0] / 9.75f;
-    f.lanternGlow = light_[1] / (world_.lightKind[1] == 2 ? 12.5f : 9.75f);
+    f.lanternGlow = light_[1] / 12.5f;
 
     const float t = time_;
-    Vec3 np = world_.npcPos;
-    float pivot = world_.npcHeadPivotY;
-    f.npcBody = Mat4::translation(np) * Mat4::rotY(npcYaw_) * idleSway(t, 0.f);
-    f.npcHead = f.npcBody * Mat4::translation({0, pivot, 0}) * Mat4::rotY(headYaw_) * Mat4::rotX(headPitch_) *
-                Mat4::translation({0, -pivot, 0});
-    f.npcBreath = breath(t, 0.f, world_.npcChestPivotY);
-    // everyone else: breathing, a slow weight shift, and the head drifts or follows the player nearby
+    // everyone nearby: breathing, a slow weight shift, and the head drifts or follows the player nearby
     const float pdt = clampf(t - peopleT_, 0.f, 0.1f);
     peopleT_ = t;
-    f.people.resize(world_.people.size());
-    peopleHead_.resize(world_.people.size(), Vec3{0, 0, 0});
-    for (size_t i = 0; i < world_.people.size(); ++i) {
-        const auto& p = world_.people[i];
-        float dx = camPos_.x - p.pos.x, dz = camPos_.z - p.pos.z;
-        float d = std::hypot(dx, dz);
-        Vec3& h = peopleHead_[i];
-        const bool talking = activeTalker_ == (int)i && dialogueOpen_.load();
-        {
-            // the one you're talking to turns their body towards you (h.z: yaw offset from the pose)
-            float want = std::atan2(dx, dz) - p.yaw;
-            want = std::atan2(std::sin(want), std::cos(want));
-            float target = talking ? clampf(want, -1.3f, 1.3f) : 0.f;
-            h.z = lerpf(h.z, target, 1 - std::exp(-2.5f * pdt));
+    const bool dlg = dialogueOpen_.load();
+    forNear(60.f, [&](const World& w) {
+        for (size_t i = 0; i < w.people.size(); ++i) {
+            const auto& p = w.people[i];
+            float dx = camPos_.x - p.pos.x, dz = camPos_.z - p.pos.z;
+            float d = std::hypot(dx, dz);
+            if (d > 60.f) continue;
+            Vec3& h = heads_[p.key];
+            const bool talking = dlg && p.key == activeKey_;
+            {
+                // the one you're talking to turns their body towards you (h.z: yaw offset from the pose)
+                float want = std::atan2(dx, dz) - p.yaw;
+                want = std::atan2(std::sin(want), std::cos(want));
+                float target = talking ? clampf(want, -1.3f, 1.3f) : 0.f;
+                h.z = lerpf(h.z, target, 1 - std::exp(-2.5f * pdt));
+            }
+            const float bodyYaw = p.yaw + h.z;
+            float local = std::atan2(dx, dz) - bodyYaw;
+            local = std::atan2(std::sin(local), std::cos(local));
+            bool looking = d < 5.5f && std::fabs(local) < 1.6f;
+            float ty = looking ? clampf(local, -0.75f, 0.75f) : 0.22f * std::sin(t * 0.21f + p.phase * 3.f);
+            float dy = (camPos_.y - (p.pos.y + p.headPivotY + 0.1f));
+            float tp = looking ? clampf(-std::atan2(dy, std::max(d, 0.3f)), -0.3f, 0.3f) : 0.04f * std::sin(t * 0.33f + p.phase);
+            float k = 1 - std::exp(-(looking ? 4.f : 1.5f) * pdt);
+            h.x = lerpf(h.x, ty, k);
+            h.y = lerpf(h.y, tp, k);
+            float nod = talking ? std::sin(t * 3.1f + p.phase) * 0.025f + std::sin(t * 1.7f) * 0.015f : 0.f;
+            FrameParams::PersonPose o;
+            o.chunk = &w;
+            o.index = (int)i;
+            o.body = Mat4::translation(p.pos) * Mat4::rotY(bodyYaw) * idleSway(t, p.phase);
+            o.head = o.body * Mat4::translation({0, p.headPivotY, 0}) * Mat4::rotY(h.x) * Mat4::rotX(h.y + nod) *
+                     Mat4::translation({0, -p.headPivotY, 0});
+            o.breath = breath(t, p.phase, p.chestPivotY);
+            f.people.push_back(o);
         }
-        const float bodyYaw = p.yaw + h.z;
-        float local = std::atan2(dx, dz) - bodyYaw;
-        local = std::atan2(std::sin(local), std::cos(local));
-        bool looking = d < 5.5f && std::fabs(local) < 1.6f;
-        float ty = looking ? clampf(local, -0.75f, 0.75f) : 0.22f * std::sin(t * 0.21f + p.phase * 3.f);
-        float dy = (camPos_.y - (p.pos.y + p.headPivotY + 0.1f));
-        float tp = looking ? clampf(-std::atan2(dy, std::max(d, 0.3f)), -0.3f, 0.3f)
-                           : 0.04f * std::sin(t * 0.33f + p.phase);
-        float k = 1 - std::exp(-(looking ? 4.f : 1.5f) * pdt);
-        h.x = lerpf(h.x, ty, k);
-        h.y = lerpf(h.y, tp, k);
-        float nod = talking ? std::sin(t * 3.1f + p.phase) * 0.025f + std::sin(t * 1.7f) * 0.015f : 0.f;
-        auto& o = f.people[i];
-        o.body = Mat4::translation(p.pos) * Mat4::rotY(bodyYaw) * idleSway(t, p.phase);
-        o.head = o.body * Mat4::translation({0, p.headPivotY, 0}) * Mat4::rotY(h.x) * Mat4::rotX(h.y + nod) *
-                 Mat4::translation({0, -p.headPivotY, 0});
-        o.breath = breath(t, p.phase, p.chestPivotY);
-    }
-    f.ember = Mat4::translation(world_.firePos + Vec3{0, 0.36f, 0}) * Mat4::rotY(t * 0.4f) *
-              Mat4::scale(Vec3{1, 1, 1} * (0.92f + flicker_ * 0.18f));
-    for (int i = 0; i < 3; ++i) {
-        float sy = 1 + std::sin(t * (9 + i * 2) + i) * 0.18f;
-        float sx = 1 + std::sin(t * (7 + i) + i) * 0.1f;
-        Vec3 lp{(i - 1) * 0.1f, 0.55f + i * 0.05f, (i % 2) ? 0.08f : -0.08f};
-        f.flames[i] = Mat4::translation(world_.firePos + lp) * Mat4::rotY(t * (0.4f + i * 0.2f)) * Mat4::scale({sx, sy, sx});
+    });
+    if (heads_.size() > 512) heads_.clear();
+    for (size_t fi = 0; fi < fires_.size(); ++fi) {
+        const auto& fire = fires_[fi];
+        FrameParams::FireFx fx;
+        const float s = fire.scale / 1.35f;
+        const bool roar = beacon_.load() && std::hypot(fire.pos.x - beaconPos_.x, fire.pos.z - beaconPos_.z) < 1.5f;
+        const float big = roar ? 1.8f : 1.f;
+        fx.ember = Mat4::translation(fire.pos + Vec3{0, 0.36f * s, 0}) * Mat4::rotY(t * 0.4f + fi) *
+                   Mat4::scale(Vec3{1, 1, 1} * ((0.92f + flicker_ * 0.18f) * s));
+        for (int i = 0; i < 3; ++i) {
+            float sy = (1 + std::sin(t * (9 + i * 2) + i + fi) * 0.18f) * big;
+            float sx = 1 + std::sin(t * (7 + i) + i + fi) * 0.1f;
+            Vec3 lp{(i - 1) * 0.1f * s, (0.55f + i * 0.05f) * s * big, ((i % 2) ? 0.08f : -0.08f) * s};
+            fx.flames[i] = Mat4::translation(fire.pos + lp) * Mat4::rotY(t * (0.4f + i * 0.2f)) * Mat4::scale(Vec3{sx, sy, sx} * s);
+        }
+        f.fires.push_back(fx);
     }
     f.particles = &points_;
     f.rain = &rainLines_;
     f.creatures = &creatures_;
+    const bool snow = dominant_ >= 0 && biomes()[dominant_].snow;
     f.overcast = smoothstep(0.f, 0.6f, wx_.rain);
-    f.wet = (world_.biome && world_.biome->snow) ? 0.f : wx_.wet;
-    f.rainAmount = (world_.biome && world_.biome->snow) ? 0.f : wx_.rain;
+    f.wet = snow ? 0.f : wx_.wet;
+    f.rainAmount = snow ? 0.f : wx_.rain;
     f.flash = wx_.flash;
     f.debug = debugFlags_.load();
     return f;
@@ -751,14 +1248,31 @@ FrameParams Engine::frameParams() {
 
 // ---------------------------------------------------------------- testing
 
-void Engine::teleport(float x, float z) { player_.x = x; player_.z = z; player_.vx = player_.vz = 0; }
+void Engine::teleport(float x, float z) {
+    player_.x = x;
+    player_.z = z;
+    player_.vx = player_.vz = 0;
+    {
+        std::lock_guard<std::mutex> lock(poseMutex_);
+        posePending_ = false;
+        spawnPending_ = false;
+    }
+    stream(true);
+    if (auto g = gen()) camPos_ = {x, g->height(x, z) + kEye, z};
+    updateAtmosphere(0.f, true);
+    placeTimer_ = 0;
+    gatherTimer_ = 0;
+}
 void Engine::face(float yaw, float pitch) { player_.yaw = yaw; player_.pitch = pitch; }
 void Engine::simulate(int frames, float dt) {
-    if (biomeWanted_.load() != builtBiome_) buildBiome(biomeWanted_.load());
+    stream(true);
+    if (frames > 0) updateAtmosphere(0.f, true);
     for (int i = 0; i < frames; ++i) update(dt);
 }
 void Engine::renderNow() {
-    if (glReady_) renderer_.render(frameParams());
+    if (!glReady_) return;
+    renderer_.render(frameParams());
+    draws_.store(renderer_.drawCalls());
 }
 
 }  // namespace ash

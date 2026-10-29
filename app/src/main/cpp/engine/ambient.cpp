@@ -58,8 +58,9 @@ bool AmbientLife::findWater(const World& w, Vec3 cam, float rMin, float rMax, Ve
     return false;
 }
 
-void AmbientLife::build(const World& w, uint32_t seed) {
-    biome_ = w.biome ? w.biome->id : "";
+void AmbientLife::build(const World& w, const std::string& biome, uint32_t seed) {
+    (void)w;
+    biome_ = biome;
     rng_ = Rng(seed * 2654435761u + 17);
     birds_.clear();
     bugs_.clear();

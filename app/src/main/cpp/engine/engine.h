@@ -1,8 +1,13 @@
-// Game loop + thread-safe API. The UI thread pushes input; the GL thread simulates and renders.
+// Game loop + thread-safe API. The UI thread pushes input; the GL thread simulates and renders; a worker
+// thread builds the chunks of the endless world around the player.
 #pragma once
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <memory>
 #include <mutex>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "ambient.h"
@@ -10,21 +15,25 @@
 #include "audio.h"
 #include "renderer.h"
 #include "world.h"
+#include "worldgen.h"
 
 namespace ash {
 
 enum StateFlags : int {
     STATE_NEAR_NPC = 1,
-    STATE_READY = 2,
+    STATE_READY = 2,             // the ground around you is built and drawn (the loading veil can lift)
     STATE_DIALOGUE_FOCUSED = 4,
+    STATE_NEAR_BEACON = 8,       // within a few steps of the Ashfall fire, where the beacon is lit
+    STATE_SWIMMING = 16,
 };
 
 enum QualityLevel : int { QUALITY_LOW = 0, QUALITY_BALANCED = 1, QUALITY_HIGH = 2 };
 
-// Performance bisection switches (DebugFlags in renderer.h), toggled from the HUD at runtime.
-
 class Engine {
 public:
+    Engine();
+    ~Engine();
+
     // ---- GL thread ----
     bool onSurfaceCreated();
     void onSurfaceChanged(int w, int h);
@@ -39,26 +48,49 @@ public:
     void setQuality(int level);
     void setPaused(bool paused);
     void setDebugFlags(int flags) { debugFlags_.store(flags); }
-    void setBiome(int index);           // rebuilt on the GL thread before the next frame
     // 0 = automatic (each biome's own chance of rain or snow), 1 = always clear, 2 = always rain/snow
     void setWeather(int mode) { weatherMode_.store(mode < 0 || mode > 2 ? 0 : mode); }
     float precipitation() const { return rainNow_.load(); }  // 0..1, for the HUD
     void setSoundEnabled(bool on) { soundOn_.store(on); }
     // Desktop tools: mix `frames` stereo frames of the current soundscape (no audio device needed).
     void renderAudio(float* out, int frames, int rate) { audio_.render(out, frames, rate); }
-    int biome() const { return biomeWanted_.load(); }
     int stateFlags() const;
     float fps() const { return fps_.load(); }
     float cpuMs() const { return cpuMs_.load(); }  // smoothed CPU ms per frame (update + GL submit)
     int drawCalls() const { return draws_.load(); }
-    // A text block for perf reports: GPU, render size, quality, what the current world draws.
+    // A text block for perf reports: GPU, render size, quality, what the world around you draws.
     std::string info();
-    // Who you can talk to right now ("" = nobody within reach), and the nearest person within 14 m as
-    // "name|metres" (for greetings as you walk up). Names are pack mesh names ("mara", "pip", ...).
+
+    // ---- the world ----
+    // Starts (or switches to) the world of this seed; you appear at its spawn unless a pose is restored.
+    void setSeed(uint32_t seed);
+    uint32_t seed() const { return seed_.load(); }
+    // Puts the player here (x, z, yaw), e.g. loading a save or fast travel; the ground there is built first.
+    void restorePose(float x, float z, float yaw);
+    // x, z, yaw (radians; 0 faces north / -z, increasing turns left) of the player right now.
+    void pose(float out[3]) const { out[0] = poseX_.load(); out[1] = poseZ_.load(); out[2] = poseYaw_.load(); }
+    // "<biome title>|<structure name>|<structure kind>" for where you stand (the last two may be empty).
+    std::string placeInfo();
+    // Who you can talk to right now as "<key>|<mesh>|<role>|<place>|<place kind>|<biome title>", "" = nobody
+    // in reach. While talking, the one you're talking to.
     std::string talkTarget();
+    // Nearest person within 14 m (or your conversation partner): talkTarget()'s fields + "|<metres>"; "" = nobody.
     std::string nearbyPerson();
+    // Structures within `radius` of (x, z): "<kind>|<x>|<z>|<name>|<id>" joined with ';'.
+    std::string structuresNear(float x, float z, float radius);
+    // The ember shrines "<biome index>|<x>|<z>|<biome title>" and the home fire "home|<x>|<z>|<name>", ';'-joined.
+    std::string landmarks();
+    // World map pixels (ARGB), `size` x `size`, centred on (x, z).
+    std::vector<uint32_t> mapImage(float x, float z, float metresPerPixel, int size);
+
+    // ---- the game: embers and the beacon ----
+    // Embers collected so far (bit i = biome i's ember) and whether the beacon burns. The app owns the
+    // save; the engine picks embers up as you walk into them and reports them back through embers().
+    void setProgress(int embers, bool beacon) { found_.store(embers); beacon_.store(beacon); }
+    int embers() const { return found_.load(); }
 
     // ---- deterministic testing (headless harness) ----
+    void setSynchronous(bool on) { sync_ = on; }  // build chunks on the calling thread, all at once
     void teleport(float x, float z);
     void face(float yaw, float pitch);
     void simulate(int frames, float dt);
@@ -67,16 +99,16 @@ public:
 
 private:
     struct SmokeSeed { float phase, speed, drift, sway; };
-    struct SmokeSystem { Vec3 origin; float size; std::vector<SmokeSeed> seeds; };
     struct Ember { Vec3 p, v; float life, maxLife, size; };
     struct Firefly { Vec3 home; float phase, speed, radius; };
     struct Flake { Vec3 p; float phase, speed, size; };
 
     bool loadAssets();
-    void buildBiome(int index);
     void update(float dt);
     void updatePlayer(float dt);
     void updateNpc(float dt);
+    void updateGame(float dt);
+    void updateAtmosphere(float dt, bool snap);
     static Mat4 idleSway(float t, float phase);
     static Mat4 breath(float t, float phase, float chestY);
     void updateParticles(float dt);
@@ -85,13 +117,38 @@ private:
     FrameParams frameParams();
     static Quality qualityFor(int level);
 
+    // ---- streaming ----
+    struct Job { int cx, cz, lod; uint32_t gen; };
+    struct Loaded { std::unique_ptr<World> w; bool uploaded = false; };
+    static int64_t key(int cx, int cz) { return ((int64_t)cx << 32) ^ (uint32_t)cz; }
+    void stream(bool all);              // ask for missing chunks, take finished ones, drop far ones
+    void worker();
+    void resetWorld();                  // GL thread: drops every chunk (new seed)
+    bool groundReady() const;           // the chunks around the player are in
+    std::shared_ptr<const WorldGen> gen() const;
+    template <class F> void forNear(float radius, F&& f) const;  // loaded near chunks around the player
+    std::unordered_map<int64_t, Loaded> chunks_;     // GL thread
+    std::unordered_map<int64_t, int> pending_;       // GL thread: requested lod per chunk
+    std::shared_ptr<const WorldGen> gen_;
+    mutable std::mutex genMutex_;
+    std::atomic<uint32_t> seed_{0}, genId_{0};
+    uint32_t builtGen_ = 0;
+    std::thread thread_;
+    std::mutex jobMutex_;
+    std::condition_variable jobCv_;
+    std::vector<Job> jobs_;
+    std::vector<std::pair<Job, std::unique_ptr<World>>> done_;
+    std::atomic<bool> quit_{false};
+    std::atomic<float> focusX_{0}, focusZ_{0};  // the worker builds nearest-first from here
+    bool sync_ = false;
+    bool spawnPending_ = true;
+
     TexturePak textures_;
     MeshPak meshes_;
-    SkyData sky_;
-    World world_;
+    std::vector<SkyData> skies_;
+    std::vector<std::string> skyNames_;
     Renderer renderer_;
     bool assetsLoaded_ = false, glReady_ = false;
-    int builtBiome_ = -1;
 
     // input (written from the UI thread)
     std::atomic<float> moveX_{0}, moveY_{0};
@@ -100,7 +157,6 @@ private:
     std::atomic<bool> dialogueOpen_{false}, paused_{false};
     std::atomic<int> quality_{QUALITY_BALANCED};
     std::atomic<int> debugFlags_{0};
-    std::atomic<int> biomeWanted_{0};
     std::atomic<int> weatherMode_{0};
     std::atomic<bool> soundOn_{true};
     std::atomic<bool> sprintWanted_{false};
@@ -116,35 +172,60 @@ private:
     std::atomic<float> cpuMs_{0};
     std::atomic<int> draws_{0};
     std::atomic<float> rainNow_{0};
+    std::atomic<float> poseX_{0}, poseZ_{0}, poseYaw_{0};
+
+    // game state
+    std::atomic<int> found_{0};
+    std::atomic<bool> beacon_{false};
+    std::mutex poseMutex_;
+    bool posePending_ = false;
+    float pendingPose_[3] = {0, 0, 0};
+    float burstT_ = -1;  // seconds since an ember was picked up (-1: none)
+    Vec3 burstAt_;
+    Vec3 beaconPos_;     // the Ashfall fire
 
     // simulation state (GL thread only)
-    struct { float x = 0, z = 18, vx = 0, vz = 0, yaw = 0, pitch = -0.02f, bob = 0, roll = 0; } player_;
+    struct { float x = 0, z = 0, vx = 0, vz = 0, yaw = 0, pitch = -0.02f, bob = 0, roll = 0; } player_;
     float walkPhase_ = 0, time_ = 0;
     float stamina_ = 1, sprintK_ = 0;  // sprintK_: 0 walking .. 1 full sprint (smoothed)
     bool winded_ = false;              // ran dry: no sprinting until stamina is back to 35%
+    float swim_ = 0;                   // 0 on foot .. 1 swimming (smoothed)
     bool wasDialogue_ = false, focusSettled_ = false;
     float focusYaw_ = 0, focusPitch_ = 0, focusT_ = 0;
-    // talkers: -1 = Mara (the main NPC), 0.. = world_.people; -2 = nobody
-    int nearestTalker_ = -2, activeTalker_ = -2;
+    // people within reach: (chunk, index); the active talker is kept by key across chunk swaps
+    struct Talker { const World* chunk = nullptr; int index = -1; };
+    Talker nearest_;
     float nearestDist_ = 1e9f;
+    std::string activeKey_;
     std::mutex talkMutex_;
-    std::string talkName_, nearbyName_;
-    Vec3 talkerHead(int i) const;
-    std::string talkerName(int i) const;
-    float npcYaw_ = 0, headYaw_ = 0, headPitch_ = 0;
+    std::string talkName_, nearbyName_, place_;
+    float placeTimer_ = 0;
+    std::unordered_map<std::string, Vec3> heads_;  // per person key: smoothed head yaw (x), pitch (y), body turn (z)
     float peopleT_ = 0;
-    std::vector<Vec3> peopleHead_;  // per person: smoothed head yaw (x) and pitch (y)
-    Vec3 camPos_{0, 1.68f, 18};
-    bool nearNpc_ = false;
+    Vec3 camPos_{0, 1.68f, 0};
     float light_[2] = {9, 10}, flicker_ = 0.5f;
     int width_ = 1, height_ = 1;
     std::mutex infoMutex_;
-    std::string glInfo_, worldInfo_;
-    void updateInfo();
+    std::string glInfo_;
 
-    std::vector<SmokeSystem> smoke_;
+    // where you are: the blended biome weights around the camera and what they look like
+    BiomeMix here_;
+    float hereWeights_[32] = {};    // smoothed per-biome weights at the camera
+    int dominant_ = -1;             // the strongest biome right now
+    Atmosphere atmos_;
+    int skyFrom_ = -1, skyTo_ = -1;
+    float skyFade_ = 1;
+    World probe_;                   // an empty chunk that answers height / water queries for ambient life
+    std::string ambientBiome_;
+
+    // the nearest fires, lanterns and smoke, gathered from the loaded chunks
+    std::vector<World::Fire> fires_;
+    std::vector<World::Light> lights_;
+    std::vector<SmokeSource> smokeNear_;
+    float gatherTimer_ = 0;
     std::vector<Ember> embers_;
     std::vector<Firefly> fireflies_;
+    Vec3 fireflyCentre_{1e9f, 0, 1e9f};
     std::vector<Flake> flakes_;
     std::vector<Flake> snow_;      // snowfall (weather); size scales with intensity
     struct Drop { Vec3 p; float speed, len; };
@@ -158,6 +239,7 @@ private:
     std::vector<LineVertex> creatures_;
     // weather (GL thread): rain = current intensity, target = where it's heading; wet lags behind
     struct { float rain = 0, target = 0, timer = 30, wet = 0, flash = 0, flashTimer = 10, flashT = 0; } wx_;
+    float waterNear_ = 0, waterTimer_ = 0;
     std::vector<PointVertex> points_;
     Rng rng_{777};
 

@@ -1,10 +1,29 @@
 # Ashfall: native Android app
 
-A first-person walk through anime-styled worlds: the village of Ashfall at dusk, where you can talk to Mara by the fire, and the Ember Wastes, a burnt ash dimension. Tap the biome name under the title to travel between them.
+A first-person, anime-styled open world. One endless world is generated from a seed, Minecraft style: plains, forests, redwood groves, jungles, swamps, cherry groves, savanna, badlands, deserts, mountains, snowy peaks, coasts and seas, plus the burnt Ember Wastes. They all blend into each other as you walk. Villages, walled cities, mountain outposts, desert oases, ruins and travellers' camps are scattered across it, and the people in them can be talked to through an LLM.
 
-- **C++ (OpenGL ES 3.0)**: world building from biome definitions, cel-shaded rendering with ink outlines, movement, collisions, NPC behaviour and particles. Source is in `app/src/main/cpp/engine`.
+**The game:** you arrive at Ashfall, where the old beacon above the village fire has gone cold. Seven embers rest in stone shrines across the land, one in each kind of country. Everyone you talk to has heard something: each conversation tells you where the next ember lies, and it appears on your compass. Bring all seven home and light the beacon. Your progress, the places you've found and where you stand are saved. The map lets you fast-travel to places you've already visited.
+
+- **C++ (OpenGL ES 3.0)**: the world generator, chunk streaming, cel-shaded rendering with ink outlines, movement and swimming, collisions, people and particles. Source is in `app/src/main/cpp/engine`.
 - **Python asset pipeline**: builds every texture, mesh, character and sky into compressed packs in `app/src/main/assets`. Source is in `tools/assets`.
-- **Kotlin (Jetpack Compose)**: everything you touch. That covers the floating joystick, the look pad, the HUD and the Talk button, plus the dialogue panel with its typewriter text, the loading screen, settings and keyboard/gamepad input. Source is in `app/src/main/java/com/ashfall/game`.
+- **Kotlin (Jetpack Compose)**: everything you touch. That covers the joystick, the look pad, the HUD (compass, objective, place names), the world map, the save, the story setup, the AI conversations with typewriter text, settings and keyboard/gamepad input. Source is in `app/src/main/java/com/ashfall/game`.
+
+## How the world is made
+
+- **`worldgen.*`** turns a seed into the world, as pure functions any thread can call. It uses five low-frequency noises: temperature, moisture, continent, mountains and ash. Climate picks the biome at each spot. The coast comes first, then ash, then mountains, then the lowlands by nearest (temperature, moisture) centre, with soft weights where biomes meet. Height is a shared landform (sea floor, coast, inland rise, ridged mountains), plus each biome's own relief blended by weight, plus rivers that wind down to sea level. One sea level fills the oceans, lakes and river channels. Structures are rolled per cell of a 320 m grid (villages, cities, outposts, ruins, oases) and a 128 m grid (camps), and the ground is flattened under them. The spawn village (Ashfall) and the seven ember shrines are found at start-up.
+- **`world.*`** builds one 64 m chunk. A near chunk gets the full ground, water, trees, clutter, grass, structures and people. A far chunk gets coarse ground, water, the cheap `*_far_` trees and landmark buildings. Trees stand in the same places in both, so switching detail never moves anything. Ground blends up to four texture layers per chunk.
+- **`structures.*`** lays out structures as lists of pieces in world space: houses, streets, walls, towers, stalls, wells, tents, fires and people. Each chunk builds only the pieces anchored inside it.
+- **`engine.*`** streams a 7 x 7 ring of chunks around you on a worker thread, nearest first. It blends the sky, sun, fog and grading of the biomes around the camera and cross-fades between the painted skies. It also gathers the nearest fires, lanterns and people from the loaded chunks.
+- **`renderer.*`** draws chunks near to far. The shadow map follows the camera and is redrawn only after you've moved. Distance haze hides the edge of the streamed world.
+
+Explore any seed's map without the app:
+
+```bash
+cmake -S tools/headless -B build/headless -DGLES_INCLUDE=<dir> -DGL_LIB_DIR=<dir> && cmake --build build/headless
+ASH_SEED=1234 ASH_SHOTS="@city:0:80:0:0.05;@jungle:0:0:0:0.02" build/headless/headless out/ 1280 600
+```
+
+`@<biome id>` or `@<structure kind>` puts the camera at the nearest stretch of that biome or the nearest structure of that kind. Plain `x:z` coordinates are metres from the spawn point.
 
 ## Building
 
@@ -24,7 +43,7 @@ The engine contains no hand-placed art. Everything comes from three pack files p
 - `meshes.pak`: every mesh in the engine's 32-byte vertex layout, with textures referenced by name.
 - `sky_<name>.sky`: equirectangular painted skies (ETC2), with the sun direction and the sky colours that drive ambient light and fog.
 
-**Biomes** live in `engine/biome.cpp`. Each one is data: sky, sun, ambient light, fog, grading, terrain layers and shape, emissive ground cracks, scatter rules (which pack meshes grow where, how dense, how big, whether they collide), particles (fireflies, ash fall, drifting embers), whether there is an NPC, and an optional layout function for hand-placed content such as the village or the ruins. A new biome or "dimension" is a new entry there. If it needs new art, add entries to `tools/assets/build_assets.py` too. Keep the order in sync with the `Biome` enum in `GamePrefs.kt`.
+**Biomes** live in `engine/biome.cpp`, and each one is data. A biome sets its role and climate centre, its sky, sun, ambient light and grading, and its ground layers and relief. It also lists scatter rules (which pack meshes grow there, how dense and how big, and whether they collide) and particles (fireflies, ash fall, drifting embers). A new biome is a new entry there. If it needs new art, add entries in `tools/assets` too, including a `<family>far_` version of every new tree for distant chunks. Structures are in `engine/structures.cpp`.
 
 How the art style works, step by step (including how to add characters, props, plants and skies that match, and the traps to avoid): [`tools/assets/STYLE_GUIDE.md`](tools/assets/STYLE_GUIDE.md).
 
@@ -71,7 +90,7 @@ Python 3 needs numpy, scipy, Pillow, trimesh, pymeshlab, etcpak and (for preview
 | Depth/stencil invalidated at the end of each frame; 32-byte packed vertices; 16-bit indices where possible | Saves memory bandwidth. |
 | Automatic one-time drop to the BATTERY preset if BALANCED can't hold about 40 fps | Weak or hot devices stay playable. |
 
-Tap the fps chip in the top-right corner to cycle the presets: **BATTERY → BALANCED → HIGH**. Switching to or from HIGH restarts the activity, because the MSAA sample count is fixed when the GL surface is created.
+Turn the fps counter on in the menu, then tap the fps chip in the top-right corner to cycle the presets: **BATTERY → BALANCED → HIGH**. Switching to or from HIGH restarts the activity, because the MSAA sample count is fixed when the GL surface is created.
 
 Long-press the fps chip to cycle the perf probes. Each one removes a single cost (particles, halos and pools, point lights, the path decal, flames, specular, shadow taps) or overrides MSAA (off, 2x, 4x) or the render resolution (630p, 540p), so its share of the frame can be read straight off the fps counter on the device.
 

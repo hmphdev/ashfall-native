@@ -29,6 +29,8 @@ import anime  # noqa: E402
 import stylized_sky  # noqa: E402
 import stylized_surfaces  # noqa: E402
 import stylized_vegetation  # noqa: E402
+import biome_surfaces  # noqa: E402
+import biome_vegetation  # noqa: E402
 import textures as T  # noqa: E402
 from common import ROOT, write_mesh_pak, write_texture_pak  # noqa: E402
 from models import _decimate, import_model  # noqa: E402
@@ -57,9 +59,10 @@ MODELS = {
     "branches": ("dry_branches_medium_01", 1500, {}),
 }
 
-SKIES = {"dusk": "dusk", "ember": "ember", "day": "day", "arid": "arid", "cold": "cold", "golden": "golden"}  # sky name -> stylized_sky style
+SKIES = {"dusk": "dusk", "ember": "ember", "day": "day", "arid": "arid", "cold": "cold", "golden": "golden",
+         "tropic": "tropic", "blossom": "blossom", "murk": "murk"}  # sky name -> stylized_sky style
 
-BARK = ("bark_pine", "bark_oak", "bark_charred", "bark_redwood", "cactus")
+BARK = ("bark_pine", "bark_oak", "bark_charred", "bark_redwood", "cactus", "bark_palm", "bark_cherry", "mesa_rock")
 
 
 def lod_mesh(mesh, name, ratio=0.25, keep_below=1200):
@@ -106,6 +109,7 @@ def build(only=None):
     for l in (T.flat_layer(), T.soft_layer(), T.hair_layer(), T.eye_layer(), T.glow_cracks_layer()):
         layers[l.name] = l
     layers.update(stylized_surfaces.surface_layers())
+    layers.update(biome_surfaces.biome_layers())
 
     print("models")
     for name, (asset, tris, kw) in MODELS.items():
@@ -115,6 +119,9 @@ def build(only=None):
     print("vegetation")
     veg_meshes, veg_layers = stylized_vegetation.build_vegetation()
     layers.update(veg_layers)
+    bio_meshes, bio_layers = biome_vegetation.build_biome_vegetation()  # far variants + swamp/savanna/coast/...
+    layers.update(bio_layers)
+    veg_meshes += bio_meshes
     for m in veg_meshes:
         if want(m.name):
             for v, _ in m.parts:  # trunks and limbs get the ink outline; foliage cards never do
@@ -140,6 +147,8 @@ def build(only=None):
     write_mesh_pak(os.path.join(out, "meshes.pak"), meshes)
     print("skies")
     for name, style in SKIES.items():
+        if only and not any(o in name or o == "sky" for o in only):
+            continue
         stylized_sky.build_painted_sky(name, os.path.join(out, f"sky_{name}.sky"), style)
     for f in sorted(os.listdir(out)):
         print(f"  {f}: {os.path.getsize(os.path.join(out, f)) / 1e6:.2f} MB")

@@ -911,4 +911,67 @@ RECIPES = {
     "kai": dict(base="seed", skin="#f3d6c3", eyes="#5d5a6e", hair="#4f4038", top="#2b3550", bottom="#2f3038",
                 shoes="#2c221d", tie="#7e2433", trim="#d1a54a", height=0.98, head=1.0, highlight=False, arm_down=78, tilt=-3, turn=6,
                 morph={"eye_zitome": 0.55, "face_relax": 0.0}),
+    # ---- medieval city / village / camp cast ----
+    # city gate guard: young, steel-grey tunic with silver piping, brown crop, earnest stare
+    "tobin": dict(base="seed", skin="#e6bf9f", eyes="#4f6f8f", hair="#6b4a32", top="#5c6670", bottom="#3a3a40",
+                  shoes="#2a2420", tie="#8a2f2f", trim="#c8ccd2", shirt="#d9d4c8", height=1.02, head=0.99, arm_down=76, tilt=-2,
+                  morph={"Fcl_MTH_Close": 0.0}),
+    # guard captain: tall, grey-streaked silver hair, deep crimson coat with gold trim, stern
+    "corvin": dict(base="seed", skin="#d9ae8c", eyes="#8a5a2a", hair="#a9a6a8", top="#6e1f2a", bottom="#26262c",
+                   shoes="#1e1a18", tie="#1e1e22", trim="#d6a845", shirt="#e8e2d6", height=1.07, head=0.96, jaw=0.6,
+                   arm_down=80, lean=-2, tilt=-4, morph={"Fcl_BRW_Angry": 0.5, "Fcl_EYE_Angry": 0.35}),
+    # merchant: smiling, dark skin, teal and gold finery, black curly-ish hair
+    "dorrin": dict(base="seed", skin="#9a6444", eyes="#3d2a1a", hair="#1f1a1a", top="#1f6a66", bottom="#4a3a2a",
+                   shoes="#5a3a22", tie="#d6a845", trim="#e0b94f", shirt="#f0e2b8", height=0.99, head=1.0, arm_down=68, elbow=18,
+                   turn=-8, morph={"Fcl_ALL_Joy": 0.6}),
+    # blacksmith: biggest man, sooty dark-red hair, brown leather-coloured coat, scowling
+    "bram": dict(base="seed", skin="#c98f6a", eyes="#6a4a2a", hair="#7a2e1e", top="#5a4030", bottom="#2c2622",
+                 shoes="#201a16", tie="#3a2a20", trim="#8a6a40", shirt="#6a5a4a", height=1.08, head=0.97, jaw=0.9,
+                 arm_down=70, elbow=10, lean=3, morph={"Fcl_BRW_Angry": 0.4, "Fcl_MTH_Angry": 0.2}),
+    # noble: slim, platinum-blond, plum velvet with gold, smug half-smile
+    "lucan": dict(base="seed", skin="#f6e0d0", eyes="#7a6ab0", hair="#e8d8a0", top="#5a2a6a", bottom="#e8e0d0",
+                  shoes="#3a2a22", tie="#f2f0ea", trim="#e8c860", shirt="#fbf8f0", height=1.01, head=1.0, arm_down=74, tilt=4, turn=-10,
+                  highlight=True, morph={"Fcl_MTH_Fun": 0.3, "Fcl_EYE_Fun": 0.2}),
+    # farmer: tanned, ginger tousled hair, sage-green work coat, cheerful
+    "hobb": dict(base="seed", skin="#dba37a", eyes="#4a7a3a", hair="#c8641e", top="#6a7a42", bottom="#6a5a3a",
+                 shoes="#4a3626", tie="#a08a4a", trim="#8a7a3a", shirt="#e8dcb8", height=1.0, head=1.01, arm_down=66, elbow=10,
+                 tilt=3, morph={"Fcl_ALL_Joy": 0.45}),
+    # old fisherman: short, weathered, white hair, faded oilskin blue-grey, tired eyes
+    "osric": dict(base="seed", skin="#c89a78", eyes="#5a7a8a", hair="#e4e4e0", top="#4a6a7e", bottom="#3e4a52",
+                  shoes="#2e2a28", tie="#7a6a50", trim="#9aa8ae", shirt="#bfb8a8", height=0.95, head=0.97, highlight=False,
+                  arm_down=62, elbow=14, lean=6, tilt=-6, morph={"Fcl_BRW_Sorrow": 0.4, "eye_zitome": 0.4}),
+    # innkeeper: warm plump-looking matron, auburn bun, rose blouse and long apron-brown skirt
+    "odile": dict(skin="#efc3a2", eyes=("#7a4a2a", "#3a2010"), brow="#6a3a24", hair="#8a4a2a", top="#c0706a",
+                  bottom="#5a4636", shoes="#4a3022", bun=True, hair_back=False, hair_cut=0.12, skirt=(0.08, 0.34, "#7a5a3e"),
+                  height=0.99, head=1.0, arm_down=60, elbow=30, tilt=3,
+                  morph={"Fcl_ALL_Joy": 0.55}, face=dict(blush=0.7, freckles=False)),
+    # priestess: serene, very long pale-gold hair, white vestments, gold sash scarf, closed calm eyes
+    "ysolde": dict(skin="#f8e4d6", eyes=("#a8c4e0", "#5a78a0"), brow="#d8c890", hair="#efe1a8", top="#f2efe6",
+                   bottom="#e6e2d6", shoes="#c8b890", skirt=(0.04, 0.30, "#f0ede4"), scarf="#d6a845", height=1.02, head=0.97,
+                   arm_down=66, elbow=34, tilt=5, morph={"Fcl_EYE_Natural": 0.5, "Fcl_MTH_Fun": 0.2, "Fcl_BRW_Sorrow": 0.15},
+                   face=dict(blush=0.2)),
+    # scholar/librarian: dark hair in a tight bun, olive skin, plum-ink long skirt, sharp violet eyes
+    "ines": dict(skin="#c8956e", eyes=("#8a5ab0", "#3a1a5a"), brow="#1c1620", hair="#2a2030", top="#4a3a6a",
+                 bottom="#3a2a4a", shoes="#2a2028", bun=True, hair_back=False, hair_cut=0.1, skirt=(0.05, 0.28, "#2e3a5a"),
+                 height=1.03, head=0.94, arm_down=62, elbow=40, tilt=-6, turn=8,
+                 morph={"Fcl_BRW_Angry": 0.25, "Fcl_EYE_Natural": 0.4}, face=dict(blush=0.05)),
+    # bard: bright teal hair in a long ponytail, magenta tunic, short red cloak, grin
+    "lyra": dict(skin="#f0c8a8", eyes=("#e0509a", "#7a1a4a"), brow="#1a7a7a", hair="#2aa6a0", top="#b03a7a",
+                 bottom="#3a3a5a", shoes="#7a2a3a", ponytail=0.42, hair_back=False, hair_cut=0.13, tie="#f2c84a",
+                 cloak=("#a02a3a", 0.85), height=1.0, head=1.03, arm_down=55, elbow=22, turn=-14, tilt=6, sway=1.5,
+                 morph={"Fcl_ALL_Joy": 0.7}, face=dict(blush=0.6, freckles=True, seed=5)),
+    # hunter: lean, short chestnut hair, forest-green hooded cloak, moss shorts, wary look
+    "tamsin": dict(skin="#d9a780", eyes=("#c8a040", "#6a4a14"), brow="#3a2618", hair="#5a3a22", top="#4a5a3a",
+                   bottom="#5a4a34", shoes="#3a2a1c", hair_back=False, hair_cut=0.09, ponytail=0.18, tie="#2a3a22",
+                   cloak=("#3a4a30", 0.62), height=1.04, head=0.96, arm_down=72, lean=3, turn=10, tilt=-3,
+                   morph={"Fcl_EYE_Natural": 0.5, "Fcl_BRW_Angry": 0.2}, face=dict(freckles=True, scar=True, seed=9)),
+    # healer/herbalist: gentle, long moss-green hair, sage dress with leaf-brown skirt and cream scarf
+    "brigid": dict(skin="#f1d0b4", eyes=("#6ab07a", "#2a5a3a"), brow="#4a6a3a", hair="#7aa05a", top="#e8e2c4",
+                   bottom="#6a8a5a", shoes="#6a4a30", skirt=(0.10, 0.32, "#5a7a4a"), scarf="#d8cfa8", height=0.98, head=1.0,
+                   arm_down=58, elbow=36, tilt=7, morph={"Fcl_ALL_Joy": 0.3, "Fcl_BRW_Sorrow": 0.2}, face=dict(blush=0.5, freckles=True, seed=2)),
+    # street kid: tiny, scruffy short black hair, grubby grey-brown tunic, mischievous grin, scraped cheek
+    "nell": dict(skin="#b07c58", eyes=("#e8c070", "#8a5a20"), brow="#1c1814", hair="#26201c", top="#8a7a66",
+                 bottom="#4a4036", shoes="#5a4a3a", hair_back=False, hair_cut=0.08, height=0.9, head=1.08, arm_down=60, elbow=20,
+                 tilt=6, turn=12, morph={"Fcl_MTH_Fun": 0.6, "Fcl_EYE_Fun": 0.3},
+                 face=dict(blush=0.4, freckles=True, scar=True, seed=14)),
 }

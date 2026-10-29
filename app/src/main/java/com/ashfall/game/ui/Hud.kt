@@ -19,6 +19,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -38,6 +40,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -51,7 +54,7 @@ fun StatsChip(fps: Int, quality: String, hint: String, hintVisible: Boolean, not
               onLongPress: () -> Unit = {}, modifier: Modifier = Modifier) {
     val hintAlpha by animateFloatAsState(if (hintVisible) 0.7f else 0f, tween(900), label = "hint")
     Column(modifier, horizontalAlignment = Alignment.End) {
-        BasicText(
+        if (fps > 0 || quality.isNotEmpty()) BasicText(
             if (fps > 0) "$fps fps · $quality" else quality,
             style = Ash.chip,
             modifier = Modifier
@@ -116,6 +119,98 @@ fun LoadingVeil(visible: Boolean, subtitle: String = "BUILDING THE VILLAGE") {
             BasicText("ASHFALL", style = Ash.title.copy(fontSize = 22.sp, letterSpacing = 0.3.em, fontFamily = FontFamily.Serif))
             Spacer(Modifier.height(12.dp))
             BasicText(subtitle, style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.45f), letterSpacing = 0.24.em))
+        }
+    }
+}
+
+/** Something to show on the compass: a bearing (radians clockwise from north) and how to draw it. */
+data class CompassMark(val bearing: Float, val color: Color, val big: Boolean = false, val label: String = "")
+
+/**
+ * The compass along the top: cardinal letters and ticks scroll as you turn; marks for the embers you've
+ * heard about, home, and the places you know. Shows ±100° around where you face.
+ */
+@Composable
+fun CompassStrip(yaw: Float, marks: List<CompassMark>, modifier: Modifier = Modifier) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val paint = remember {
+        android.graphics.Paint().apply {
+            isAntiAlias = true
+            textAlign = android.graphics.Paint.Align.CENTER
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL)
+        }
+    }
+    androidx.compose.foundation.Canvas(modifier.width(300.dp).height(30.dp)) {
+        val w = size.width
+        val cx = w / 2
+        val span = (100.0 * Math.PI / 180.0).toFloat()
+        fun x(rel: Float) = cx + rel / span * (w / 2)
+        drawRect(Color(0x4408090B))
+        // ticks every 15 degrees, letters on the cardinals
+        for (i in 0 until 24) {
+            val b = (i * 15.0 * Math.PI / 180.0).toFloat()
+            val rel = com.ashfall.game.game.Compass.relative(b, yaw)
+            if (kotlin.math.abs(rel) > span) continue
+            val px = x(rel)
+            val fade = 1f - kotlin.math.abs(rel) / span
+            if (i % 6 == 0) {
+                paint.textSize = with(density) { 12.sp.toPx() }
+                paint.color = android.graphics.Color.argb((fade * 230).toInt(), 233, 225, 211)
+                drawContext.canvas.nativeCanvas.drawText(listOf("N", "E", "S", "W")[i / 6], px, size.height * 0.68f, paint)
+            } else {
+                drawLine(Ash.Paper.copy(alpha = 0.35f * fade), androidx.compose.ui.geometry.Offset(px, size.height * 0.62f),
+                    androidx.compose.ui.geometry.Offset(px, size.height * (if (i % 2 == 0) 0.92f else 0.8f)), strokeWidth = 1.5f)
+            }
+        }
+        for (m in marks) {
+            val rel = com.ashfall.game.game.Compass.relative(m.bearing, yaw)
+            val clamped = rel.coerceIn(-span, span)
+            val px = x(clamped)
+            val r = if (m.big) 5.5f else 3.5f
+            val c = if (kotlin.math.abs(rel) > span) m.color.copy(alpha = 0.45f) else m.color
+            // a little diamond
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(px, size.height * 0.22f - r); lineTo(px + r, size.height * 0.22f)
+                lineTo(px, size.height * 0.22f + r); lineTo(px - r, size.height * 0.22f); close()
+            }
+            drawPath(path, c)
+        }
+        drawLine(Ash.Accent, androidx.compose.ui.geometry.Offset(cx, size.height * 0.5f), androidx.compose.ui.geometry.Offset(cx, size.height), strokeWidth = 2f)
+    }
+}
+
+/** The current goal, small, under the menu button. */
+@Composable
+fun ObjectiveLine(embers: Int, total: Int, text: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            for (i in 0 until total) {
+                Box(Modifier.padding(end = 4.dp).size(7.dp).background(
+                    if (i < embers) Color(0xFFFF9A3C) else Ash.Paper.copy(alpha = 0.18f), CircleShape))
+            }
+        }
+        Spacer(Modifier.height(5.dp))
+        BasicText(text, style = Ash.chip.copy(color = Ash.Paper.copy(alpha = 0.8f), fontSize = 11.sp,
+            shadow = Shadow(Ash.Shadow, blurRadius = 6f)), modifier = Modifier.widthIn(max = 260.dp))
+    }
+}
+
+/** A big line in the middle of the screen for a moment (an ember found, the beacon lit). */
+@Composable
+fun Toast(title: String?, subtitle: String?) {
+    val last = remember { arrayOfNulls<String>(2) }
+    if (title != null) { last[0] = title; last[1] = subtitle }
+    AnimatedVisibility(title != null, enter = fadeIn(tween(500)) + scaleIn(initialScale = 0.92f), exit = fadeOut(tween(900))) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Column(Modifier.padding(bottom = 120.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                BasicText(last[0] ?: "", style = Ash.title.copy(fontSize = 22.sp, color = Color(0xFFFFC07A), letterSpacing = 0.3.em,
+                    shadow = Shadow(Color(0xCC000000), blurRadius = 16f), textAlign = TextAlign.Center))
+                if (!last[1].isNullOrBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    BasicText(last[1]!!, style = Ash.caption.copy(fontSize = 11.sp, shadow = Shadow(Ash.Shadow, blurRadius = 8f),
+                        textAlign = TextAlign.Center))
+                }
+            }
         }
     }
 }
