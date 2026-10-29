@@ -15,8 +15,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # The runner image ships the SDK; just make sure the API 35 bits exist.
-      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      # The runner image already ships the Android SDK (platform 35 + build-tools).
 
       - uses: gradle/actions/setup-gradle@v4
 
