@@ -9,3 +9,4 @@ local.properties
 # asset pipeline download cache
 tools/assets/.cache/
 __pycache__/
+.kotlin/
