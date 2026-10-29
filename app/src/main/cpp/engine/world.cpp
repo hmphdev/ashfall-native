@@ -76,13 +76,13 @@ float World::shoreDistance(float x, float z, float* level) const {
     if (level) *level = kSeaLevel;
     const float h = height(x, z);
     if (h < kSeaLevel) return -std::min(8.f, (kSeaLevel - h) * 3.f);
-    static const float radii[] = {1.5f, 3.f, 5.f, 8.f, 12.f, 18.f, 26.f};
+    static const float radii[] = {1.5f, 4.f, 8.f, 14.f, 22.f};
     for (float r : radii)
-        for (int k = 0; k < 8; ++k) {
-            float a = k * (PI / 4) + r;
+        for (int k = 0; k < 6; ++k) {
+            float a = k * (PI / 3) + r;
             if (height(x + std::cos(a) * r, z + std::sin(a) * r) < kSeaLevel) return r - 0.7f;
         }
-    return 30.f;
+    return 26.f;
 }
 
 float World::streetDistance(float x, float z) const {

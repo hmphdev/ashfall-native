@@ -46,6 +46,7 @@ private:
     struct Bug {  // butterflies and dragonflies
         Vec3 home, p, prev;
         float phase = 0, span = 0.05f, rank = 0, hover = 0;
+        float retry = 0;  // seconds until it looks for a new home again (none found nearby last time)
         bool dragonfly = false;
         uint8_t r = 255, g = 255, b = 255;
     };

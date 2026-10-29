@@ -327,7 +327,9 @@ void AmbientLife::update(float dt, float t, Vec3 cam, float yaw, const World& w,
         if (u.rank > bugDensity) continue;
         float dh = std::hypot(u.home.x - cam.x, u.home.z - cam.z);
         if (dh > 24) {
-            // a new home somewhere around the player, over dry grass (or over water for dragonflies)
+            // a new home somewhere around the player, over dry grass (or over water for dragonflies);
+            // if there's none (no water about), wait a while before looking again
+            if ((u.retry -= dt) > 0) continue;
             bool ok = false;
             for (int k = 0; k < 6 && !ok; ++k) {
                 float a = rng_.range(0, PI * 2), r = rng_.range(4, 18);
@@ -339,7 +341,7 @@ void AmbientLife::update(float dt, float t, Vec3 cam, float yaw, const World& w,
                     ok = true;
                 }
             }
-            if (!ok) continue;
+            if (!ok) { u.retry = 2.f + rng_.next() * 2.f; continue; }
             u.p = u.prev = u.home;
         }
         float s = t + u.phase;
