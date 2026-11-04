@@ -81,6 +81,8 @@ jobs:
           python tools/assets/preview_rig.py out/rig.png
           python tools/assets/preview_rig.py out/rig_catfolk.png mika yuki ren sora
           python tools/assets/preview_weapons.py out/weapons.png
+          python tools/assets/preview_viewmodel.py out/viewmodels.png
+          python tools/assets/preview_props.py out/props.png
           python tools/verify_rig.py --assets app/src/main/assets
       - uses: actions/upload-artifact@v4
         if: always()
