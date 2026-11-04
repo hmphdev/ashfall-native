@@ -288,24 +288,6 @@ def wpn_spear(m):
     _add(m, P, N, I, "#c9ced6")
 
 
-def wpn_club(m):
-    # a knotted oak cudgel thickening to a heavy head, two iron bands, a few nail heads
-    P, N, _, I = tube([UP * -0.1, UP * 0.2, UP * 0.48], [0.021, 0.028, 0.045], 8)
-    _add(m, P, N, I, "#7a5a3a")
-    P, N, _, I = ellipsoid(UP * 0.5, [0.055, 0.1, 0.055], 8, 0.08)
-    _add(m, P, N, I, "#7a5a3a")
-    for y, r in ((0.36, 0.04), (0.42, 0.046)):
-        P, N, _, I = tube([UP * (y - 0.012), UP * (y + 0.012)], [r, r], 8)
-        _add(m, P, N, I, "#4a4c52")
-    for k in range(6):
-        a = k / 6 * 2 * math.pi
-        d = np.array([math.cos(a), 0, math.sin(a)])
-        P, N, _, I = ellipsoid(UP * (0.5 + 0.04 * (k % 2)) + d * 0.055, [0.012] * 3, 4, 0)
-        _add(m, P, N, I, "#5e6168", outline=False)
-    P, N, _, I = tube([UP * -0.06, UP * 0.06], [0.024, 0.024], 8)
-    _add(m, P, N, I, "#4a3022")
-
-
 def wpn_bow(m):
     # a recurve-ish self bow in the XY plane: belly towards -X (away from the archer's string hand)
     def limb(y):

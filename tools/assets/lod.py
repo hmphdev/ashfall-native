@@ -21,12 +21,13 @@ SHARE = {1: 0.36, 2: 0.11}  # what a shared-ratio LOD aims for (below the 40 % /
 KEEP = 24  # parts up to this many triangles are never decimated in a shared-ratio LOD
 
 
-def lod_mesh(mesh, name, ratio=0.25, keep_below=1200, vparts=None, ratios=None):
+def lod_mesh(mesh, name, ratio=0.25, keep_below=1200, vparts=None, ratios=None, floor=None):
     """A lighter copy of a character for distance: every part above `keep_below` triangles is
     decimated (UV seams respected); the rest (eyes, brows, small pieces) is kept as is. Colour,
     head and body weights, outline width and the authored normals (smooth anime face shading)
     are copied from the nearest original vertex. vparts: the rig part per vertex of each mesh part;
-    when given, returns (Mesh, vparts of the LOD). ratios: a ratio per part (overrides `ratio`)."""
+    when given, returns (Mesh, vparts of the LOD). ratios: a ratio per part (overrides `ratio`). floor: the
+    fewest triangles a decimated part goes down to (default keep_below // 2)."""
     from scipy.spatial import cKDTree
     out = Mesh(name)
     out.layers = list(mesh.layers)
@@ -40,7 +41,7 @@ def lod_mesh(mesh, name, ratio=0.25, keep_below=1200, vparts=None, ratios=None):
                 lod_vp.append(np.asarray(vparts[k]).copy())
             continue
         pos = v["p"].astype(np.float64)
-        p, f, wuv = _decimate(pos, faces, v["uv"].astype(np.float64), max(keep_below // 2, int(len(faces) * r)))
+        p, f, wuv = _decimate(pos, faces, v["uv"].astype(np.float64), max(keep_below // 2 if floor is None else floor, int(len(faces) * r)))
         # one output vertex per (position, uv) corner
         corner_p, corner_uv = p[f.reshape(-1)], wuv.reshape(-1, 2)
         key = np.concatenate([np.round(corner_p * 1e5), np.round(corner_uv * 8192)], 1)
@@ -85,12 +86,13 @@ def shared(body, name, share, full, vp):
     # garment shells (a skirt, shorts) keep enough to stay closed over what is under them
     root = np.sqrt(np.maximum(tris, 1)) * np.array([_weight(body.layers[v["layer"][0]]) for v, _ in body.parts])
     c = max(want - tris[~big].sum(), 0) / max(root[big].sum(), 1)
-    for _ in range(10):
+    for _ in range(14):
         ratios = np.minimum(c * root / np.maximum(tris, 1), 1.0)
-        m, v = lod_mesh(body, name, keep_below=KEEP, vparts=vp, ratios=list(ratios))
+        m, v = lod_mesh(body, name, keep_below=KEEP, vparts=vp, ratios=list(ratios), floor=4)
         if m.tris() <= want:
             break
         c *= 0.9 * want / m.tris()
+    assert m.tris() <= share * full * 1.08, f"{name}: {m.tris()} tris, over the {share:.0%} aim"
     return m, v
 
 
