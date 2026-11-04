@@ -13,15 +13,16 @@ constexpr float kStep = 1.f / 60.f;
 constexpr float kDeg = PI / 180.f;
 constexpr int kSegs = TailRig::kSegs, kDense = TailRig::kDense, kSamples = TailRig::kSamples;
 
-struct Shape { float keys[TailSim::kKeys], stiff, puff, wagAmp, wagSpeed; };
+struct Shape { float keys[TailSim::kKeys], stiff, puff, wagAmp, wagSpeed, sweep, curl, flick, every; };
 // keys: the bend of the tail at s = 0, 1/4, 1/2, 3/4, 1 of its length, in degrees above straight back
 // (90 = up, -90 = down, past -90 curls forward under); stiff: the pull towards it per 60 Hz step;
-// wagAmp in degrees at the tip, wagSpeed in rad/s
+// wagAmp in degrees at the tip, wagSpeed in rad/s; idle life: sweep (degrees at the tip, a slow side to
+// side over ~15 s), curl (degrees the tip curls and uncurls), flick (degrees of a tip twitch) every ~`every` s
 const Shape kShapes[4] = {
-    {{-10, -50, -76, -70, -32}, 0.06f, 1.0f, 5, 1.6f},       // neutral: out of the back, hanging, a J at the tip
-    {{25, 70, 96, 128, 170}, 0.09f, 1.0f, 8, 2.2f},          // happy: up, the tip hooked over
-    {{-6, -20, -28, -30, -26}, 0.22f, 1.3f, 28, 7.0f},       // angry: low and straight, lashing
-    {{-40, -86, -102, -108, -104}, 0.28f, 1.42f, 1.5f, 24},  // scared: down and tucked under
+    {{-10, -50, -76, -70, -32}, 0.10f, 1.0f, 8, 1.6f, 28, 22, 40, 4},     // neutral: out of the back, hanging, a J
+    {{25, 70, 96, 128, 170}, 0.24f, 1.0f, 10, 2.4f, 14, 20, 35, 3},       // happy: up, the tip hooked over
+    {{-6, -20, -28, -30, -26}, 0.30f, 1.3f, 30, 7.0f, 0, 4, 45, 1.2f},    // angry: low and straight, lashing
+    {{-40, -86, -102, -108, -104}, 0.35f, 1.42f, 1.5f, 24, 0, 0, 0, 99},  // scared: down and tucked under
 };
 
 // m is a rotation + translation (the character transform): its inverse is the transpose
@@ -254,8 +255,11 @@ void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
         // first sight (or back after a while): already in the mood's shape, at rest
         std::copy(want.keys, want.keys + kKeys, keys);
         stiff = want.stiff, puff = want.puff, wagAmp = want.wagAmp, wagSpeed = want.wagSpeed;
-        Vec3 target[kSegs + 1];
-        shape(rig, target);
+        sweep = want.sweep, curl = want.curl, flick = want.flick, every = want.every;
+        flickT = -1;
+        nextFlick = every * (0.3f + 0.7f * ((seed >> 8) % 1000) / 1000.f);
+        Vec3 dir[kSegs], target[kSegs + 1];
+        shape(rig, dir, target);
         for (int i = 0; i <= kSegs; ++i) p[i] = prev[i] = body.point(target[i]);
         live = true;
         acc = 0;
@@ -269,44 +273,71 @@ void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
     puff = lerpf(puff, want.puff, 1 - std::exp(-6.f * dt));  // the fur stands up quicker
     wagAmp = lerpf(wagAmp, want.wagAmp, e);
     wagSpeed = lerpf(wagSpeed, want.wagSpeed, e);
+    sweep = lerpf(sweep, want.sweep, e);
+    curl = lerpf(curl, want.curl, e);
+    flick = lerpf(flick, want.flick, e);
+    every = lerpf(every, want.every, e);
     acc = std::min(acc + dt, 0.25f);
     const Mat4 inv = rigidInverse(body);
     while (acc >= kStep) {
         acc -= kStep;
+        clock += kStep;
         phase = std::fmod(phase + wagSpeed * kStep, 2 * PI * 64);
+        // a twitch now and then: a quick flick of the tip one way, ringing out
+        if (flickT >= 0 && (flickT += kStep) > 0.9f) flickT = -1;
+        if ((nextFlick -= kStep) <= 0) {
+            seed = seed * 1664525u + 1013904223u;
+            if (flick > 1) flickT = 0, flickDir = (seed >> 16) & 1 ? 1.f : -1.f;
+            nextFlick = every * (0.5f + ((seed >> 8) % 1000) / 1000.f);
+        }
         substep(rig, body, inv);
     }
 }
 
-void TailSim::shape(const TailRig& rig, Vec3* target) const {
+void TailSim::shape(const TailRig& rig, Vec3* dir, Vec3* target) const {
     // the shape to aim for, in character space: each segment heads at the profile's bend for its place
-    // along the tail, leaning by `side`, and the wag swings it sideways, later and wider towards the tip (a
-    // travelling wave)
+    // along the tail, leaning by `side`; the wag swings it sideways, later and wider towards the tip (a
+    // travelling wave); idle life sweeps the whole tail slowly, curls the tip and twitches it
+    const float ph = (seed % 6283) / 1000.f;  // this one's own timing
+    const float flickEnv = flickT >= 0 ? std::exp(-flickT * 5.f) * std::sin(flickT * 17.f) : 0.f;
     target[0] = rig.rest[0];
     for (int i = 0; i < kSegs; ++i) {
         float s = (i + 0.5f) / kSegs;
         float x = s * (kKeys - 1);
         int k = std::min((int)x, kKeys - 2);
+        float tipW = smoothstep(0.5f, 1.f, s);
         float pitch = lerpf(keys[k], keys[k + 1], x - k);
-        float yaw = side * s + wagAmp * s * std::sin(phase - 1.6f * s * kSegs / 4.f);
+        pitch += curl * tipW * std::sin(clock * 0.55f + ph * 1.7f);
+        pitch += 0.4f * flick * flickEnv * tipW;
+        float yaw = side * s + wagAmp * s * std::sin(phase - 2.6f * s);
+        yaw += sweep * s * std::sin(clock * 0.42f + ph);
+        yaw += flickDir * flick * flickEnv * tipW;
+        // sideways swings tip the segment towards +-x whichever way it points (a yaw would barely move a
+        // tail that hangs straight down)
         pitch *= kDeg, yaw *= kDeg;
-        Vec3 d{std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
-        target[i + 1] = target[i] + d * rig.len[i];
+        Vec3 d{0, std::sin(pitch), -std::cos(pitch)};
+        dir[i] = d * std::cos(yaw) + Vec3{std::sin(yaw), 0, 0};
+        target[i + 1] = target[i] + dir[i] * rig.len[i];
     }
 }
 
 void TailSim::substep(const TailRig& rig, const Mat4& body, const Mat4& inv) {
-    Vec3 target[kSegs + 1];
-    shape(rig, target);
+    Vec3 dir[kSegs], target[kSegs + 1];
+    shape(rig, dir, target);
     // looser chains (higher swing) follow the shape more lazily
     const float k = clampf(stiff * (1.4f - 0.75f * rig.swing), 0.01f, 0.6f);
-    const Vec3 g{0, -9.8f * kStep * kStep, 0};
+    const Vec3 g{0, -0.5f * 9.8f * kStep * kStep, 0};
     p[0] = prev[0] = body.point(target[0]);
     for (int i = 1; i <= kSegs; ++i) {
-        Vec3 v = (p[i] - prev[i]) * 0.965f;
+        Vec3 v = (p[i] - prev[i]) * 0.985f;  // light damping: it overshoots and settles
         prev[i] = p[i];
         p[i] = p[i] + v + g;
-        p[i] = p[i] + (body.point(target[i]) - p[i]) * k;
+    }
+    // each segment springs towards its shape direction from where the one before it is now: a bend near
+    // the root carries the rest of the tail with it, late, like a whip
+    for (int i = 0; i < kSegs; ++i) {
+        Vec3 want = p[i] + body.dir(dir[i]) * rig.len[i];
+        p[i + 1] = p[i + 1] + (want - p[i + 1]) * k;
     }
     const float r = rig.radius * puff;
     for (int it = 0; it < 5; ++it) {

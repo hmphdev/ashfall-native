@@ -55,8 +55,10 @@ POSES = {
     # catfolk: looking over the left shoulder, tail swept hard to one side and flicked (ear seating at a
     # full head turn, tail stretch at every joint); other characters just turn their head
     "glance": {"head": R(Y, 50) @ R(X, -10) @ R(Z, 8), "torso": R(Y, 12),
-               "tail_0": R(Y, 40) @ R(X, -20), "tail_1": R(Y, 30), "tail_2": R(Y, 30) @ R(X, -20),
-               "tail_3": R(Y, 35) @ R(X, -25)},
+               # the 8-bone tail: half the old 4-bone bends at each of twice the joints
+               "tail_0": R(Y, 20) @ R(X, -10), "tail_1": R(Y, 20) @ R(X, -10), "tail_2": R(Y, 15),
+               "tail_3": R(Y, 15), "tail_4": R(Y, 15) @ R(X, -10), "tail_5": R(Y, 15) @ R(X, -10),
+               "tail_6": R(Y, 18) @ R(X, -12), "tail_7": R(Y, 18) @ R(X, -12)},
 }
 
 
@@ -98,9 +100,9 @@ def cloth_pose(rg, pose):
             out[n] = _tip(d, (25 if front else 8) if first else 10)
         elif n.startswith("tail_"):  # a tail streams out behind a run and swings against a turn
             if pose == "run":
-                out[n] = R(X, 35 if n == "tail_0" else 12)
+                out[n] = R(X, 30 if n == "tail_0" else 6)
             else:
-                out[n] = R(Y, -25 if n == "tail_0" else -12)
+                out[n] = R(Y, -20 if n == "tail_0" else -6)
         elif n.startswith(("cloth_scarf", "cloth_hair")):
             d = back if pose == "run" else -spin + back * 0.3
             out[n] = _tip(d, 40 if n.endswith("_0") else 15)

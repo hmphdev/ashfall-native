@@ -6,6 +6,10 @@
 // it. The tail's vertices are skinned on the CPU every frame along a smooth curve through the rope (so it
 // bends round, not in rigid pieces); the rest of the character stays a static batch.
 //
+// Life: the rope bends segment by segment (each one springs towards its shape direction from wherever the
+// one before it is now, so motion runs down the tail like a whip and overshoots before it settles), and
+// while idle the tail sweeps slowly, its tip curls and uncurls, and every few seconds the tip twitches.
+//
 //   mood      shape                                         stiffness  puff   wag
 //   neutral   leaves the back, hangs, the tip flicks out    loose      1      small, slow
 //   happy     up, the tip curled over (a question mark)     medium     1      slow
@@ -24,7 +28,7 @@ enum TailMood : int { MOOD_AUTO = -1, MOOD_NEUTRAL = 0, MOOD_HAPPY = 1, MOOD_ANG
 constexpr float kTailSimDistance = 40.f;  // metres: beyond, the tail is the static one in the mesh
 
 struct TailRig {
-    static constexpr int kSegs = 8;      // rope segments (the rig's 4 parts only give the rest curve)
+    static constexpr int kSegs = 12;     // rope segments (the rig's bones only give the rest curve)
     static constexpr int kSamples = 6;   // curve samples per segment for skinning
     static constexpr int kDense = kSegs * kSamples;
     static constexpr int kSectors = 24;
@@ -65,8 +69,12 @@ struct TailSim {
     bool live = false;
     float acc = 0, phase = 0, lastT = -1;
     float side = 0;  // degrees: this one's tail leans a little to one side (set before the first step)
+    uint32_t seed = 1;  // this one's idle timing (set before the first step)
+    // idle life on top of the wag: a slow sweep, the tip curling and uncurling, now and then a twitch
+    float clock = 0, nextFlick = 2, flickT = -1, flickDir = 1;
     // the shape now, eased towards the mood's
     float keys[kKeys] = {}, stiff = 0.06f, puff = 1, wagAmp = 5, wagSpeed = 1.6f;
+    float sweep = 0, curl = 0, flick = 0, every = 4;
 
     // Advances to time t (seconds) at a fixed 60 Hz; body is the character's transform this frame.
     void step(const TailRig& rig, const Mat4& body, int mood, float t);
@@ -75,7 +83,8 @@ struct TailSim {
               std::vector<uint32_t>& idx) const;
 
 private:
-    void shape(const TailRig& rig, Vec3* target) const;  // the mood shape now (character space)
+    // the shape now (character space): each segment's direction, and the points they chain into
+    void shape(const TailRig& rig, Vec3* dir, Vec3* target) const;
     void substep(const TailRig& rig, const Mat4& body, const Mat4& inv);
 };
 

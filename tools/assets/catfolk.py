@@ -1,4 +1,4 @@
-"""Catfolk pieces for the anime recipes (HANDOFF3): two cat ears seated on the head and a 4-part tail
+"""Catfolk pieces for the anime recipes (HANDOFF3): two cat ears seated on the head and an 8-bone tail
 from the lower back. Shared by both base bodies; only recipes with `ears` / `tail` get them.
 
 Recipe keys (all optional; colours default from the hair colour):
@@ -9,7 +9,7 @@ Recipe keys (all optional; colours default from the hair colour):
     ear_inner="#..."    inner-ear face (default: fur, warmer and darker)
     tabby="#..."        stripe colour along the tail (default: none)
 
-Rig: `ear_L`, `ear_R` (parent head, pivot at the base) and `tail_0` (parent hips) -> tail_1 -> tail_2 -> tail_3,
+Rig: `ear_L`, `ear_R` (parent head, pivot at the base) and `tail_0` (parent hips) -> tail_1 -> ... -> tail_7,
 pivots at the joints, swing 0.8, the same chain contract as the cloth.
 """
 import math
@@ -210,7 +210,7 @@ def part_hair(out, ears, hs, hair_layers, n_items):
 
 def tail(out, r, fur, tip, lname, limg):
     """A fluffy tail from the lower back, back then curving up, in shingled fur locks with a brush at the tip;
-    4 chain parts. Flat fur colour on anime_white (the hair texture's painted shine smeared into grey bands
+    8 chain bones. Flat fur colour on anime_white (the hair texture's painted shine smeared into grey bands
     round a tube), with the locks' tips lighter and their roots darker so the fur reads in toon light."""
     L = float(r["tail"])
     pts_body = out.body_ref[0].data
@@ -219,7 +219,7 @@ def tail(out, r, fur, tip, lname, limg):
     y0 = hips[1] + (0.1 if r.get("skirt") else 0.05)
     band = pts_body[(np.abs(pts_body[:, 0]) < 0.03) & (np.abs(pts_body[:, 1] - y0) < 0.015)]
     back = band[:, 2].min()
-    n = 43  # the joints land on the same fractions of the length as the first 22-ring tail's (0, 5, 10, 15 of 21)
+    n = 43  # 42 ring gaps: a joint every 5 rings is 8 bones over the first 40
     s = np.linspace(0, 1, n)
     # heading: straight back and a touch down, sweeping up to near vertical over the length
     ang = np.radians(-8 + 112 * s ** 1.4)
@@ -230,11 +230,11 @@ def tail(out, r, fur, tip, lname, limg):
         pts.append(pts[-1] + step * np.array([0.0, math.sin(a), -math.cos(a)]))
     pts = np.array(pts)
     pts[:, 0] += 0.035 * np.sin(np.pi * s) * s * r.get("tail_sway", 1.0)  # a lazy S to one side
-    # pinched where it leaves the back, a little fuller along the length, a brush near the tip that comes
-    # to a point
-    rad = 0.027 * (1 - 0.25 * s) * (0.65 + 0.35 * np.clip(s / 0.15, 0, 1) ** 0.7)
-    brush = np.exp(-((s - 0.84) / 0.11) ** 2)
-    rad = rad * (1 + 0.45 * brush) * np.clip((1 - s) / 0.1, 0, 1) ** 0.6
+    # pinched where it leaves the back, thickest just past the root and tapering to half by the tip, with a
+    # slight brush near the end that comes to a point
+    rad = 0.03 * (1 - 0.5 * s) * (0.65 + 0.35 * np.clip(s / 0.15, 0, 1) ** 0.7)
+    brush = np.exp(-((s - 0.84) / 0.1) ** 2)
+    rad = rad * (1 + 0.22 * brush) * np.clip((1 - s) / 0.1, 0, 1) ** 0.6
     rad[-1] = 0.002  # closed tip
     segs = 16
     P, N, UV, I = tube(pts, list(rad), segs)
@@ -270,8 +270,9 @@ def tail(out, r, fur, tip, lname, limg):
     kt = np.clip((s - 0.8) / 0.12, 0, 1)[:, None]
     col = col * (1 - kt) + tip * kt
     col = np.clip(col[ring] * (0.93 + 0.35 * (fluff / 0.27))[:, None], 0, 1)
-    # rig: tail_0 from the root, then joints at a quarter, half and three quarters of the length
-    joints = [0, 10, 20, 30]
+    # rig: an 8-bone chain, tail_0 from the root, a joint every eighth of the length (the engine resamples it
+    # into a finer rope; the bones are what other tools and the static pose see)
+    joints = list(range(0, 40, 5))
     ids = out.chain("tail", "hips", [pts[j] for j in joints], swing=0.8)
     seg = np.searchsorted(joints, np.arange(n), side="right") - 1
     part = np.array(ids)[seg][ring]
