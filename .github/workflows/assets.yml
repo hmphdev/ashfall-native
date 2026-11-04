@@ -36,7 +36,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libegl1 libgl1-mesa-dri libopengl0
           python -m pip install --upgrade pip
-          pip install numpy scipy Pillow trimesh pymeshlab
+          pip install numpy scipy Pillow trimesh pymeshlab etcpak
       - name: build
         run: |
           python tools/assets/build_assets.py
