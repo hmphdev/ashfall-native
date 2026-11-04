@@ -3,7 +3,7 @@
 lunge), rotating its
 parts about their pivots exactly as the engine will (rig.json). Uses preview_characters.py's toon renderer.
 
-    python3 tools/assets/preview_rig.py out.png [names...]       # default: mara tobin rook wolf
+    python3 tools/assets/preview_rig.py out.png [names...]       # default: mara tobin rook lyra wolf
     python3 tools/assets/preview_rig.py --rest out.png [names...] # every rotation zero, framed like
                                                                   # preview_characters.py (for diffing)
 
@@ -42,7 +42,52 @@ POSES = {
                "thigh_L": R(X, -40), "shin_L": R(X, 38), "foot_L": R(X, 4),
                "thigh_R": R(X, 26), "shin_R": R(X, 14), "foot_R": R(X, -12),
                "head": R(Y, 18)},
+    "run": {"thigh_L": R(X, -42), "shin_L": R(X, 28), "foot_L": R(X, -10),  # legs apart, torso lean
+            "thigh_R": R(X, 34), "shin_R": R(X, 55), "foot_R": R(X, 15),
+            "upperarm_L": R(X, -40), "forearm_L": R(X, -75), "upperarm_R": R(X, 38), "forearm_R": R(X, -60),
+            "hips": R(Y, 8), "torso": R(X, 14) @ R(Y, -12), "head": R(X, -10)},
+    "turn": {"hips": R(Y, 30), "torso": R(Y, 18), "head": R(Y, 12),  # spinning to her left
+             "thigh_L": R(X, -10) @ R(Z, 6), "thigh_R": R(X, 8), "shin_R": R(X, 12),
+             "upperarm_L": R(Z, 12), "upperarm_R": R(Z, -18), "forearm_R": R(X, -20)},
 }
+
+
+def _tip(d, deg):
+    d = np.asarray(d, float).copy()
+    d[1] = 0
+    n = np.linalg.norm(d)
+    return np.eye(3) if n < 1e-6 else R(np.cross([0, -1.0, 0], d / n), deg)
+
+
+def cloth_pose(rg, pose):
+    """Secondary motion the engine's springs would give the cloth chains in a pose (preview only):
+    run = flare out and stream back, turn = trail against the spin. Rotations are in the parent's frame."""
+    names = [n for n, _ in rg["parts"]]
+    piv = np.asarray(rg["pivots"])
+    hips = piv[names.index("hips")]
+    out = {}
+    if pose not in ("run", "turn"):
+        return out
+    for i, n in enumerate(names):
+        if not n.startswith("cloth_"):
+            continue
+        o = piv[i] - hips
+        o[1] = 0
+        o = o / max(np.linalg.norm(o), 1e-6)
+        spin = np.cross([0, 1.0, 0], o)  # where this point moves when the body turns to its left
+        back = np.array([0, 0, -1.0])
+        first = not n.endswith(("_b", "_1", "_2"))
+        if n.startswith("cloth_skirt"):
+            d = o * 0.6 + back * 0.8 if pose == "run" else o * 0.5 - spin
+            out[n] = _tip(d, 16 if first else 12)
+        elif n.startswith("cloth_coat"):
+            d = back + o * 0.3 if pose == "run" else o * 0.3 - spin
+            out[n] = _tip(d, 30 if first else 15)
+        elif n.startswith(("cloth_scarf", "cloth_hair")):
+            d = back if pose == "run" else -spin + back * 0.3
+            out[n] = _tip(d, 40 if n.endswith("_0") else 15)
+    return out
+
 
 # quadrupeds: same convention (face +Z, positive about X swings a hanging leg backwards, raises the tail)
 BEAST_POSES = {
@@ -110,19 +155,20 @@ def sheet(gen, names, out):
             for i, p in enumerate(poses):
                 # copies side by side along the view's horizontal axis
                 long = n in beast.BEASTS  # a wolf is longer than it is wide
-                off = (np.array([(i - 1) * (1.0 if long else 0.95), 0, 0]) if view == "front"
-                       else np.array([0, 0, (1 - i) * (1.7 if long else 1.1)]))
-                its, piv = pose_items(items, rg, table[p], off)
+                c = i - (len(poses) - 1) / 2
+                off = (np.array([c * (1.0 if long else 0.85), 0, 0]) if view == "front"
+                       else np.array([0, 0, -c * (1.7 if long else 1.0)]))
+                its, piv = pose_items(items, rg, dict(table[p], **cloth_pose(rg, p)), off)
                 chars.append(its)
                 if i == 0:
                     marks = piv
             path = f"{base}_{len(tiles)}{suffix}.png"
-            render([sum(chars, [])], path, 1200, 700, cam_eye=eye, cam_tgt=tgt, fov=34)
+            render([sum(chars, [])], path, 1800, 700, cam_eye=eye, cam_tgt=tgt, fov=34)
             mark(path, marks, eye, tgt, 34, [(230, 40, 40) if k in capped else (250, 210, 60)
                                              for k in range(len(marks))])
             tiles.append(Image.open(path))
             os.remove(path)
-        img = Image.new("RGB", (1200, 700 * len(tiles)))
+        img = Image.new("RGB", (1800, 700 * len(tiles)))
         for i, t in enumerate(tiles):
             img.paste(t, (0, i * 700))
         img.save(f"{base}{suffix}{ext}")
@@ -134,7 +180,7 @@ if __name__ == "__main__":
     rest = "--rest" in args
     args = [a for a in args if a != "--rest"]
     out = args[0] if args else "rig_preview.png"
-    names = args[1:] or ["mara", "tobin", "rook", "wolf"]
+    names = args[1:] or ["mara", "tobin", "rook", "lyra", "wolf"]
     gen = Generator()
     if rest:
         # zero rotations through the rig transform, framed exactly like preview_characters.py's lineup

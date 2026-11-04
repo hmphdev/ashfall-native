@@ -394,7 +394,23 @@ class _Out:
         self.body_ref = None  # (points, upper-body weights, rig parts) of the base body, for generated pieces
         self.vpart = []  # rig part per vertex, one array per mesh part (rig.py)
         self.pivots = None  # rig pivots in generator space
+        self.xparts = []  # extra rig parts (cloth chains, soft chest): (name, parent index, pivot, fields)
         self.extra = []  # hidden rig geometry emitted after the LOD split (each has an "emit" callable)
+
+    def add_part(self, name, parent, pivot, **fields):
+        """A rig part beyond rig.PARTS (pivot in generator space); returns its index. fields go into
+        rig.json as they are (swing, soft)."""
+        parent = rig.PART[parent] if isinstance(parent, str) else parent
+        self.xparts.append((name, parent, np.asarray(pivot, float), fields))
+        return len(rig.PARTS) + len(self.xparts) - 1
+
+    def chain(self, name, parent, pivots, **fields):
+        """A line of parts: name_0 (child of parent) -> name_1 -> ...; returns their indices."""
+        ids = []
+        for k, p in enumerate(pivots):
+            ids.append(self.add_part(f"{name}_{k}" if not isinstance(name, list) else name[k],
+                                     parent if k == 0 else ids[-1], p, **fields))
+        return ids
 
     def layer(self, lname, img):
         if lname not in self.layers:
@@ -443,10 +459,12 @@ class _Out:
         for it in self.items:
             it["P"] = (it["P"] - [0, lo, 0]) * height
         # rig: pivots scaled like the vertices, then joint caps (kept out of the distant LOD)
-        piv = (self.pivots - [0, lo, 0]) * height
+        piv = (np.concatenate([self.pivots, [p for _, _, p, _ in self.xparts]]) if self.xparts else self.pivots)
+        piv = (piv - [0, lo, 0]) * height
         caps = rig.add_joint_caps(self, piv)
-        self.mesh.rig = dict(parts=[(n, p) for (n, _, _), p in zip(rig.PARTS, rig.PARENT)], pivots=piv,
-                             vertexPart=self.vpart, caps=caps)
+        self.mesh.rig = dict(parts=[(n, p) for (n, _, _), p in zip(rig.PARTS, rig.PARENT)]
+                             + [(n, p) for n, p, _, _ in self.xparts], pivots=piv,
+                             vertexPart=self.vpart, caps=caps, fields={n: f for n, _, _, f in self.xparts if f})
         print(f"  character {self.name}: {self.mesh.tris()} tris, {len(self.layers)} layers, caps {caps}")
         return self.mesh, self.layers, self.items
 
@@ -614,7 +632,11 @@ class Generator:
                    for t in np.linspace(0, 1, 14)]
             rad = [0.045 * hs * (1 - 0.7 * t) * (1 + 0.3 * math.sin(t * math.pi)) for t in np.linspace(0, 1, 14)]
             P, N, UV, I = tube(pts, rad, 12)
-            emit(P, N, UV * [1, 0.5], I, hair_img, 15, np.ones(len(P)), True)
+            part = None
+            if L >= 0.25:  # long ponytails swing: a 3-part chain from the head (short ones stay rigid)
+                ids = out.chain("cloth_hair", "head", [pts[0], pts[5], pts[10]], swing=0.8)
+                part = np.repeat([ids[0]] * 5 + [ids[1]] * 5 + [ids[2]] * 4, 13)
+            emit(P, N, UV * [1, 0.5], I, hair_img, 15, np.ones(len(P)), True, part=part)
             P, N, UV, I = ellipsoid(root + np.array([0, 0, 0.005]), [0.03, 0.02, 0.03], 8, 0)
             emit(P, N, UV, I, flat("#ffffff"), "anime_white", np.ones(len(P)), True, color=r.get("tie", "#7a2d2d"))
         if r.get("bun"):
@@ -625,8 +647,20 @@ class Generator:
             hem, width, color = r["skirt"]
             hipy = G[v.bones["hips"]][1, 3]
             P, N, UV, I = skirt(hipy + 0.07, hem, 0.15, width, G[v.bones["hips"]][2, 3])
-            # rigid on the hips: split between the thighs it tears open down the middle when walking
-            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=color, part=rig.PART["hips"])
+            # cloth: 8 vertical strips of 2 bands that the engine springs about the waist and the knee line.
+            # The skirt is one connected surface, so neighbouring strips stretch rather than part, and the
+            # waist ring stays on the hips (it never pulls away from the body).
+            rings, A, S, mid = 10, 40, 8, 5
+            ring, k = np.divmod(np.arange(len(P)), A + 1)
+            strip = np.minimum((k % A) * S // A, S - 1)
+            part = np.full(len(P), rig.PART["hips"])
+            for st in range(S):
+                kc = int(round((st + 0.5) * A / S))
+                ia, ib = out.chain([f"cloth_skirt_{st}_a", f"cloth_skirt_{st}_b"], "hips",
+                                   [P[kc], P[mid * (A + 1) + kc]], swing=0.8)
+                part[(strip == st) & (ring > 0) & (ring < mid)] = ia
+                part[(strip == st) & (ring >= mid)] = ib
+            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=color, part=part)
         if r.get("scarf"):
             nk = G[v.bones["neck"]][:3, 3]
             for k, (dy, rr) in enumerate(((-0.018, 0.016), (0.006, 0.014))):
@@ -636,7 +670,9 @@ class Generator:
                 emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"], part=torso)
             tail = [nk + np.array([0.035 + 0.004 * t, -0.03 - 0.055 * t, 0.075 + 0.006 * t]) for t in range(6)]
             P, N, UV, I = tube(tail, list(np.linspace(0.015, 0.012, 6)), 8)
-            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"], part=torso)
+            ids = out.chain("cloth_scarf", "torso", [tail[0], tail[2], tail[4]], swing=1.0)
+            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"],
+                 part=np.repeat([ids[0]] * 2 + [ids[1]] * 2 + [ids[2]] * 2, 9))
         if r.get("cloak"):
             # a hooded cloak: a cone from the shoulders, open at the front, down to the knees
             nk = G[v.bones["neck"]][:3, 3]
@@ -660,8 +696,16 @@ class Generator:
                 img, key, c = splatter(tint(tops_white, col), r["blood"], 11), f"{name}_cloak", "#ffffff"
             else:
                 img, key, c = cloth, "anime_cloth", col
-            emit(np.array(P), np.array(N, float), np.array(UV), np.array(I), img, key, np.zeros(len(P)), True, color=c,
-                 part=torso)
+            P = np.array(P)
+            ring, k = np.divmod(np.arange(len(P)), A + 1)
+            part = np.full(len(P), torso)
+            for j, (k0, k1) in enumerate(((0, 12), (12, 25), (25, A + 1))):  # left, back, right panels
+                kc = (k0 + min(k1, A)) // 2
+                i0, i1 = out.chain(f"cloth_coat_{j}", "torso", [P[4 * (A + 1) + kc], P[7 * (A + 1) + kc]], swing=0.6)
+                part[(k >= k0) & (k < k1) & (ring >= 4) & (ring < 7)] = i0
+                part[(k >= k0) & (k < k1) & (ring >= 7)] = i1
+            emit(P, np.array(N, float), np.array(UV), np.array(I), img, key, np.zeros(len(P)), True, color=c,
+                 part=part)
 
         for e in out.extra:
             used = np.unique(e["idx"])

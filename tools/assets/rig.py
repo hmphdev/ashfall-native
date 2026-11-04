@@ -222,7 +222,8 @@ def entry(mesh):
     r = mesh.rig
     vp = np.concatenate(r["vertexPart"]).astype(int)
     assert len(vp) == sum(len(v) for v, _ in mesh.parts)
-    return {"parts": [{"name": n, "parent": p, "pivot": [round(float(x), 5) for x in pv]}
+    fields = r.get("fields", {})
+    return {"parts": [dict({"name": n, "parent": p, "pivot": [round(float(x), 5) for x in pv]}, **fields.get(n, {}))
                       for (n, p), pv in zip(r["parts"], r["pivots"])],
             "vertexPart": vp.tolist()}
 
