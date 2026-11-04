@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Preview the rigid-part rigs: each character posed by hand (idle, walk, attack swing; beasts idle, run,
-lunge), rotating its
+"""Preview the rigid-part rigs: each character posed by hand (idle, walk, attack swing, run, turn, glance;
+beasts idle, run, lunge), rotating its
 parts about their pivots exactly as the engine will (rig.json). Uses preview_characters.py's toon renderer.
 
-    python3 tools/assets/preview_rig.py out.png [names...]       # default: mara tobin rook lyra wolf
+    python3 tools/assets/preview_rig.py out.png [names...]       # default: mara tobin rook lyra mika ren wolf
     python3 tools/assets/preview_rig.py --rest out.png [names...] # every rotation zero, framed like
                                                                   # preview_characters.py (for diffing)
 
@@ -29,7 +29,8 @@ from preview_characters import look_at, persp, render  # noqa: E402
 R = rig._rot
 X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)  # characters face +Z; their left is +X
 
-# local rotations (degrees) per part; positive about X swings a hanging limb backwards
+# local rotations (degrees) per part; positive about X swings a hanging limb backwards. Parts a character
+# lacks (tail_*, cloth_*) are ignored
 POSES = {
     "idle": {"forearm_L": R(X, -12), "forearm_R": R(X, -12), "head": R(Y, 8), "torso": R(X, 2)},
     "walk": {"thigh_L": R(X, -28), "shin_L": R(X, 12), "foot_L": R(X, -8),
@@ -49,6 +50,11 @@ POSES = {
     "turn": {"hips": R(Y, 30), "torso": R(Y, 18), "head": R(Y, 12),  # spinning to her left
              "thigh_L": R(X, -10) @ R(Z, 6), "thigh_R": R(X, 8), "shin_R": R(X, 12),
              "upperarm_L": R(Z, 12), "upperarm_R": R(Z, -18), "forearm_R": R(X, -20)},
+    # catfolk: looking over the left shoulder, tail swept hard to one side and flicked (ear seating at a
+    # full head turn, tail stretch at every joint); other characters just turn their head
+    "glance": {"head": R(Y, 50) @ R(X, -10) @ R(Z, 8), "torso": R(Y, 12),
+               "tail_0": R(Y, 40) @ R(X, -20), "tail_1": R(Y, 30), "tail_2": R(Y, 30) @ R(X, -20),
+               "tail_3": R(Y, 35) @ R(X, -25)},
 }
 
 
@@ -60,8 +66,9 @@ def _tip(d, deg):
 
 
 def cloth_pose(rg, pose):
-    """Secondary motion the engine's springs would give the cloth chains in a pose (preview only):
-    run = flare out and stream back, turn = trail against the spin. Rotations are in the parent's frame."""
+    """Secondary motion the engine's springs would give the cloth chains and tails in a pose (preview
+    only): run = flare out and stream back, turn = trail against the spin. Rotations are in the parent's
+    frame."""
     names = [n for n, _ in rg["parts"]]
     out = {}
     if pose not in ("run", "turn") or "hips" not in names:  # beasts have their own poses and no cloth
@@ -69,7 +76,7 @@ def cloth_pose(rg, pose):
     piv = np.asarray(rg["pivots"])
     hips = piv[names.index("hips")]
     for i, n in enumerate(names):
-        if not n.startswith("cloth_"):
+        if not n.startswith(("cloth_", "tail_")):
             continue
         o = piv[i] - hips
         o[1] = 0
@@ -87,6 +94,11 @@ def cloth_pose(rg, pose):
             front = "front" in n
             d = back if pose == "run" else -spin
             out[n] = _tip(d, (25 if front else 8) if first else 10)
+        elif n.startswith("tail_"):  # a tail streams out behind a run and swings against a turn
+            if pose == "run":
+                out[n] = R(X, 35 if n == "tail_0" else 12)
+            else:
+                out[n] = R(Y, -25 if n == "tail_0" else -12)
         elif n.startswith(("cloth_scarf", "cloth_hair")):
             d = back if pose == "run" else -spin + back * 0.3
             out[n] = _tip(d, 40 if n.endswith("_0") else 15)
@@ -189,7 +201,7 @@ if __name__ == "__main__":
     rest = "--rest" in args
     args = [a for a in args if a != "--rest"]
     out = args[0] if args else "rig_preview.png"
-    names = args[1:] or ["mara", "tobin", "rook", "lyra", "wolf"]
+    names = args[1:] or ["mara", "tobin", "rook", "lyra", "mika", "ren", "wolf"]
     gen = Generator()
     if rest:
         # zero rotations through the rig transform, framed exactly like preview_characters.py's lineup

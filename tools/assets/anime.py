@@ -868,6 +868,8 @@ class Generator:
                  part=part)
 
         garments(out, v, G, r, head_c)
+        import catfolk  # here, not at the top: catfolk builds on this module
+        catfolk.add(out, r, head_c, ("anime_t15", tint(im[15], "#ffffff")), ("anime_t15", "anime_t5"))
         for e in out.extra:
             used = np.unique(e["idx"])
             remap = np.zeros(len(e["P"]), np.int64)
@@ -999,9 +1001,9 @@ def jaw_target(pos, cheek_y, gonion_y, chin_y, gonion_w=0.86, chin_w=0.012, chin
     return d
 
 
-def recolour_iris(img, color, highlight=True):
+def recolour_iris(img, color, highlight=True, slit=False):
     """Seed-san's faceparts: the two big iris ovals take a new colour (shading kept); optionally drop the
-    painted highlights for a flat, tired stare."""
+    painted highlights for a flat, tired stare. slit: a cat's vertical pupil instead of the painted round one."""
     a = np.asarray(img, np.float32) / 255
     H, W = a.shape[:2]
     yy, xx = np.mgrid[0:H, 0:W] / np.array([H, W])[:, None, None]
@@ -1013,6 +1015,13 @@ def recolour_iris(img, color, highlight=True):
     new = np.clip(c * (0.25 + 1.3 * l), 0, 1)
     if not highlight:
         new = np.minimum(new, c * 0.9)
+    if slit:  # a soft-edged vertical slit down each iris, lens-shaped (widest at the iris centre)
+        k = np.zeros((H, W))
+        for cx in (0.255, 0.745):
+            dy = (yy - 0.45) / 0.2
+            half = 0.028 * np.sqrt(np.clip(1 - dy ** 2, 0, 1))
+            k = np.maximum(k, np.clip(1.5 - np.abs(xx - cx) / np.maximum(half, 1e-4), 0, 1) * (np.abs(dy) < 1))
+        new = new * (1 - k[..., None]) + (c * 0.07) * k[..., None]
     out = np.where(inside[..., None], new, a)
     return Image.fromarray((out * 255).astype(np.uint8))
 
@@ -1079,7 +1088,7 @@ class SeedGenerator:
                 out.emit(P, N, uv, idx, "seed_hair", tint(im[0], "#ffffff"), r["hair"], pr["head_w"], True,
                          preview=tint(im[0], r["hair"]), body_w=pr["body_w"], part=pr["part"])
             elif mat == "eye":
-                eyes = recolour_iris(im[7], r["eyes"], r.get("highlight", True))
+                eyes = recolour_iris(im[7], r["eyes"], r.get("highlight", True), slit=r.get("iris") == "slit")
                 out.emit(P, N, uv, idx, f"{name}_eyes", eyes, "#ffffff", pr["head_w"], False, body_w=pr["body_w"],
                          part=pr["part"])
             elif mat == "huku_bake":
@@ -1156,6 +1165,8 @@ class SeedGenerator:
             out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r.get("shirt", "#f3f0ea"), np.zeros(len(P)), True,
                      part=rig.PART["torso"])
         garments(out, v, G, r, head_c)
+        import catfolk
+        catfolk.add(out, r, head_c, ("seed_hair", tint(im[0], "#ffffff")), ("seed_hair",))
         return out.finish(r.get("height", 1.0))
 
 
@@ -1281,4 +1292,30 @@ RECIPES = {
                       skirt=(0.03, 0.30, "#5a5450"), scarf="#c2401e", hood="#4a4440", arm_down=72, elbow=38,
                       tilt=-10, morph={"Fcl_EYE_Natural": 0.6, "Fcl_MTH_Close": 0.0},
                       face=dict(paint="#c2401e", seed=31)),
+    # ---- catfolk (catfolk.py): the human face and body of the cast, cat eyes, ears and tail ----
+    # playful catgirl: ginger hair, cream ears and tail with orange tabby rings, amber slits, coral top and a
+    # short flared skirt, winking
+    "mika": dict(skin="#f8dcc6", eyes=("#f4b23e", "#a0521a"), brow="#b86a3a", hair="#e39256", top="#e2684a",
+                 bottom="#3a4664", shoes="#6a3a2a", hair_back=False, hair_cut=0.11, skirt=(0.6, 0.27, "#f0e2c4"),
+                 tie="#3a4664", height=0.94, head=1.05, arm_down=58, elbow=26, tilt=7, turn=-12,
+                 iris="slit", ears=True, tail=0.6, fur="#f2dcb4", tabby="#d9843e", fur_tip="#b8642c",
+                 ear_inner="#e7a29a", morph={"Fcl_BRW_Joy": 0.6, "Fcl_MTH_Fun": 0.5, "Fcl_EYE_Joy_R": 0.9}, face=dict(blush=0.8, freckles=True, seed=41)),
+    # cold-weather catgirl: long white-silver hair, white fur mantle, ice-blue coat and long navy skirt,
+    # silver-tipped ears and tail, pale blue slits, composed
+    "yuki": dict(skin="#fbebe4", eyes=("#cde8f8", "#5a88b8"), brow="#c8ced8", hair="#eef1f6", top="#5a7ca6",
+                 bottom="#e6e4de", shoes="#4a3a36", hair_back=True, skirt=(0.12, 0.31, "#2e4468"), mantle="#f4f0ea",
+                 height=1.01, head=0.97, arm_down=66, elbow=34, tilt=-3, turn=8,
+                 iris="slit", ears=True, tail=0.55, fur="#eceff4", fur_tip="#a8b2c2", ear_inner="#dcbcc8",
+                 morph={"Fcl_EYE_Natural": 0.5, "Fcl_MTH_Fun": 0.1}, face=dict(blush=0.35, seed=43)),
+    # quiet catboy: charcoal hair, ears and tail, teal slits, near-black coat with teal piping, half-lidded
+    "ren": dict(base="seed", skin="#efd3c0", eyes="#36b4aa", hair="#38383e", top="#2a2d33", bottom="#23252a",
+                shoes="#1a1a1c", tie="#2f8a84", trim="#5fbab2", shirt="#d6d8da", height=1.03, head=0.98, arm_down=78,
+                tilt=-4, turn=-6, highlight=False, iris="slit", ears=True, tail=0.62, fur="#3a3a40",
+                fur_tip="#222226", ear_inner="#8a6c72", morph={"eye_zitome": 0.35}),
+    # travelling catboy: brown tabby ears and tail, green slits, dusty olive coat under a long sand-coloured
+    # travel surcoat, easy smile
+    "sora": dict(base="seed", skin="#e2b48e", eyes="#5ea84a", hair="#7a5232", top="#6e6444", bottom="#4a3e30",
+                 shoes="#3a2a1c", tie="#a04a2a", trim="#c8a060", shirt="#e2d6bc", height=0.99, head=1.0, arm_down=68,
+                 elbow=12, turn=8, tabard=("#a8946a", "#94805a", 0.36), iris="slit", ears=True, tail=0.55, fur="#8a6040",
+                 tabby="#4a3020", fur_tip="#33241a", ear_inner="#c08878", morph={"Fcl_ALL_Joy": 0.35}),
 }
