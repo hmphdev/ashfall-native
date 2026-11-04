@@ -63,11 +63,11 @@ def cloth_pose(rg, pose):
     """Secondary motion the engine's springs would give the cloth chains in a pose (preview only):
     run = flare out and stream back, turn = trail against the spin. Rotations are in the parent's frame."""
     names = [n for n, _ in rg["parts"]]
+    out = {}
+    if pose not in ("run", "turn") or "hips" not in names:  # beasts have their own poses and no cloth
+        return out
     piv = np.asarray(rg["pivots"])
     hips = piv[names.index("hips")]
-    out = {}
-    if pose not in ("run", "turn"):
-        return out
     for i, n in enumerate(names):
         if not n.startswith("cloth_"):
             continue
@@ -136,12 +136,17 @@ def mark(path, pts, cam_eye, cam_tgt, fov, colours):
     img.save(path)
 
 
+_KEEP = []  # preview_characters.py caches GL textures by id(image): built images must outlive the run
+
+
 def build(gen, n):
     """-> (mesh, draw items, pose table) for a character recipe or a beast."""
     if n in beast.BEASTS:
         mesh, items = beast.BEASTS[n]()
+        _KEEP.append(items)
         return mesh, items, BEAST_POSES
     mesh, _, items = gen.build(n, RECIPES[n])
+    _KEEP.append(items)
     return mesh, items, POSES
 
 
