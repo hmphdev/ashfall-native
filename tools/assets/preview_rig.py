@@ -3,11 +3,13 @@
 beasts idle, run, lunge), rotating its
 parts about their pivots exactly as the engine will (rig.json). Uses preview_characters.py's toon renderer.
 
-    python3 tools/assets/preview_rig.py out.png [names...]       # default: mara tobin rook lyra mika ren wolf
+    python3 tools/assets/preview_rig.py out.png [names...]   # default: mara tobin rook lyra mika ren + the beasts
     python3 tools/assets/preview_rig.py --rest out.png [names...] # every rotation zero, framed like
                                                                   # preview_characters.py (for diffing)
 
-Writes out.png (three-quarter view, pivots marked on the idle copy) and out_side.png (side view).
+Writes out.png (three-quarter view, pivots marked on the idle copy), out_side.png (side view) and
+out_lod.png: per character, full / lod1 / lod2 in the walk pose close up, then as the engine would draw them
+at 20 m and 45 m (960x540 at the landscape FOV, cropped and enlarged 4x so the pixels can be judged).
 Pivot markers: red = parts with a joint cap, yellow = the rest.
 """
 import math
@@ -148,6 +150,19 @@ def mark(path, pts, cam_eye, cam_tgt, fov, colours):
     img.save(path)
 
 
+# wildlife (beast.py): a rest-ish idle and a graze / peck per animal (their part names differ from the wolf's)
+WILD_POSES = {
+    "deer": {"idle": {"head": R(Y, 12) @ R(X, -4), "tail": R(X, -20)},
+             "graze": {"body": R(X, 6), "head": R(X, 108), "legFL": R(X, -8), "shinFL": R(X, 10), "tail": R(X, -10)}},
+    "boar": {"idle": {"head": R(Y, -12)},
+             "graze": {"head": R(X, 35) @ R(Y, 10), "legFL": R(X, -10), "tail": R(Z, 25)}},
+    "rabbit": {"idle": {"head": R(Y, 20)},
+               "graze": {"body": R(X, 25), "head": R(X, 30), "legFL": R(X, -30), "legFR": R(X, -30)}},
+    "crow": {"idle": {"head": R(Y, 30), "tail": R(X, -10)},
+             "graze": {"body": R(X, 45), "head": R(X, 20), "beak": R(X, 10), "tail": R(X, -40),
+                       "wingL": R(Z, 8), "wingR": R(Z, -8)}},
+}
+
 _KEEP = []  # preview_characters.py caches GL textures by id(image): built images must outlive the run
 
 
@@ -156,7 +171,7 @@ def build(gen, n):
     if n in beast.BEASTS:
         mesh, items = beast.BEASTS[n]()
         _KEEP.append(items)
-        return mesh, items, BEAST_POSES
+        return mesh, items, WILD_POSES.get(n, BEAST_POSES)
     mesh, _, items = gen.build(n, RECIPES[n])
     _KEEP.append(items)
     return mesh, items, POSES
@@ -196,12 +211,72 @@ def sheet(gen, names, out):
         print("wrote", f"{base}{suffix}{ext}")
 
 
+def engine_items(mesh, layers):
+    """Draw items straight from engine data (layers by name, vertex colour), with the rig part per vertex."""
+    vp = mesh.rig["vertexPart"]
+    out = []
+    for (v, idx), k in zip(mesh.parts, vp):
+        lname = mesh.layers[v["layer"][0]]
+        img = (Image.fromarray((layers[lname].albedo * 255).astype(np.uint8)) if lname in layers else rig.white())
+        out.append(dict(P=v["p"].astype(np.float64), N=v["n"][:, :3].astype(np.float64) / 127,
+                        UV=v["uv"].astype(np.float64), I=idx, img=img, C=v["c"][:, :3] / 255.0,
+                        outline=bool(v["n"][0, 3]), face=False, part=np.asarray(k)))
+    _KEEP.append(out)
+    return out
+
+
+def lod_sheet(gen, names, out):
+    import lod
+    base, ext = os.path.splitext(out)
+    rows = []
+    for n in names:
+        if n in beast.BEASTS:
+            mesh, _ = beast.BEASTS[n]()
+            layers, table = {}, BEAST_POSES
+        else:
+            mesh, layers, _ = gen.build(n, RECIPES[n])
+            table = POSES
+        pose = table["run" if n in beast.BEASTS else "walk"]
+        tiles = []
+        meshes = [mesh] + lod.lods(mesh)
+        posed = []
+        for m in meshes:
+            its, _ = pose_items(engine_items(m, layers), m.rig, dict(pose, **cloth_pose(m.rig, "walk")))
+            posed.append(its)
+        p = f"{base}_tmp.png"
+        for its in posed:  # close up
+            render([its], p, 300, 400, cam_eye=(1.6, 1.1, 3.2), cam_tgt=(0, 0.75, 0), fov=34)
+            tiles.append(Image.open(p).copy())
+        for dist in (20, 45):  # at distance: the real pixel size, enlarged 4x around the character
+            for its in posed:
+                d = np.array([0.45, 0.12, 0.88])
+                d /= np.linalg.norm(d)
+                eye = np.array([0, 0.8, 0]) + d * dist
+                render([its], p, 960, 540, cam_eye=tuple(eye), cam_tgt=(0, 0.8, 0), fov=62)
+                im = Image.open(p)
+                im = im.crop((480 - 38, 270 - 50, 480 + 37, 270 + 50)).resize((300, 400), Image.NEAREST)
+                tiles.append(im)
+        os.remove(p)
+        row = Image.new("RGB", (300 * len(tiles), 400))
+        for i, t in enumerate(tiles):
+            row.paste(t, (i * 300, 0))
+        dr = ImageDraw.Draw(row)
+        for i, lab in enumerate([f"{m.name} {m.tris()}" for m in meshes] * 3):
+            dr.text((8 + i * 300, 6), lab + ("" if i < 3 else f" @{20 if i < 6 else 45} m"), fill=(255, 255, 255))
+        rows.append(row)
+    img = Image.new("RGB", (rows[0].size[0], 400 * len(rows)))
+    for i, r in enumerate(rows):
+        img.paste(r, (0, i * 400))
+    img.save(f"{base}_lod{ext}")
+    print("wrote", f"{base}_lod{ext}")
+
+
 if __name__ == "__main__":
     args = sys.argv[1:]
     rest = "--rest" in args
     args = [a for a in args if a != "--rest"]
     out = args[0] if args else "rig_preview.png"
-    names = args[1:] or ["mara", "tobin", "rook", "lyra", "mika", "ren", "wolf"]
+    names = args[1:] or ["mara", "tobin", "rook", "lyra", "mika", "ren", "wolf", "deer", "boar", "rabbit", "crow"]
     gen = Generator()
     if rest:
         # zero rotations through the rig transform, framed exactly like preview_characters.py's lineup
@@ -213,3 +288,4 @@ if __name__ == "__main__":
         print("wrote", out)
     else:
         sheet(gen, names, out)
+        lod_sheet(gen, [n for n in names if n in ("mara", "tobin", "mika", "wolf")] or names[:3], out)
