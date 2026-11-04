@@ -503,6 +503,8 @@ class Generator:
                ("rightLowerArm", _rot([0, 1, 0], 18 + r.get("elbow", 0))),
                ("spine", _rot([1, 0, 0], r.get("lean", 0))),
                ("head", _rot([1, 0, 0], r.get("tilt", 0)) @ _rot([0, 1, 0], r.get("turn", 0)) @ np.diag([hs, hs, hs, 1]))]
+        # optional extra rotations applied first, in the base's T-pose (the viewmodel curls fingers this way)
+        ops = [(b, _rot(axis, deg)) for b, axis, deg in r.get("pre_ops", ())] + ops
         G = v.pose(ops)
         morph = r.get("morph", {})
         torso = rig.PART["torso"]

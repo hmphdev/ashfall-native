@@ -8,7 +8,8 @@
 
 Sources: procedural painting (surfaces, vegetation, skies), Poly Haven (CC0 props) and two VRM sample
 bodies for the anime characters (VRM Public License 1.0; Seed-san model by VirtualCast, Inc.). Downloads are cached in tools/assets/.cache.
-Characters are recipes in anime.py; preview them with preview_characters.py.
+Characters are recipes in anime.py; preview them with preview_characters.py (rigs: preview_rig.py).
+First-person viewmodels (vm_sword, vm_axe) come from viewmodel.py; preview them with preview_viewmodel.py.
 
 Biomes pick from this library at runtime and load only the layers they reference, so adding a biome
 means adding entries here (if it needs new assets) plus a biome definition in the engine.
@@ -35,6 +36,7 @@ import biome_surfaces  # noqa: E402
 import biome_vegetation  # noqa: E402
 import textures as T  # noqa: E402
 import rig  # noqa: E402
+import viewmodel  # noqa: E402
 from common import ROOT, Mesh, write_mesh_pak, write_texture_pak  # noqa: E402
 from models import _decimate, import_model  # noqa: E402
 
@@ -149,6 +151,15 @@ def build(only=None):
             print(f"  {lod.name}: {lod.tris()} tris")
             meshes.append(lod)
             layers.update(char_layers)
+
+    print("viewmodels")
+    vm_names = [n for n in viewmodel.WEAPONS if want(n)]
+    if vm_names:
+        gen = gen or anime.Generator()
+        vm_meshes, vm_layers = viewmodel.build(gen, vm_names)
+        meshes += vm_meshes
+        for k, l in vm_layers.items():
+            layers.setdefault(k, l)
 
     # only ship layers some mesh or biome can use (all of them, today), in a stable order
     write_texture_pak(os.path.join(out, "textures.pak"), list(layers.values()))
