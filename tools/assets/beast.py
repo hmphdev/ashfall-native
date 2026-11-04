@@ -6,7 +6,12 @@ the joints: every leg segment starts with a ball the size of the segment above, 
 Space as the characters: metres, standing at the origin on the ground, +Y up, facing +Z (the way the
 generator's characters face), left = +X.
 
-    wolf   body (root): head, tail, legFL -> shinFL -> footFL (and FR, BL, BR)
+    wolf    body (root): head, tail, legFL -> shinFL -> footFL (and FR, BL, BR)          15 parts
+    deer    body: head, tail, legFL -> shinFL (and FR, BL, BR)                          11 parts
+    boar    body: head, tail, legFL -> shinFL (and FR, BL, BR)                          11 parts
+    rabbit  body: head, tail, legFL, legFR, legBL -> footBL, legBR -> footBR             9 parts
+    crow    body: head -> beak, tail, wingL, wingR, legL, legR                           8 parts
+The wildlife is the wolf's language at lower poly (5-10k triangles less): grazers and small game are many.
 """
 import math
 
@@ -54,8 +59,10 @@ def _cone(base, tip, r, seg=8):
 
 
 class _Beast:
-    def __init__(self, name):
+    def __init__(self, name, parts=None):
         self.mesh, self.items, self.vpart = Mesh(name), [], []
+        self.parts = parts or PARTS
+        self.part = {n: i for i, (n, _) in enumerate(self.parts)}
 
     def add(self, P, N, I, part, color, outline=True):
         """color: "fur", a hex string, per-vertex (n, 3) sRGB, or a function of (P, N)."""
@@ -75,10 +82,18 @@ class _Beast:
         UV = np.zeros((len(P), 2)) + 0.5
         self.mesh.add(P, N, UV, I, "anime_white", color=col, rough=1.0, wind=0.0, metal=0.0,
                       outline=1.0 if outline else 0.0)
-        part = np.full(len(P), PART[part], np.uint8)
+        part = np.full(len(P), self.part[part], np.uint8)
         self.vpart.append(part)
         self.items.append(dict(P=P, N=N, UV=UV, I=I, img=rig.white(), C=col, outline=outline, face=False,
                                part=part))
+
+    def finish(self, joints, caps_from=3):
+        piv = np.array([joints[n] for n, _ in self.parts], float)
+        self.mesh.rig = dict(parts=self.parts, pivots=piv, vertexPart=self.vpart,
+                             caps=[(n, None) for n, _ in self.parts[caps_from:]])
+        self.mesh.lod_parts = len(self.mesh.parts)
+        print(f"  {self.mesh.name}: {self.mesh.tris()} tris, {len(self.parts)} parts")
+        return self.mesh, self.items
 
     def blob(self, c, r, part, color="fur", seg=12, outline=True):
         P, N, _, I = ellipsoid(np.asarray(c, float), r, seg, 0)
@@ -152,4 +167,157 @@ def _leg(P, N):
     return _fur(P, N, top=FLANK, side="#a49c96", under=BELLY)
 
 
-BEASTS = {"wolf": wolf}
+# ---------------------------------------------------------------- wildlife
+
+LEG4 = [("body", -1), ("head", 0), ("tail", 0)]
+for _leg in ("FL", "FR", "BL", "BR"):
+    LEG4 += [(f"leg{_leg}", 0), (f"shin{_leg}", len(LEG4))]
+
+
+def _paint(top, side, under):
+    return lambda P, N: _fur(P, N, top=top, side=side, under=under)
+
+
+def deer():
+    """A red deer stag: ~1.05 m at the shoulder, slender legs, white rump, branching antlers."""
+    fur = _paint("#7a4e2e", "#9a6438", "#e6d8c2")
+    leg = _paint("#8a5a34", "#9a6a44", "#d8c8b0")
+    w = _Beast("deer", LEG4)
+    w.blob([0, 1.0, 0.02], [0.17, 0.2, 0.5], "body", fur, 14)
+    w.blob([0, 0.98, 0.32], [0.18, 0.24, 0.2], "body", fur, 12)
+    w.blob([0, 1.0, -0.34], [0.17, 0.18, 0.18], "body", fur, 12)
+    w.blob([0, 0.98, -0.5], [0.1, 0.12, 0.05], "body", "#efe6d6", 8)  # rump patch
+    # the neck goes with the head (pivot at its base), so a graze can reach the ground
+    P, N, _, I = tube([[0, 1.0, 0.34], [0, 1.05, 0.4], [0, 1.22, 0.52], [0, 1.4, 0.6]], [0.11, 0.1, 0.085, 0.07], 10)
+    w.add(P, N, I, "head", fur)
+    w.blob([0, 1.46, 0.66], [0.075, 0.075, 0.11], "head", fur, 12)
+    w.blob([0, 1.4, 0.8], [0.045, 0.045, 0.09], "head", _paint("#9a6438", "#b07a4a", "#e6d8c2"), 10)
+    w.blob([0, 1.39, 0.885], [0.024, 0.02, 0.016], "head", NOSE, 6)
+    for s in (1, -1):
+        P, N, I = _cone([s * 0.05, 1.5, 0.6], [s * 0.15, 1.55, 0.58], 0.035)
+        w.add(P, N, I, "head", "#8a5a34")
+        w.blob([s * 0.055, 1.48, 0.72], [0.013, 0.012, 0.008], "head", NOSE, 6, outline=False)
+        # antlers: a beam sweeping up and back with three tines
+        beam = [[s * 0.04, 1.53, 0.64], [s * 0.12, 1.68, 0.6], [s * 0.2, 1.84, 0.52], [s * 0.24, 1.98, 0.46]]
+        P, N, _, I = tube(beam, [0.016, 0.014, 0.011, 0.007], 6)
+        w.add(P, N, I, "head", "#d8c8a8")
+        for b, tip in ((beam[0], [s * 0.08, 1.6, 0.76]), (beam[1], [s * 0.17, 1.78, 0.7]),
+                       (beam[2], [s * 0.3, 1.94, 0.6])):
+            P, N, _, I = tube([b, tip], [0.01, 0.005], 5)
+            w.add(P, N, I, "head", "#d8c8a8")
+    P, N, _, I = tube([[0, 1.06, -0.5], [0, 1.0, -0.56], [0, 0.94, -0.57]], [0.03, 0.035, 0.02], 7)
+    w.add(P, N, I, "tail", "#7a4e2e")
+    joints = dict(body=[0, 0.98, 0.0], head=[0, 1.04, 0.38], tail=[0, 1.06, -0.5])
+    for s, S in ((1, "L"), (-1, "R")):
+        x = s * 0.1
+        for F, top, knee, hoof, r in (("F", [x, 0.95, 0.34], [x, 0.5, 0.3], [x, 0.03, 0.33], 0.06),
+                                      ("B", [x, 0.98, -0.34], [x, 0.56, -0.26], [x, 0.03, -0.4], 0.075)):
+            w.limb(top, knee, r, 0.035, f"leg{F}{S}", fur)
+            w.limb(knee, hoof, 0.03, 0.02, f"shin{F}{S}", leg, seg=8)
+            w.blob(hoof, [0.024, 0.03, 0.035], f"shin{F}{S}", "#2a2420", 8)
+            joints[f"leg{F}{S}"], joints[f"shin{F}{S}"] = top, knee
+    return w.finish(joints)
+
+
+def boar():
+    """A wild boar: ~0.8 m at the shoulder, heavy forequarters with a bristle crest, short legs, tusks."""
+    fur = _paint("#2e2620", "#4a3c30", "#6a5a4a")
+    w = _Beast("boar", LEG4)
+    w.blob([0, 0.58, 0.0], [0.24, 0.27, 0.5], "body", fur, 14)
+    w.blob([0, 0.62, 0.28], [0.26, 0.3, 0.26], "body", fur, 12)
+    P, N, _, I = tube([[0, 0.84, 0.42], [0, 0.9, 0.2], [0, 0.82, -0.1], [0, 0.72, -0.35]], [0.04, 0.07, 0.05, 0.02],
+                      7)  # the bristle crest along the spine
+    w.add(P, N, I, "body", "#1e1a16")
+    w.blob([0, 0.56, 0.58], [0.16, 0.17, 0.2], "head", fur, 12)
+    P, N, _, I = tube([[0, 0.5, 0.7], [0, 0.45, 0.84]], [0.1, 0.065], 10)
+    w.add(P, N, I, "head", fur)
+    w.blob([0, 0.44, 0.86], [0.066, 0.06, 0.02], "head", "#8a6a62", 10)  # snout disc
+    for s in (1, -1):
+        w.blob([s * 0.025, 0.445, 0.876], [0.01, 0.012, 0.006], "head", NOSE, 6, outline=False)
+        P, N, _, I = tube([[s * 0.06, 0.44, 0.78], [s * 0.1, 0.48, 0.79], [s * 0.1, 0.53, 0.76]], [0.012, 0.009, 0.003],
+                          5)  # tusk
+        w.add(P, N, I, "head", "#efe6d2")
+        P, N, I = _cone([s * 0.1, 0.66, 0.56], [s * 0.17, 0.75, 0.52], 0.04)
+        w.add(P, N, I, "head", "#2e2620")
+        w.blob([s * 0.1, 0.6, 0.7], [0.012, 0.012, 0.008], "head", "#1a1410", 6, outline=False)
+    P, N, _, I = tube([[0, 0.66, -0.48], [0, 0.6, -0.55], [0, 0.5, -0.57]], [0.015, 0.012, 0.01], 5)
+    w.add(P, N, I, "tail", "#2e2620")
+    w.blob([0, 0.49, -0.57], [0.025, 0.04, 0.025], "tail", "#1e1a16", 6)
+    joints = dict(body=[0, 0.58, 0.0], head=[0, 0.62, 0.48], tail=[0, 0.66, -0.48])
+    for s, S in ((1, "L"), (-1, "R")):
+        x = s * 0.13
+        for F, top, knee, hoof, r in (("F", [x, 0.45, 0.32], [x, 0.22, 0.3], [x, 0.03, 0.33], 0.075),
+                                      ("B", [x, 0.48, -0.32], [x, 0.24, -0.3], [x, 0.03, -0.34], 0.085)):
+            w.limb(top, knee, r, 0.05, f"leg{F}{S}", fur, seg=8)
+            w.limb(knee, hoof, 0.045, 0.035, f"shin{F}{S}", fur, seg=8)
+            w.blob(hoof, [0.035, 0.03, 0.045], f"shin{F}{S}", "#1a1410", 8)
+            joints[f"leg{F}{S}"], joints[f"shin{F}{S}"] = top, knee
+    return w.finish(joints)
+
+
+RABBIT = [("body", -1), ("head", 0), ("tail", 0), ("legFL", 0), ("legFR", 0), ("legBL", 0), ("footBL", 5),
+          ("legBR", 0), ("footBR", 7)]
+
+
+def rabbit():
+    """A brown hare-ish rabbit sitting up: ~0.3 m tall at rest, long ears, cotton tail, big hind feet."""
+    fur = _paint("#6e5e4c", "#8a7a66", "#efe8dc")
+    w = _Beast("rabbit", RABBIT)
+    w.blob([0, 0.13, -0.02], [0.085, 0.1, 0.13], "body", fur, 12)
+    w.blob([0, 0.17, 0.07], [0.07, 0.08, 0.07], "body", fur, 10)
+    w.blob([0, 0.24, 0.12], [0.055, 0.055, 0.065], "head", fur, 12)
+    w.blob([0, 0.225, 0.175], [0.025, 0.022, 0.02], "head", _paint("#8a7a66", "#a89884", "#efe8dc"), 8)
+    w.blob([0, 0.232, 0.193], [0.009, 0.007, 0.005], "head", "#c88a8a", 6, outline=False)
+    for s in (1, -1):
+        P, N, _, I = tube([[s * 0.02, 0.28, 0.1], [s * 0.035, 0.36, 0.08], [s * 0.04, 0.42, 0.05]],
+                          [0.018, 0.02, 0.008], 7)  # long ears
+        P[:, 2] = 0.08 + (P[:, 2] - 0.08) * 0.45  # flattened front to back
+        w.add(P, N, I, "head", "#7a6a56")
+        w.blob([s * 0.04, 0.25, 0.15], [0.012, 0.013, 0.008], "head", NOSE, 6, outline=False)
+    w.blob([0, 0.13, -0.15], [0.035, 0.035, 0.03], "tail", "#f2eee6", 8)
+    joints = dict(body=[0, 0.13, 0.0], head=[0, 0.21, 0.1], tail=[0, 0.13, -0.14])
+    for s, S in ((1, "L"), (-1, "R")):
+        x = s * 0.04
+        w.limb([x, 0.12, 0.08], [x, 0.02, 0.1], 0.02, 0.015, f"legF{S}", fur, seg=7)
+        w.blob([x, 0.012, 0.11], [0.016, 0.012, 0.022], f"legF{S}", "#efe8dc", 6)
+        w.blob([s * 0.06, 0.08, -0.05], [0.04, 0.06, 0.07], f"legB{S}", fur, 10)  # haunch
+        w.limb([s * 0.065, 0.03, -0.08], [s * 0.065, 0.015, 0.04], 0.02, 0.016, f"footB{S}", fur, seg=7)
+        joints[f"legF{S}"], joints[f"legB{S}"], joints[f"footB{S}"] = [x, 0.12, 0.08], [s * 0.06, 0.1, -0.03], \
+            [s * 0.065, 0.03, -0.08]
+    return w.finish(joints)
+
+
+CROW = [("body", -1), ("head", 0), ("beak", 1), ("tail", 0), ("wingL", 0), ("wingR", 0), ("legL", 0), ("legR", 0)]
+
+
+def crow():
+    """A carrion crow standing: ~0.45 m beak to tail, folded wings, glossy black with a blue sheen."""
+    gloss = _paint("#2a2c3e", "#1e1c24", "#16151a")
+    w = _Beast("crow", CROW)
+    w.blob([0, 0.19, -0.01], [0.065, 0.07, 0.12], "body", gloss, 12)
+    w.blob([0, 0.215, 0.08], [0.055, 0.06, 0.06], "body", gloss, 10)
+    w.blob([0, 0.27, 0.12], [0.045, 0.045, 0.05], "head", gloss, 10)
+    P, N, _, I = tube([[0, 0.268, 0.16], [0, 0.262, 0.2], [0, 0.255, 0.225]], [0.016, 0.01, 0.002], 6)
+    w.add(P, N, I, "beak", "#2a2a2e")
+    for s in (1, -1):
+        w.blob([s * 0.032, 0.28, 0.14], [0.008, 0.008, 0.006], "head", "#0c0b0e", 6, outline=False)
+        # folded wing: a flattened teardrop along the flank, tips crossing over the tail
+        P, N, _, I = ellipsoid(np.array([s * 0.055, 0.2, -0.03]), [0.018, 0.055, 0.15], 10, 0)
+        P[:, 1] += (P[:, 2] + 0.03) * 0.25
+        w.add(P, N, I, f"wing{'L' if s > 0 else 'R'}", _paint("#30324a", "#1e1c24", "#18171c"))
+        x = s * 0.025
+        P, N, _, I = tube([[x, 0.14, 0.0], [x, 0.075, 0.01], [x, 0.01, 0.02]], [0.007, 0.005, 0.005], 5)
+        w.add(P, N, I, f"leg{'L' if s > 0 else 'R'}", "#26242a")
+        for a in (-0.5, 0, 0.5, math.pi):  # toes
+            d = np.array([math.sin(a), 0, math.cos(a)])
+            P, N, _, I = tube([[x, 0.008, 0.02], [x, 0.006, 0.02] + d * 0.035], [0.004, 0.003], 4)
+            w.add(P, N, I, f"leg{'L' if s > 0 else 'R'}", "#26242a")
+    P, N, _, I = ellipsoid(np.array([0, 0.19, -0.18]), [0.04, 0.012, 0.09], 8, 0)  # tail fan
+    w.add(P, N, I, "tail", gloss)
+    joints = dict(body=[0, 0.19, 0.0], head=[0, 0.25, 0.1], beak=[0, 0.268, 0.16], tail=[0, 0.19, -0.1],
+                  wingL=[0.05, 0.23, 0.08], wingR=[-0.05, 0.23, 0.08], legL=[0.025, 0.14, 0.0],
+                  legR=[-0.025, 0.14, 0.0])
+    return w.finish(joints)
+
+
+BEASTS = {"wolf": wolf, "deer": deer, "boar": boar, "rabbit": rabbit, "crow": crow}
