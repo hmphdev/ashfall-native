@@ -158,7 +158,7 @@ def build(only=None):
         gen = gen or anime.Generator()
         vm_meshes, vm_layers = viewmodel.build(gen, vm_names)
         for m in vm_meshes:
-            meshes += [m] + lod.lods(m)  # no rig: a viewmodel is one rigid piece
+            meshes += [m] + (lod.lods(m) if m.tris() >= lod.MIN_TRIS else [])  # no rig: one rigid piece
         for k, l in vm_layers.items():
             layers.setdefault(k, l)
 

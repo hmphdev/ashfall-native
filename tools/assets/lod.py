@@ -5,7 +5,8 @@
 
 Both decimate every part above 24 triangles, with a budget per part proportional to sqrt(triangles) times a
 layer weight (hair cards and the Seed tunic get more, skin less), so big smooth surfaces take the cut and
-thin shells stay closed; tiny pieces are kept.
+thin shells stay closed; tiny pieces are kept. Meshes under MIN_TRIS (vm_bow_arrow, 84) get no LODs: their
+pieces are already too small to collapse.
 
 Both keep the full mesh's layer list (so the same layer names), and every LOD vertex takes the rig part
 of the original vertex it was copied from, so a LOD's rig.json entry is the full entry's parts, parents
@@ -18,6 +19,7 @@ from models import _decimate
 
 LOD1 = dict(ratio=0.25, keep_below=1200)
 SHARE = {1: 0.36, 2: 0.11}  # what a shared-ratio LOD aims for (below the 40 % / 12 % caps)
+MIN_TRIS = 200  # smaller meshes get no LODs
 KEEP = 24  # parts up to this many triangles are never decimated in a shared-ratio LOD
 
 
@@ -80,15 +82,16 @@ def shared(body, name, share, full, vp):
     share * full (quadric collapse stops short of the target on small, seam-heavy parts, so the first
     guess can miss)."""
     tris = np.array([len(i) // 3 for _, i in body.parts], float)
-    big = tris > KEEP
     want = share * full
+    keep, floor = KEEP, 4
+    big = tris > keep
     # budget per part ~ sqrt(triangles): the big smooth surfaces (hair, skin) take most of the cut, thin
     # garment shells (a skirt, shorts) keep enough to stay closed over what is under them
     root = np.sqrt(np.maximum(tris, 1)) * np.array([_weight(body.layers[v["layer"][0]]) for v, _ in body.parts])
     c = max(want - tris[~big].sum(), 0) / max(root[big].sum(), 1)
     for _ in range(14):
         ratios = np.minimum(c * root / np.maximum(tris, 1), 1.0)
-        m, v = lod_mesh(body, name, keep_below=KEEP, vparts=vp, ratios=list(ratios), floor=4)
+        m, v = lod_mesh(body, name, keep_below=keep, vparts=vp, ratios=list(ratios), floor=floor)
         if m.tris() <= want:
             break
         c *= 0.9 * want / m.tris()
