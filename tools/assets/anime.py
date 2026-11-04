@@ -469,6 +469,166 @@ class _Out:
         return self.mesh, self.layers, self.items
 
 
+# ---------------------------------------------------------------- shared garments (both base bodies)
+
+def _ring_strip(rings, outward, closed=True):
+    """Quads between consecutive rings of points (each ring: (k, 3)); normals from `outward` (k, 3)
+    per ring or one array for all."""
+    P = np.concatenate(rings)
+    N = np.concatenate([outward] * len(rings)) if np.ndim(outward) == 2 and len(outward) == len(rings[0]) else outward
+    k = len(rings[0])
+    I = []
+    for i in range(len(rings) - 1):
+        for j in range(k if closed else k - 1):
+            a, b = i * k + j, i * k + (j + 1) % k
+            I += [a, b, a + k, b, b + k, a + k]
+    return P, np.asarray(N, float), np.zeros((len(P), 2)) + 0.5, np.array(I)
+
+
+def garments(out, v, G, r, face_c):
+    """Optional recipe garments for silhouettes (both bases; nothing here touches existing recipes):
+    hood=colour, mask=colour, helmet=(colour, "kettle" | "crest", crest colour), mantle=colour,
+    tabard=(colour, accent, hem y). Head pieces carry the head weight (they turn with the head) and sit
+    on the head part; the tabard below the hips is two cloth chains (front, back). face_c: the centre the
+    builder shades the face around (the mask is placed from it: hair makes the head's bounds unreliable)."""
+    keys = ("hood", "mask", "helmet", "mantle", "tabard")
+    if not any(r.get(k) for k in keys):
+        return
+    head_id = rig.PART["head"]
+    white = rig.white()
+    head_pts = np.concatenate([it["P"][it["part"] == head_id] for it in out.items])
+    neck = G[v.bones["neck"]][:3, 3]
+    head_pts = head_pts[head_pts[:, 1] > neck[1] + 0.02]
+    lo, hi = head_pts.min(0), head_pts.max(0)
+    hc, hr = (lo + hi) / 2, (hi - lo) / 2
+    sh = abs(G[v.bones["leftUpperArm"]][0, 3])  # shoulder joint half width
+    sh_y = G[v.bones["leftUpperArm"]][1, 3]
+    hips = G[v.bones["hips"]][:3, 3]
+
+    def put(P, N, I, color, part, head_w=0.0, outline=True):
+        UV = np.zeros((len(P), 2)) + 0.5
+        out.emit(np.asarray(P, float), np.asarray(N, float), UV, np.asarray(I), "anime_white", white, color,
+                 np.full(len(P), head_w), outline, part=part)
+
+    def shell(c, rad, keep, seg=20):
+        """Ellipsoid triangles whose centroid direction passes keep(n) (n: unit directions, (m, 3))."""
+        P, N, _, I = ellipsoid(c, rad, seg, 0)
+        tri = I.reshape(-1, 3)
+        n = N[tri].mean(1)
+        n /= np.linalg.norm(n, axis=1, keepdims=True)
+        tri = tri[keep(n)]
+        used = np.unique(tri)
+        remap = np.zeros(len(P), np.int64)
+        remap[used] = np.arange(len(used))
+        return P[used], N[used], remap[tri].reshape(-1)
+
+    if r.get("helmet"):
+        col, style = r["helmet"][0], r["helmet"][1]
+        c = hc + [0, 0.004, 0]
+        rad = hr * 1.07 + 0.006
+        P, N, I = shell(c, rad, lambda n: n[:, 1] > (0.02 if style == "kettle" else -0.08))
+        put(P, N, I, col, head_id, 1.0)
+        if style == "kettle":  # a wide brim at the dome's rim
+            y = c[1] + rad[1] * 0.06
+            ang = np.linspace(0, 2 * math.pi, 33)[:-1]
+            ring = lambda s, dy: np.stack([c[0] + np.sin(ang) * (rad[0] * s), np.full(len(ang), y + dy),
+                                           c[2] + np.cos(ang) * (rad[2] * s)], 1)
+            out_n = np.stack([np.sin(ang), np.zeros(len(ang)), np.cos(ang)], 1)
+            for dy, ny in ((0.004, 1.0), (-0.004, -1.0)):  # top and underside of the brim
+                P, N, UV, I = _ring_strip([ring(0.95, dy), ring(1.55, dy - 0.03)], out_n * 0.3 + [0, ny, 0])
+                put(P, N, I, col, head_id, 1.0, outline=False)  # two thin skins: a hull would show between
+        else:  # a crest running front to back over the top
+            t = np.linspace(-0.45 * math.pi, 1.2 * math.pi, 12)
+            pts = [c + [0, math.sin(a) * rad[1] * 1.12, math.cos(a) * rad[2] * 1.1] for a in t if math.sin(a) > -0.2]
+            P, N, _, I = tube(pts, [0.016] * len(pts), 6)
+            put(P, N, I, r["helmet"][2], head_id, 1.0)
+    if r.get("hood"):
+        c = hc + [0, 0.005, -0.012]
+        rad = hr * 1.12 + 0.012
+        # open for the face (front, between brow and chin) and the neck
+        face = lambda n: (n[:, 2] > 0.32) & (n[:, 1] > -0.62) & (n[:, 1] < 0.5)
+        P, N, I = shell(c, rad, lambda n: ~face(n) & (n[:, 1] > -0.8))
+        put(P, N, I, r["hood"], head_id, 1.0)
+        # capelet from inside the hood's rim down over the shoulders (torso, so the hood can turn over it)
+        ang = np.linspace(0, 2 * math.pi, 29)[:-1]
+        rings = []
+        for t in np.linspace(0, 1, 5):
+            y = c[1] - rad[1] * 0.62 - (c[1] - rad[1] * 0.62 - (sh_y - 0.06)) * t
+            rx = rad[0] * 0.85 + (sh + 0.075 - rad[0] * 0.85) * t ** 0.8
+            rz = rad[2] * 0.8 + (0.135 - rad[2] * 0.8) * t ** 0.8
+            rings.append(np.stack([c[0] + np.sin(ang) * rx, np.full(len(ang), y), neck[2] + np.cos(ang) * rz], 1))
+        out_n = np.stack([np.sin(ang), np.full(len(ang), 0.5), np.cos(ang)], 1)
+        P, N, UV, I = _ring_strip(rings, out_n)
+        put(P, N, I, r["hood"], rig.PART["torso"])
+    if r.get("mask"):
+        # a bandana over nose and mouth, following the head's contour (+6 mm), dipping to the chin in front
+        A = 40
+        ang = np.linspace(0, 2 * math.pi, A + 1)[:-1]
+        c = np.asarray(face_c, float)
+        y_top, y_bot = c[1] - 0.022, c[1] - 0.072
+        band = head_pts[(head_pts[:, 1] > y_bot - 0.02) & (head_pts[:, 1] < y_top + 0.01)]
+        band = band[np.hypot(band[:, 0] - c[0], band[:, 2] - c[2]) < 0.095]  # the face, not the hair around it
+        d = band[:, [0, 2]] - c[[0, 2]]
+        a = np.arctan2(d[:, 0], d[:, 1]) % (2 * math.pi)
+        rr = np.zeros(A)
+        b = (a / (2 * math.pi) * A).astype(int) % A
+        np.maximum.at(rr, b, np.hypot(d[:, 0], d[:, 1]))
+        rr = np.maximum.reduce([np.roll(rr, k) for k in (-1, 0, 1)]) + 0.006
+        dirs = np.stack([np.sin(ang), np.zeros(A), np.cos(ang)], 1)
+        front = np.clip(np.cos(ang), 0, 1)
+        top = c + dirs * rr[:, None]
+        top[:, 1] = y_top
+        bot = c + dirs * (rr + 0.006)[:, None]
+        bot[:, 1] = y_bot - 0.025 * front
+        P, N, UV, I = _ring_strip([top, bot], dirs + [0, 0.05, 0])
+        put(P, N, I, r["mask"], head_id, 1.0)
+    if r.get("mantle"):
+        # a fur ring over the shoulders, fuller at the back
+        ang = np.linspace(0, 2 * math.pi, 25)
+        pts = [[math.sin(a) * (sh + 0.035), sh_y + 0.035 + 0.01 * math.cos(a), neck[2] - 0.01 + math.cos(a) * 0.11]
+               for a in ang]
+        rad = [0.042 + 0.02 * max(-math.cos(a), 0) for a in ang]
+        P, N, _, I = tube(pts, rad, 10)
+        put(P, N, I, r["mantle"], rig.PART["torso"])
+    if r.get("tabard"):
+        col, accent, hem = r["tabard"]
+        pts = out.body_ref[0].data
+        w = 0.105
+        top = neck[1] - 0.05
+        ys = np.linspace(top, hem, 18)
+        zf, zb, f_run, b_run = [], [], -1e9, 1e9
+        for y in ys:
+            near = pts[(np.abs(pts[:, 1] - y) < 0.02) & (np.abs(pts[:, 0]) < w + 0.02)]
+            if len(near):
+                f_run, b_run = max(f_run, near[:, 2].max()), min(b_run, near[:, 2].min())
+            zf.append(f_run + 0.012)
+            zb.append(b_run - 0.012)
+        mid = (hips[1] + hem) / 2
+        ids = {}
+        for side, zs, s in (("front", zf, 1), ("back", zb, -1)):
+            k = int(np.argmin(np.abs(ys - hips[1])))
+            km = int(np.argmin(np.abs(ys - mid)))
+            ids[side] = out.chain(f"cloth_tabard_{side}", "hips", [[0, ys[k], zs[k]], [0, ys[km], zs[km]]], swing=0.6)
+            # above the hips the panel follows the body under it (nearest body vertex, like any garment);
+            # below, the two chain segments
+            row_chain = np.where(ys > hips[1], -1, np.where(ys > mid, ids[side][0], ids[side][1]))
+            for xs, c, dz in ((np.linspace(-w, w, 7), col, 0.0), (np.array([-0.022, 0.022]), accent, 0.003)):
+                rings = [np.stack([xs, np.full(len(xs), y), np.full(len(xs), z + s * dz)], 1) for y, z in zip(ys, zs)]
+                P, N, UV, I = _ring_strip(rings, np.tile([0, 0, s], (len(xs), 1)), closed=False)
+                part = np.repeat(row_chain, len(xs))
+                body = out.body_ref[2][out.body_ref[0].query(P)[1]]
+                put(P, N, I, c, np.where(part < 0, body, part), outline=dz == 0)
+            # a chest band of the accent colour across the front (the faction's mark)
+            if side == "front":
+                yb = ys[(ys < top - 0.05) & (ys > top - 0.12)]
+                if len(yb) >= 2:
+                    xs = np.linspace(-w, w, 7)
+                    rings = [np.stack([xs, np.full(len(xs), y), np.full(len(xs), zf[list(ys).index(y)] + 0.003)], 1)
+                             for y in yb]
+                    P, N, UV, I = _ring_strip(rings, np.tile([0, 0, 1.0], (len(xs), 1)), closed=False)
+                    put(P, N, I, accent, out.body_ref[2][out.body_ref[0].query(P)[1]], outline=False)
+
+
 # ---------------------------------------------------------------- the generator
 
 class Generator:
@@ -707,6 +867,7 @@ class Generator:
             emit(P, np.array(N, float), np.array(UV), np.array(I), img, key, np.zeros(len(P)), True, color=c,
                  part=part)
 
+        garments(out, v, G, r, head_c)
         for e in out.extra:
             used = np.unique(e["idx"])
             remap = np.zeros(len(e["P"]), np.int64)
@@ -928,6 +1089,13 @@ class SeedGenerator:
                 lab = _islands(idx, len(P))
                 tri = idx.reshape(-1, 3)
                 idx = tri[~np.isin(lab[tri[:, 0]], np.unique(lab[hang]))].reshape(-1)
+                if r.get("tabard"):  # the tunic's flaps behind a tabard's lower panels would push through it
+                    hy = G[v.bones["hips"]][1, 3]
+                    skin = cKDTree(np.concatenate([v.skin(q, G, morph)[0] for q in self.prims if q["mat"] == "body_bake"]))
+                    loose = skin.query(P)[0] > 0.015  # the flaps hang off the body; the shorts hug it and stay
+                    under = (np.abs(P[:, 0]) < 0.1) & (P[:, 1] < hy) & (P[:, 1] > r["tabard"][2] - 0.02) & loose
+                    tri = idx.reshape(-1, 3)
+                    idx = tri[~under[tri].all(1)].reshape(-1)
                 out.emit(P, N, uv, idx, f"{name}_clothes", blazer_texture(im[2], pr, r), "#ffffff", pr["head_w"], True,
                          body_w=pr["body_w"], part=pr["part"])
                 front.append(P[np.abs(P[:, 0]) < 0.03])
@@ -987,6 +1155,7 @@ class SeedGenerator:
             P, N, UV, I = tube(pts, [0.009] * len(pts), 6)
             out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r.get("shirt", "#f3f0ea"), np.zeros(len(P)), True,
                      part=rig.PART["torso"])
+        garments(out, v, G, r, head_c)
         return out.finish(r.get("height", 1.0))
 
 
@@ -1074,4 +1243,42 @@ RECIPES = {
                  bottom="#4a4036", shoes="#5a4a3a", hair_back=False, hair_cut=0.08, height=0.9, head=1.08, arm_down=60, elbow=20,
                  tilt=6, turn=12, morph={"Fcl_MTH_Fun": 0.6, "Fcl_EYE_Fun": 0.3},
                  face=dict(blush=0.4, freckles=True, scar=True, seed=14)),
+    # ---- enemies: silhouettes first (hoods, masks, tabards, helmets read at 20 m), faces second ----
+    # bandit, hooded scout: dark leather hood and capelet over a ragged cloak, masked, scarred, grimy
+    "bandit_1": dict(skin="#d9b092", eyes=("#8a6a3a", "#3a2a10"), brow="#2a2018", hair="#2a2018", top="#5a4030",
+                     bottom="#3a3028", shoes="#2a201a", hair_back=False, hair_cut=0.07, height=0.98, head=0.96,
+                     arm_down=70, lean=5, tilt=-6, hood="#3e3226", mask="#2a2420", cloak=("#3d3328", 0.6), blood=0.35,
+                     morph={"Fcl_BRW_Angry": 0.7, "Fcl_EYE_Angry": 0.5}, face=dict(scar=True, blood=0.4, seed=21)),
+    # bandit bruiser: the biggest of them, fur mantle on the shoulders, red bandana, scowl
+    "bandit_2": dict(base="seed", skin="#c08a66", eyes="#5a3a1a", hair="#2a1c16", top="#6a4a30", bottom="#3a3228",
+                     shoes="#2a201a", trim="#4a3420", shirt="#5a4a3a", height=1.08, head=0.95, jaw=0.9, arm_down=64,
+                     elbow=10, lean=4, mantle="#6a5a48", mask="#7a2a20", highlight=False,
+                     morph={"Fcl_BRW_Angry": 0.6, "Fcl_MTH_Angry": 0.3}),
+    # bandit runner: short and wiry, long ponytail, dirty scarf, war-paint smudges, bloodied
+    "bandit_3": dict(skin="#b88a68", eyes=("#c8a040", "#5a3a10"), brow="#1c1814", hair="#3a2a1e", top="#4a4a38",
+                     bottom="#3a3a30", shoes="#2a2620", hair_back=False, hair_cut=0.08, ponytail=0.34, tie="#6a2a20",
+                     scarf="#6a5a3a", height=0.92, head=1.02, arm_down=58, elbow=24, lean=8, turn=-10, blood=0.7,
+                     morph={"Fcl_MTH_Fun": 0.4, "Fcl_EYE_Angry": 0.4},
+                     face=dict(paint="#3a3028", scar=True, blood=0.5, seed=23)),
+    # bandit deserter: hooded, a stolen tabard gone brown with grime, no colours left on it
+    "bandit_4": dict(base="seed", skin="#d6a888", eyes="#6a6a5a", hair="#5a4a38", top="#4a4236", bottom="#33302a",
+                     shoes="#2a221c", trim="#5a5040", shirt="#6a6050", height=1.0, head=0.98, arm_down=72, lean=6,
+                     tilt=-8, hood="#3a3a30", tabard=("#5a4a36", "#3e3426", 0.42), highlight=False,
+                     morph={"eye_zitome": 0.5, "Fcl_BRW_Angry": 0.3}),
+    # city soldier: steel and gold, white tabard with a gold stripe, kettle helmet, upright
+    "soldier_1": dict(base="seed", skin="#e2b898", eyes="#4a6a8a", hair="#5a4030", top="#7a828c", bottom="#3a3c42",
+                      shoes="#2a2624", trim="#d6a845", shirt="#d9d4c8", height=1.03, head=0.97, arm_down=78, lean=-2,
+                      tabard=("#e4e2da", "#d6a845", 0.40), helmet=("#9aa0a8", "kettle"),
+                      morph={"Fcl_BRW_Angry": 0.2}),
+    # rival faction soldier: black and dark red, red tabard with a black stripe, crested dome helmet
+    "soldier_2": dict(base="seed", skin="#d2a07c", eyes="#6a2a2a", hair="#1a1618", top="#1e1a1e", bottom="#26222a",
+                      shoes="#141214", trim="#7a1e22", shirt="#3a3034", height=1.04, head=0.96, jaw=0.5, arm_down=80,
+                      tabard=("#6a1418", "#141214", 0.38), helmet=("#2a2628", "crest", "#9a1e22"), highlight=False,
+                      morph={"Fcl_BRW_Angry": 0.45, "Fcl_EYE_Angry": 0.3}),
+    # ash cultist: pale, ash-grey hooded robe to the ground with an ember-red stole and ember face paint
+    "cultist_1": dict(skin="#f2e6e0", eyes=("#e0602a", "#7a1a0a"), brow="#c8c0b8", hair="#d8d2cc", top="#6a625c",
+                      bottom="#4a4440", shoes="#2a2624", hair_back=False, hair_cut=0.08, height=1.0, head=0.95,
+                      skirt=(0.03, 0.30, "#5a5450"), scarf="#c2401e", hood="#4a4440", arm_down=72, elbow=38,
+                      tilt=-10, morph={"Fcl_EYE_Natural": 0.6, "Fcl_MTH_Close": 0.0},
+                      face=dict(paint="#c2401e", seed=31)),
 }

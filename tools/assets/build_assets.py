@@ -10,6 +10,7 @@ Sources: procedural painting (surfaces, vegetation, skies), Poly Haven (CC0 prop
 bodies for the anime characters (VRM Public License 1.0; Seed-san model by VirtualCast, Inc.). Downloads are cached in tools/assets/.cache.
 Characters are recipes in anime.py; preview them with preview_characters.py (rigs: preview_rig.py).
 First-person viewmodels (vm_sword, vm_axe) come from viewmodel.py; preview them with preview_viewmodel.py.
+Hand-held weapons (wpn_*) come from weapons.py; preview them with preview_weapons.py.
 
 Biomes pick from this library at runtime and load only the layers they reference, so adding a biome
 means adding entries here (if it needs new assets) plus a biome definition in the engine.
@@ -38,6 +39,7 @@ import textures as T  # noqa: E402
 import beast  # noqa: E402
 import rig  # noqa: E402
 import viewmodel  # noqa: E402
+import weapons  # noqa: E402
 from common import ROOT, Mesh, write_mesh_pak, write_texture_pak  # noqa: E402
 from models import _decimate, import_model  # noqa: E402
 
@@ -163,6 +165,14 @@ def build(only=None):
                 o = anime._Out("tmp")
                 o.layer("anime_white", anime.flat("#ffffff"))
                 layers.update(o.layers)
+
+    print("weapons")
+    for m in weapons.build([n for n in weapons.WEAPONS if want(n)]):
+        meshes.append(m)
+        if "anime_white" not in layers:
+            o = anime._Out("tmp")
+            o.layer("anime_white", anime.flat("#ffffff"))
+            layers.update(o.layers)
 
     print("viewmodels")
     vm_names = [n for n in viewmodel.WEAPONS if want(n)]

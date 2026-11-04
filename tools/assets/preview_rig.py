@@ -83,6 +83,10 @@ def cloth_pose(rg, pose):
         elif n.startswith("cloth_coat"):
             d = back + o * 0.3 if pose == "run" else o * 0.3 - spin
             out[n] = _tip(d, 30 if first else 15)
+        elif n.startswith("cloth_tabard"):
+            front = "front" in n
+            d = back if pose == "run" else -spin
+            out[n] = _tip(d, (25 if front else 8) if first else 10)
         elif n.startswith(("cloth_scarf", "cloth_hair")):
             d = back if pose == "run" else -spin + back * 0.3
             out[n] = _tip(d, 40 if n.endswith("_0") else 15)

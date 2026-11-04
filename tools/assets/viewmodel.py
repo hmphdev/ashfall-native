@@ -170,8 +170,9 @@ def _weapon_frame(axis):
     return np.stack([axis, side, np.cross(axis, side)], 1)
 
 
-def sword(mesh, c, axis):
-    ax = _weapon_frame(axis)
+def sword(mesh, c, axis, blade=0.66):
+    """axis: the weapon's direction (thumb side up), or a full frame (along, across the edges, flat)."""
+    ax = _weapon_frame(axis) if np.ndim(axis) == 1 else np.asarray(axis, float)
     up = ax[:, 0]
     # grip (leather), crossguard and pommel (brass), blade (steel)
     P, N, _, I = tube([c - up * 0.07, c + up * 0.06], [0.016, 0.016], 8)
@@ -180,23 +181,24 @@ def sword(mesh, c, axis):
     _add(mesh, P, N, I, "#b08a46")
     P, N, _, I = ellipsoid(c - up * 0.085, [0.024, 0.024, 0.024], 8, 0)
     _add(mesh, P, N, I, "#b08a46")
-    P, N, I = _blade(c + up * 0.082, ax, 0.66, 0.026, 0.006, 0.09)
+    P, N, I = _blade(c + up * 0.082, ax, blade, 0.026, 0.006, 0.09)
     _add(mesh, P, N, I, "#c9ced6")
     # fuller: a thin darker strip down both faces
     for f in (1, -1):
-        P, N, I = _box(c + up * 0.33 + ax[:, 2] * f * 0.0055, ax, [0.22, 0.004, 0.0008])
+        P, N, I = _box(c + up * (0.082 + blade * 0.38) + ax[:, 2] * f * 0.0055, ax, [blade * 0.33, 0.004, 0.0008])
         _add(mesh, P, N, I, "#8f97a3", outline=False)
 
 
-def axe(mesh, c, axis):
-    ax = _weapon_frame(axis)
+def axe(mesh, c, axis, haft=0.5):
+    """haft: how far the wood runs above the grip (the head sits just below its end)."""
+    ax = _weapon_frame(axis) if np.ndim(axis) == 1 else np.asarray(axis, float)
     up, side = ax[:, 0], ax[:, 1]
     # haft (ash wood) through the fist, a leather wrap at the grip, iron head at the top
-    P, N, _, I = tube([c - up * 0.12, c + up * 0.5], [0.017, 0.015], 8)
+    P, N, _, I = tube([c - up * 0.12, c + up * haft], [0.017, 0.015], 8)
     _add(mesh, P, N, I, "#8a6a44")
     P, N, _, I = tube([c - up * 0.06, c + up * 0.06], [0.019, 0.019], 8)
     _add(mesh, P, N, I, "#4a3022")
-    head = c + up * 0.44
+    head = c + up * (haft - 0.06)
     P, N, I = _box(head, ax, [0.045, 0.03, 0.022])  # eye around the haft
     _add(mesh, P, N, I, "#5e6168")
     # the bit: a wedge flaring forward (towards the swing), thin at the edge
