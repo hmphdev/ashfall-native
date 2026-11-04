@@ -15,6 +15,42 @@ on:
       - "tools/verify_rig.py"
 
 jobs:
+  rebuild:
+    # Run from the Actions tab: rebuilds the packs from the recipes and commits them back.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: tools/assets/.cache
+          key: asset-cache-v1
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1-mesa-dri
+          python -m pip install --upgrade pip
+          pip install numpy scipy Pillow trimesh pymeshlab
+      - name: build
+        run: |
+          python tools/assets/build_assets.py
+          python tools/verify_rig.py --assets app/src/main/assets
+      - name: commit
+        run: |
+          git lfs install --local
+          git config user.name "asset-bot"
+          git config user.email "asset-bot@users.noreply.github.com"
+          git add app/src/main/assets
+          if git diff --cached --quiet; then echo "packs already current"; exit 0; fi
+          git commit -m "Rebuild packs from recipes [skip ci]"
+          git push origin HEAD:${{ github.ref_name }}
+
   preview:
     runs-on: ubuntu-latest
     timeout-minutes: 30
