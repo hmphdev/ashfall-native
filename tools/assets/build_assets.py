@@ -4,6 +4,7 @@
   textures.pak   every texture layer (ETC2 RGBA8 sRGB albedo+roughness/opacity, EAC RG11 normal), mipped
   meshes.pak     every mesh in the engine's 32-byte vertex layout, textures referenced by layer name
   sky_<name>.sky equirect skies (ETC2 sRGB) with measured sun direction and sky colours
+  rig.json       rigid-part rigs of the characters (parts, pivots, one part byte per vertex; see rig.py)
 
 Sources: procedural painting (surfaces, vegetation, skies), Poly Haven (CC0 props) and two VRM sample
 bodies for the anime characters (VRM Public License 1.0; Seed-san model by VirtualCast, Inc.). Downloads are cached in tools/assets/.cache.
@@ -17,6 +18,7 @@ means adding entries here (if it needs new assets) plus a biome definition in th
                                                       # tools/assets/.cache/preview, never to the app
 """
 import argparse
+import json
 import os
 import sys
 import time
@@ -32,7 +34,8 @@ import stylized_vegetation  # noqa: E402
 import biome_surfaces  # noqa: E402
 import biome_vegetation  # noqa: E402
 import textures as T  # noqa: E402
-from common import ROOT, write_mesh_pak, write_texture_pak  # noqa: E402
+import rig  # noqa: E402
+from common import ROOT, Mesh, write_mesh_pak, write_texture_pak  # noqa: E402
 from models import _decimate, import_model  # noqa: E402
 
 OUT = os.path.normpath(os.path.join(ROOT, "..", "..", "app", "src", "main", "assets"))
@@ -132,12 +135,17 @@ def build(only=None):
 
     print("characters")
     gen = None
+    rigs = {}
     for name, recipe in anime.RECIPES.items():
         if want(name):
             gen = gen or anime.Generator()
             mesh, char_layers, _ = gen.build(name, recipe)
             meshes.append(mesh)
-            lod = lod_mesh(mesh, f"{name}_lod1")
+            rigs[name] = rig.entry(mesh)
+            # the distant LOD is the character as before: no joint caps (it is drawn static)
+            body = Mesh(name)
+            body.layers, body.parts = mesh.layers, mesh.parts[:mesh.lod_parts]
+            lod = lod_mesh(body, f"{name}_lod1")
             print(f"  {lod.name}: {lod.tris()} tris")
             meshes.append(lod)
             layers.update(char_layers)
@@ -145,6 +153,8 @@ def build(only=None):
     # only ship layers some mesh or biome can use (all of them, today), in a stable order
     write_texture_pak(os.path.join(out, "textures.pak"), list(layers.values()))
     write_mesh_pak(os.path.join(out, "meshes.pak"), meshes)
+    with open(os.path.join(out, "rig.json"), "w") as f:
+        json.dump(rigs, f, separators=(",", ":"))
     print("skies")
     for name, style in SKIES.items():
         if only and not any(o in name or o == "sky" for o in only):

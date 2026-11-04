@@ -18,6 +18,7 @@ import struct
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+import rig
 from common import LAYER_SIZE, Layer, Mesh, fetch
 
 BASE_URL = ("https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/"
@@ -379,9 +380,10 @@ def _subtree_weights(v, bone_names):
 
 
 def _set_body_ref(out, pieces):
-    """pieces: [(posed points, upper-body weights)] of the base body."""
+    """pieces: [(posed points, upper-body weights, rig parts)] of the base body."""
     from scipy.spatial import cKDTree
-    out.body_ref = (cKDTree(np.concatenate([p for p, _ in pieces])), np.concatenate([w for _, w in pieces]))
+    out.body_ref = (cKDTree(np.concatenate([p for p, _, _ in pieces])), np.concatenate([w for _, w, _ in pieces]),
+                    np.concatenate([k for _, _, k in pieces]))
 
 
 class _Out:
@@ -389,7 +391,10 @@ class _Out:
 
     def __init__(self, name):
         self.name, self.mesh, self.layers, self.items = name, Mesh(name), {}, []
-        self.body_ref = None  # (points, upper-body weights) of the base body, for generated pieces
+        self.body_ref = None  # (points, upper-body weights, rig parts) of the base body, for generated pieces
+        self.vpart = []  # rig part per vertex, one array per mesh part (rig.py)
+        self.pivots = None  # rig pivots in generator space
+        self.extra = []  # hidden rig geometry emitted after the LOD split (each has an "emit" callable)
 
     def layer(self, lname, img):
         if lname not in self.layers:
@@ -397,9 +402,11 @@ class _Out:
             self.layers[lname] = Layer(lname, a, np.ones((LAYER_SIZE, LAYER_SIZE), np.float32))
         return lname
 
-    def emit(self, P, N, UV, I, lname, img, color, head_w, outline, face=False, preview=None, body_w=None):
+    def emit(self, P, N, UV, I, lname, img, color, head_w, outline, face=False, preview=None, body_w=None,
+             part=None):
         """color: hex string or per-vertex (n, 3) sRGB array. preview: an already-coloured image for
-        the preview renderer (the engine gets the neutral layer + vertex colour instead)."""
+        the preview renderer (the engine gets the neutral layer + vertex colour instead). part: rig part
+        per vertex (default: the part of the nearest body vertex)."""
         self.layer(lname, img)
         # wind every triangle to face along its normals: back-face culling and the inverted-hull
         # outline both depend on it (the base mesh already is; generated pieces may not be)
@@ -411,20 +418,36 @@ class _Out:
         col = np.asarray(color, float) if np.ndim(color) == 2 else np.tile(np.asarray(hex2(color)), (len(P), 1))
         if body_w is None:  # generated pieces follow the body part they sit on
             body_w = self.body_ref[1][self.body_ref[0].query(P)[1]] if self.body_ref else np.zeros(len(P))
+        if part is None:
+            if self.body_ref:
+                part = self.body_ref[2][self.body_ref[0].query(P)[1]]
+            else:  # nothing to copy from yet: the nearest joint
+                part = np.linalg.norm(P[:, None] - self.pivots[None], axis=2).argmin(1)
+        part = np.broadcast_to(np.asarray(part, np.uint8), (len(P),)).copy()
         self.mesh.add(P, N, UV, I, lname, color=col, rough=1.0, wind=np.clip(head_w, 0, 1),
                       metal=np.clip(body_w, 0, 1), outline=1.0 if outline else 0.0)
+        self.vpart.append(part)
         self.items.append(dict(P=P, N=N, UV=UV, I=I, img=img if preview is None else preview,
-                               C=col if preview is None else np.ones_like(col), outline=outline, face=face))
+                               C=col if preview is None else np.ones_like(col), outline=outline, face=face,
+                               part=part))
 
     def finish(self, height):
         """Scale about the feet, feet on the ground."""
         lo = min(p[0]["p"][:, 1].min() for p in self.mesh.parts)
+        self.mesh.lod_parts = len(self.mesh.parts)
+        for e in self.extra:  # generator space, like everything emitted so far
+            e["emit"]()
         for v_, _ in self.mesh.parts:
             v_["p"][:, 1] -= lo
             v_["p"] *= height
         for it in self.items:
             it["P"] = (it["P"] - [0, lo, 0]) * height
-        print(f"  character {self.name}: {self.mesh.tris()} tris, {len(self.layers)} layers")
+        # rig: pivots scaled like the vertices, then joint caps (kept out of the distant LOD)
+        piv = (self.pivots - [0, lo, 0]) * height
+        caps = rig.add_joint_caps(self, piv)
+        self.mesh.rig = dict(parts=[(n, p) for (n, _, _), p in zip(rig.PARTS, rig.PARENT)], pivots=piv,
+                             vertexPart=self.vpart, caps=caps)
+        print(f"  character {self.name}: {self.mesh.tris()} tris, {len(self.layers)} layers, caps {caps}")
         return self.mesh, self.layers, self.items
 
 
@@ -454,6 +477,9 @@ class Generator:
                 pr["weights"] = body["weights"][nn]
         for pr, w in _subtree_weights(v, ("upperChest", "chest")):
             pr["body_w"] = w
+        nparts = rig.node_parts(v)
+        for pr in v.prims:
+            pr["part"] = rig.prim_parts(v, pr, nparts)
         head_nodes = set(v.subtree(v.bones["head"]))
         self.head_joint = {}
         for pr in v.prims:
@@ -479,6 +505,7 @@ class Generator:
                ("head", _rot([1, 0, 0], r.get("tilt", 0)) @ _rot([0, 1, 0], r.get("turn", 0)) @ np.diag([hs, hs, hs, 1]))]
         G = v.pose(ops)
         morph = r.get("morph", {})
+        torso = rig.PART["torso"]
 
         # textures
         T = {}
@@ -500,13 +527,15 @@ class Generator:
         cloth = tint(tops_white, "#ffffff")  # shared neutral cloth: colour comes from the vertices
 
         out = _Out(name)
+        out.pivots = rig.pivots(v, G)
 
-        def emit(P, N, UV, I, img, key, head_w, outline, smooth_face=False, color="#ffffff", body_w=None):
+        def emit(P, N, UV, I, img, key, head_w, outline, smooth_face=False, color="#ffffff", body_w=None, part=None):
             if isinstance(key, int):
                 lname, limg, color = target(key, img)
-                out.emit(P, N, UV, I, lname, limg, color, head_w, outline, smooth_face, preview=img, body_w=body_w)
+                out.emit(P, N, UV, I, lname, limg, color, head_w, outline, smooth_face, preview=img, body_w=body_w,
+                         part=part)
             else:
-                out.emit(P, N, UV, I, key, img, color, head_w, outline, smooth_face, body_w=body_w)
+                out.emit(P, N, UV, I, key, img, color, head_w, outline, smooth_face, body_w=body_w, part=part)
 
         # Texture sharing: tinted pieces use one neutral (greyscale) base layer shared by every character
         # and take their colour from the vertices; only faces, irises and blood-damaged pieces are unique.
@@ -557,12 +586,20 @@ class Generator:
                 if hem is not None:
                     hc = G[v.bones["hips"]][:3, 3]
                     inside = np.hypot(P[:, 0] - hc[0], P[:, 2] - hc[2]) < 0.15
-                    hidden |= (P[:, 1] > hem + 0.04) & (P[:, 1] < hip_y) & inside
+                    in_skirt = (P[:, 1] > hem + 0.04) & (P[:, 1] < hip_y) & inside & ~hidden
+                    hidden |= in_skirt
+                    # rig: the legs dropped inside the skirt come back as hidden joint geometry, so a
+                    # stride does not leave the shoes floating under the hem (added after the LOD split)
+                    tri = idx.reshape(-1, 3)
+                    legs = tri[hidden[tri].all(1) & in_skirt[tri].any(1)]
+                    if len(legs):
+                        out.extra.append(dict(P=P, N=N, uv=uv, idx=legs.reshape(-1), img=img, key=pr["tex"],
+                                              head_w=pr["head_w"], body_w=pr["body_w"], part=pr["part"]))
                 tri = idx.reshape(-1, 3)
                 idx = tri[~hidden[tri].all(1)].reshape(-1)
             emit(P, N, uv, idx, img, pr["tex"], pr["head_w"], not pr["mat"].startswith(NO_OUTLINE), face,
-                 body_w=pr["body_w"])
-            ref.append((P, pr["body_w"]))
+                 body_w=pr["body_w"], part=pr["part"])
+            ref.append((P, pr["body_w"], pr["part"]))
         _set_body_ref(out, ref)
 
         hair_img = T[15]
@@ -586,17 +623,18 @@ class Generator:
             hem, width, color = r["skirt"]
             hipy = G[v.bones["hips"]][1, 3]
             P, N, UV, I = skirt(hipy + 0.07, hem, 0.15, width, G[v.bones["hips"]][2, 3])
-            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=color)
+            # rigid on the hips: split between the thighs it tears open down the middle when walking
+            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=color, part=rig.PART["hips"])
         if r.get("scarf"):
             nk = G[v.bones["neck"]][:3, 3]
             for k, (dy, rr) in enumerate(((-0.018, 0.016), (0.006, 0.014))):
                 pts = [nk + np.array([math.sin(a) * (0.066 - 0.004 * k), dy + 0.01 * math.cos(a + k),
                                       math.cos(a) * (0.062 - 0.004 * k) + 0.008]) for a in np.linspace(0, 2 * math.pi, 29)]
                 P, N, UV, I = tube(pts, [rr] * len(pts), 8)
-                emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"])
+                emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"], part=torso)
             tail = [nk + np.array([0.035 + 0.004 * t, -0.03 - 0.055 * t, 0.075 + 0.006 * t]) for t in range(6)]
             P, N, UV, I = tube(tail, list(np.linspace(0.015, 0.012, 6)), 8)
-            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"])
+            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"], part=torso)
         if r.get("cloak"):
             # a hooded cloak: a cone from the shoulders, open at the front, down to the knees
             nk = G[v.bones["neck"]][:3, 3]
@@ -620,8 +658,16 @@ class Generator:
                 img, key, c = splatter(tint(tops_white, col), r["blood"], 11), f"{name}_cloak", "#ffffff"
             else:
                 img, key, c = cloth, "anime_cloth", col
-            emit(np.array(P), np.array(N, float), np.array(UV), np.array(I), img, key, np.zeros(len(P)), True, color=c)
+            emit(np.array(P), np.array(N, float), np.array(UV), np.array(I), img, key, np.zeros(len(P)), True, color=c,
+                 part=torso)
 
+        for e in out.extra:
+            used = np.unique(e["idx"])
+            remap = np.zeros(len(e["P"]), np.int64)
+            remap[used] = np.arange(len(used))
+            e["emit"] = lambda e=e, used=used, remap=remap: emit(
+                e["P"][used], e["N"][used], e["uv"][used], remap[e["idx"]], e["img"], e["key"], e["head_w"][used], True,
+                body_w=e["body_w"][used], part=e["part"][used])
         return out.finish(r.get("height", 1.0))
 
 
@@ -779,6 +825,9 @@ class SeedGenerator:
             pr["head_w"] = (pr["weights"] * hj[pr["joints"]]).sum(1) / np.maximum(pr["weights"].sum(1), 1e-8)
         for pr, w in _subtree_weights(v, ("upperChest", "chest")):
             pr["body_w"] = w
+        nparts = rig.node_parts(v)
+        for pr in v.prims:
+            pr["part"] = rig.prim_parts(v, pr, nparts)
         self.prims = [pr for pr in v.prims if pr["mat"] in self.KEEP.get(pr["mesh"], ())]
         for pr in self.prims:
             if pr["mesh"] == "head":
@@ -799,6 +848,7 @@ class SeedGenerator:
         morph = dict(r.get("morph", {}), jaw=r.get("jaw", 0.0))
         im = v.images
         out = _Out(name)
+        out.pivots = rig.pivots(v, G)
         hand_nodes = set(v.subtree(v.bones["leftHand"])) | set(v.subtree(v.bones["rightHand"]))
         hem_y, ankle_y = r.get("trouser_hem", 0.3), 0.085
         skin, legs, shoes = np.array(hex2(r["skin"])), np.array(hex2(r["bottom"])), np.array(hex2(r["shoes"]))
@@ -820,10 +870,11 @@ class SeedGenerator:
             mat, uv, idx = pr["mat"], pr["uv"], pr["idx"]
             if pr["mesh"] == "hair":
                 out.emit(P, N, uv, idx, "seed_hair", tint(im[0], "#ffffff"), r["hair"], pr["head_w"], True,
-                         preview=tint(im[0], r["hair"]), body_w=pr["body_w"])
+                         preview=tint(im[0], r["hair"]), body_w=pr["body_w"], part=pr["part"])
             elif mat == "eye":
                 eyes = recolour_iris(im[7], r["eyes"], r.get("highlight", True))
-                out.emit(P, N, uv, idx, f"{name}_eyes", eyes, "#ffffff", pr["head_w"], False, body_w=pr["body_w"])
+                out.emit(P, N, uv, idx, f"{name}_eyes", eyes, "#ffffff", pr["head_w"], False, body_w=pr["body_w"],
+                         part=pr["part"])
             elif mat == "huku_bake":
                 # the straps hanging off the shorts go (anything weighted to the rope bones)
                 rope_j = {k for k, j in enumerate(pr["skin_joints"]) if "rope" in v.nodes[j].get("name", "")}
@@ -831,7 +882,8 @@ class SeedGenerator:
                 lab = _islands(idx, len(P))
                 tri = idx.reshape(-1, 3)
                 idx = tri[~np.isin(lab[tri[:, 0]], np.unique(lab[hang]))].reshape(-1)
-                out.emit(P, N, uv, idx, f"{name}_clothes", blazer_texture(im[2], pr, r), "#ffffff", pr["head_w"], True, body_w=pr["body_w"])
+                out.emit(P, N, uv, idx, f"{name}_clothes", blazer_texture(im[2], pr, r), "#ffffff", pr["head_w"], True,
+                         body_w=pr["body_w"], part=pr["part"])
                 front.append(P[np.abs(P[:, 0]) < 0.03])
             else:
                 col = np.tile(skin, (len(P), 1))
@@ -867,8 +919,8 @@ class SeedGenerator:
                     tri = idx.reshape(-1, 3)
                     idx = tri[~hidden[tri].all(1)].reshape(-1)
                 out.emit(P, N, uv, idx, "seed_skin", skin_img, col, pr["head_w"], True, face=pr["mesh"] == "head",
-                     body_w=pr["body_w"])
-            ref.append((P, pr["body_w"]))
+                     body_w=pr["body_w"], part=pr["part"])
+            ref.append((P, pr["body_w"], pr["part"]))
         _set_body_ref(out, ref)
         if r.get("tie"):  # a ribbon down the chest from the collar, meeting the tie painted on the blazer
             F = np.concatenate(front)
@@ -880,13 +932,15 @@ class SeedGenerator:
             N = np.tile([0, 0.1, 1.0], (len(P), 1))
             UV = np.array([[0.5 + x * 0.1, k / 8] for k in range(len(ys)) for x in (-1, 1)])
             I = np.array([[2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2] for k in range(len(ys) - 1)]).ravel()
-            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r["tie"], np.zeros(len(P)), True)
+            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r["tie"], np.zeros(len(P)), True,
+                     part=rig.PART["torso"])
             # shirt collar: a ring around the neck base
             nk = G[v.bones["neck"]][:3, 3]
             pts = [nk + np.array([math.sin(a) * 0.056, -0.012 + 0.012 * math.cos(a), math.cos(a) * 0.055 + 0.008])
                    for a in np.linspace(0, 2 * math.pi, 25)]
             P, N, UV, I = tube(pts, [0.009] * len(pts), 6)
-            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r.get("shirt", "#f3f0ea"), np.zeros(len(P)), True)
+            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r.get("shirt", "#f3f0ea"), np.zeros(len(P)), True,
+                     part=rig.PART["torso"])
         return out.finish(r.get("height", 1.0))
 
 
