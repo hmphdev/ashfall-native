@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Preview the rigid-part rigs: each character posed by hand (idle, walk, attack swing), rotating its
+"""Preview the rigid-part rigs: each character posed by hand (idle, walk, attack swing; beasts idle, run,
+lunge), rotating its
 parts about their pivots exactly as the engine will (rig.json). Uses preview_characters.py's toon renderer.
 
-    python3 tools/assets/preview_rig.py out.png [names...]       # default: mara tobin rook
+    python3 tools/assets/preview_rig.py out.png [names...]       # default: mara tobin rook wolf
     python3 tools/assets/preview_rig.py --rest out.png [names...] # every rotation zero, framed like
                                                                   # preview_characters.py (for diffing)
 
@@ -20,6 +21,7 @@ warnings.filterwarnings("ignore")
 import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
+import beast  # noqa: E402
 import rig  # noqa: E402
 from anime import RECIPES, Generator  # noqa: E402
 from preview_characters import look_at, persp, render  # noqa: E402
@@ -40,7 +42,21 @@ POSES = {
                "thigh_L": R(X, -40), "shin_L": R(X, 38), "foot_L": R(X, 4),
                "thigh_R": R(X, 26), "shin_R": R(X, 14), "foot_R": R(X, -12),
                "head": R(Y, 18)},
-    "run": {},  # quadrupeds (task 3)
+}
+
+# quadrupeds: same convention (face +Z, positive about X swings a hanging leg backwards, raises the tail)
+BEAST_POSES = {
+    "idle": {"head": R(Y, 12) @ R(X, 6), "tail": R(X, -8)},
+    "run": {"body": R(X, -4), "head": R(X, -10), "tail": R(X, 35),  # gallop, extended phase
+            "legFL": R(X, -50), "shinFL": R(X, -15), "footFL": R(X, -20),
+            "legFR": R(X, -30), "shinFR": R(X, 15), "footFR": R(X, -10),
+            "legBL": R(X, 45), "shinBL": R(X, -20), "footBL": R(X, 25),
+            "legBR": R(X, 30), "shinBR": R(X, -5), "footBR": R(X, 10)},
+    "lunge": {"body": R(X, -6), "head": R(X, 18) @ R(Y, -8), "tail": R(X, 15),  # going for the throat
+              "legFL": R(X, -60), "shinFL": R(X, 20), "footFL": R(X, -25),
+              "legFR": R(X, -45), "shinFR": R(X, 35), "footFR": R(X, -20),
+              "legBL": R(X, -25), "shinBL": R(X, 30), "footBL": R(X, -10),
+              "legBR": R(X, -10), "shinBR": R(X, 20), "footBR": R(X, -5)},
 }
 
 
@@ -71,20 +87,32 @@ def mark(path, pts, cam_eye, cam_tgt, fov, colours):
     img.save(path)
 
 
-def sheet(gen, names, out, poses=("idle", "walk", "attack")):
+def build(gen, n):
+    """-> (mesh, draw items, pose table) for a character recipe or a beast."""
+    if n in beast.BEASTS:
+        mesh, items = beast.BEASTS[n]()
+        return mesh, items, BEAST_POSES
+    mesh, _, items = gen.build(n, RECIPES[n])
+    return mesh, items, POSES
+
+
+def sheet(gen, names, out):
     base, ext = os.path.splitext(out)
     for view, (eye, tgt, suffix) in {"front": ((2.2, 1.25, 4.6), (0, 0.8, 0), ""),
                                      "side": ((5.2, 1.1, 0.0), (0, 0.8, 0), "_side")}.items():
         tiles = []
         for n in names:
-            mesh, _, items = gen.build(n, RECIPES[n]) if isinstance(n, str) else n
+            mesh, items, table = build(gen, n)
+            poses = list(table)
             rg = mesh.rig
-            capped = {rig.PART[c] for c, _ in rg["caps"]}
+            capped = {[p for p, _ in rg["parts"]].index(c) for c, _ in rg["caps"]}
             chars, marks = [], []
             for i, p in enumerate(poses):
                 # copies side by side along the view's horizontal axis
-                off = np.array([(i - 1) * 0.95, 0, 0]) if view == "front" else np.array([0, 0, (1 - i) * 1.1])
-                its, piv = pose_items(items, rg, POSES[p], off)
+                long = n in beast.BEASTS  # a wolf is longer than it is wide
+                off = (np.array([(i - 1) * (1.0 if long else 0.95), 0, 0]) if view == "front"
+                       else np.array([0, 0, (1 - i) * (1.7 if long else 1.1)]))
+                its, piv = pose_items(items, rg, table[p], off)
                 chars.append(its)
                 if i == 0:
                     marks = piv
@@ -106,7 +134,7 @@ if __name__ == "__main__":
     rest = "--rest" in args
     args = [a for a in args if a != "--rest"]
     out = args[0] if args else "rig_preview.png"
-    names = args[1:] or ["mara", "tobin", "rook"]
+    names = args[1:] or ["mara", "tobin", "rook", "wolf"]
     gen = Generator()
     if rest:
         # zero rotations through the rig transform, framed exactly like preview_characters.py's lineup

@@ -90,6 +90,18 @@ def pivots(v, G):
 
 # ---------------------------------------------------------------- joint caps
 
+_WHITE = []
+
+
+def white():
+    """One shared flat white image: preview_characters.py caches textures by id(), so short-lived
+    images can come back as some other piece's texture once their id is reused."""
+    if not _WHITE:
+        from anime import flat
+        _WHITE.append(flat("#ffffff"))
+    return _WHITE[0]
+
+
 def _sphere(c, r, seg=10):
     P, N, I = [], [], []
     for i in range(seg + 1):
@@ -130,7 +142,6 @@ def add_joint_caps(out, piv, margin=0.8, max_r=0.055):
     distance to the closest triangle of the two parts meeting there, so it is hidden inside the limb at
     rest. Colour is the textured albedo of the nearest surface vertex of those parts (on a flat white
     layer, so the cap never smears a UV atlas)."""
-    from anime import flat
     from scipy.spatial import cKDTree
     mesh = out.mesh
     verts = [v for v, _ in mesh.parts]
@@ -162,7 +173,7 @@ def add_joint_caps(out, piv, margin=0.8, max_r=0.055):
             h, w = a.shape[:2]
             u, vv = allv["uv"][src] % 1.0
             col[j] = a[min(int(vv * h), h - 1), min(int(u * w), w - 1), :3] * allv["c"][src, :3] / 255
-        out.emit(S, SN, np.zeros((len(S), 2)) + 0.5, SI, "anime_white", flat("#ffffff"), col,
+        out.emit(S, SN, np.zeros((len(S), 2)) + 0.5, SI, "anime_white", white(), col,
                  np.zeros(len(S)), False, body_w=allv["c"][nn, 3] / 255, part=np.full(len(S), PART[owner], np.uint8))
         added.append((child, round(float(r), 4)))
     return added

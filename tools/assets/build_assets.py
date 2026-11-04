@@ -35,6 +35,7 @@ import stylized_vegetation  # noqa: E402
 import biome_surfaces  # noqa: E402
 import biome_vegetation  # noqa: E402
 import textures as T  # noqa: E402
+import beast  # noqa: E402
 import rig  # noqa: E402
 import viewmodel  # noqa: E402
 from common import ROOT, Mesh, write_mesh_pak, write_texture_pak  # noqa: E402
@@ -151,6 +152,17 @@ def build(only=None):
             print(f"  {lod.name}: {lod.tris()} tris")
             meshes.append(lod)
             layers.update(char_layers)
+
+    print("beasts")
+    for name, make in beast.BEASTS.items():
+        if want(name):
+            mesh, _ = make()
+            meshes.append(mesh)
+            rigs[name] = rig.entry(mesh)
+            if "anime_white" not in layers:
+                o = anime._Out("tmp")
+                o.layer("anime_white", anime.flat("#ffffff"))
+                layers.update(o.layers)
 
     print("viewmodels")
     vm_names = [n for n in viewmodel.WEAPONS if want(n)]
