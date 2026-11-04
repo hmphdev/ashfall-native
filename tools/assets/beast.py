@@ -170,8 +170,8 @@ def _leg(P, N):
 # ---------------------------------------------------------------- wildlife
 
 LEG4 = [("body", -1), ("head", 0), ("tail", 0)]
-for _leg in ("FL", "FR", "BL", "BR"):
-    LEG4 += [(f"leg{_leg}", 0), (f"shin{_leg}", len(LEG4))]
+for _side in ("FL", "FR", "BL", "BR"):
+    LEG4 += [(f"leg{_side}", 0), (f"shin{_side}", len(LEG4))]
 
 
 def _paint(top, side, under):
