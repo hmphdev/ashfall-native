@@ -1,0 +1,82 @@
+name: assets
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "tools/assets/**"
+      - "app/src/main/assets/**"
+      - "tools/verify_rig.py"
+      - ".github/workflows/assets.yml"
+  pull_request:
+    paths:
+      - "tools/assets/**"
+      - "app/src/main/assets/**"
+      - "tools/verify_rig.py"
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1-mesa-dri
+          python -m pip install --upgrade pip
+          pip install numpy scipy Pillow trimesh moderngl
+      - name: previews
+        run: |
+          mkdir -p out
+          python tools/assets/preview_characters.py out/characters.png
+          python tools/assets/preview_rig.py out/rig.png
+          python tools/assets/preview_weapons.py out/weapons.png
+          python tools/verify_rig.py --assets app/src/main/assets
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: asset-previews
+          path: out
+          if-no-files-found: warn
+
+  headless:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev
+      - name: build
+        run: |
+          cmake -S tools/headless -B build/headless \
+            -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+          cmake --build build/headless -j"$(nproc)"
+      - name: shots
+        run: |
+          mkdir -p out
+          ASH_ASSETS=app/src/main/assets \
+          ASH_SHOTS="@village:0:80:0:0.05:0.4;@city:0:75:0:0.05:0.4;@wastes:0:0:0.4:0.02:0.4;@snowfields:0:0:0:0.02:0.4" \
+            build/headless/headless out 640 400
+          python - <<'PY'
+          from PIL import Image
+          import glob, os
+          for f in glob.glob("out/*.ppm"):
+              Image.open(f).save(f[:-4] + ".png")
+              os.remove(f)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: headless-shots
+          path: out
+          if-no-files-found: warn
