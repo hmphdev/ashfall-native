@@ -137,10 +137,40 @@ def _tri_dist(p, A, B, C):
     return np.where(inside, np.abs(d), np.minimum(np.minimum(seg(A, B), seg(B, C)), seg(C, A)))
 
 
+def _enclosed(c, r, A, B, C, n=320, seed=0):
+    """True if every ray leaving the sphere (c, r) outward hits a triangle (A, B, C) or the ground
+    (y = 0, where the character stands): nothing can see the sphere from outside. Points on the
+    sphere, directions in the outward hemisphere."""
+    rng = np.random.default_rng(seed)
+    d0 = rng.normal(size=(n, 3))
+    d0 /= np.linalg.norm(d0, axis=1, keepdims=True)
+    o = c + d0 * r
+    d = rng.normal(size=(n, 3))
+    d /= np.linalg.norm(d, axis=1, keepdims=True)
+    d = np.where(((d * d0).sum(1) < 0)[:, None], -d, d)
+    d = (d + d0) / np.linalg.norm(d + d0, axis=1, keepdims=True)
+    e1, e2 = B - A, C - A
+    hit = d[:, 1] < -0.05  # downward rays end on the ground (the openings at hems and cuffs face it)
+    for k in range(0, n, 50):  # Moller-Trumbore, rays x triangles in chunks
+        oo, dd = o[k:k + 50, None], d[k:k + 50, None]
+        p = np.cross(dd, e2[None])
+        det = (e1[None] * p).sum(-1)
+        ok = np.abs(det) > 1e-12
+        inv = np.where(ok, 1 / np.where(ok, det, 1), 0)
+        t0 = oo - A[None]
+        u = (t0 * p).sum(-1) * inv
+        q = np.cross(t0, e1[None])
+        v = (dd * q).sum(-1) * inv
+        t = (e2[None] * q).sum(-1) * inv
+        eps = 1e-3  # rays must not slip between two triangles along their shared edge
+        hit[k:k + 50] |= (ok & (u >= -eps) & (v >= -eps) & (u + v <= 1 + eps) & (t > 1e-6)).any(1)
+    return hit.all()
+
+
 def add_joint_caps(out, piv, margin=0.8, max_r=0.055):
     """Adds a cap at each joint in CAPS: a sphere centred on the pivot, its radius `margin` times the
-    distance to the closest triangle of the two parts meeting there, so it is hidden inside the limb at
-    rest. Colour is the textured albedo of the nearest surface vertex of those parts (on a flat white
+    distance to the closest triangle of the two parts meeting there and small enough that no ray from it
+    escapes the character, so it is hidden at rest. Colour is the textured albedo of the nearest surface vertex of those parts (on a flat white
     layer, so the cap never smears a UV atlas)."""
     from scipy.spatial import cKDTree
     mesh = out.mesh
@@ -161,6 +191,12 @@ def add_joint_caps(out, piv, margin=0.8, max_r=0.055):
             continue       # clothing covers it
         d = _tri_dist(c, P[near[:, 0]], P[near[:, 1]], P[near[:, 2]]).min()
         r = min(d * margin, max_r)
+        # hidden at rest from every direction, not just near the surface: clothing can leave openings
+        # (a sleeve seam, a neckline) through which a cap would show. Shrink until enclosed, else drop.
+        around = idx[np.linalg.norm(P[idx].mean(1) - c, axis=1) < 0.35]
+        A, B, C = P[around[:, 0]], P[around[:, 1]], P[around[:, 2]]
+        while r >= 0.008 and not _enclosed(c, r, A, B, C):
+            r *= 0.7
         if r < 0.008:
             continue
         S, SN, SI = _sphere(c, r)
