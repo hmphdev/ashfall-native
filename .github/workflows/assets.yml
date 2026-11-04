@@ -26,7 +26,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
       - name: deps
         run: |
           sudo apt-get update
@@ -52,10 +51,14 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: deps
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev
+          python -m pip install --quiet Pillow
       - name: build
         run: |
           cmake -S tools/headless -B build/headless \
