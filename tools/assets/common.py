@@ -6,6 +6,7 @@ ETC2/EAC compressed texture layers and meshes already in the engine's 32-byte ve
 import json
 import os
 import struct
+import time
 import urllib.request
 
 import numpy as np
@@ -20,17 +21,25 @@ LAYER_SIZE = 512  # every layer in the world texture array is this size (mip 0)
 
 # ---------------------------------------------------------------- downloads
 
-def fetch(url, rel):
+def fetch(url, rel, tries=3):
     """Download url into the cache (once) and return the local path."""
     path = os.path.join(CACHE, rel)
-    if not os.path.exists(path):
+    for attempt in range(tries):
+        if os.path.exists(path):
+            return path
         os.makedirs(os.path.dirname(path), exist_ok=True)
         req = urllib.request.Request(url, headers=UA)
-        with urllib.request.urlopen(req, timeout=120) as r:
-            data = r.read()
-        with open(path + ".part", "wb") as f:
-            f.write(data)
-        os.replace(path + ".part", path)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                data = r.read()
+            with open(path + ".part", "wb") as f:
+                f.write(data)
+            os.replace(path + ".part", path)
+            return path
+        except OSError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(3 * (attempt + 1))  # raw.githubusercontent.com stalls now and then
     return path
 
 
