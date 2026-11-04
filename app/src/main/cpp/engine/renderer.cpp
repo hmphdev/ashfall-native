@@ -220,6 +220,12 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
         dome.add(geoSphere(1.f, 32, 16), Mat4::identity(), Material{});
         skyDome_ = uploadMesh(dome);
     }
+    {
+        MeshBuilder none;
+        tails_ = uploadMesh(none);  // refilled every frame (streamTails)
+        tails_.indexType = GL_UNSIGNED_INT;
+        tailVCap_ = tailICap_ = 0;
+    }
     glGenVertexArrays(1, &particleVao_);
     glBindVertexArray(particleVao_);
     glGenBuffers(1, &particleVbo_);
@@ -455,7 +461,30 @@ void Renderer::drawShadowCaster(GLint modelLoc, const Batch& b, const Mat4& mode
     glDrawElements(GL_TRIANGLES, count < 0 ? b.count : count, b.indexType, (const void*)(intptr_t)(first * isz));
 }
 
+void Renderer::streamTails(const FrameParams& f) {
+    tails_.count = 0;
+    if (!tails_.vao || !f.tailVerts || !f.tailIdx || f.tailIdx->empty()) return;
+    const auto& v = *f.tailVerts;
+    const auto& i = *f.tailIdx;
+    glBindVertexArray(tails_.vao);
+    glBindBuffer(GL_ARRAY_BUFFER, tails_.vbo);
+    if (v.size() > tailVCap_) {
+        tailVCap_ = v.size() + v.size() / 2;
+        glBufferData(GL_ARRAY_BUFFER, tailVCap_ * sizeof(Vertex), nullptr, GL_STREAM_DRAW);
+    }
+    glBufferSubData(GL_ARRAY_BUFFER, 0, v.size() * sizeof(Vertex), v.data());
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tails_.ibo);
+    if (i.size() > tailICap_) {
+        tailICap_ = i.size() + i.size() / 2;
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, tailICap_ * 4, nullptr, GL_STREAM_DRAW);
+    }
+    glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, i.size() * 4, i.data());
+    glBindVertexArray(0);
+    tails_.count = (GLsizei)i.size();
+}
+
 void Renderer::drawCharacters(const FrameParams& f, bool outline) {
+    if (!outline) streamTails(f);
     if (f.people.empty()) return;
     setToon(1.f);
     setOutline(outline ? 0.0011f : 0.f);
@@ -481,7 +510,19 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
         glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, p.breath.m);
         // the light version beyond ~8 m: there the full one is mostly sub-pixel triangles
         bool far = length(wp.pos - f.camPos) > kCharacterLodDistance;
-        drawLit(cur->characters, p.body, mode, far ? wp.lodFirst : wp.first, far ? wp.lodCount : wp.count);
+        // a living tail is drawn below from the streamed batch: leave the static one (the range's end) out
+        uint32_t cut = p.tail ? (far ? wp.lodTailIdx : wp.tailIdx) : 0;
+        drawLit(cur->characters, p.body, mode, far ? wp.lodFirst : wp.first, (far ? wp.lodCount : wp.count) - cut);
+    }
+    if (tails_.count) {
+        // already in world space: every matrix identity (no head weight, no breathing on the tail)
+        const Mat4 id = Mat4::identity();
+        float nm[9];
+        id.normalMatrix(nm);
+        glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, id.m);
+        glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
+        glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, id.m);
+        drawLit(tails_, id, mode);
     }
     setSkin(0);
     setOutline(0.f);

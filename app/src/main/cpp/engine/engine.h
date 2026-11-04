@@ -86,6 +86,12 @@ public:
     // World map pixels (ARGB), `size` x `size`, centred on (x, z).
     std::vector<uint32_t> mapImage(float x, float z, float metresPerPixel, int size);
 
+    // ---- moods (the catfolk's tails show them; tail.h) ----
+    // Sets a person's mood by key (talkTarget()'s first field): 0 neutral, 1 happy, 2 angry, 3 scared; -1
+    // gives them back to the engine (happy when you come to talk, neutral otherwise). Key "*" sets everyone
+    // without a mood of their own.
+    void setMood(const std::string& key, int mood);
+
     // ---- the game: embers and the beacon ----
     // Embers collected so far (bit i = biome i's ember) and whether the beacon burns. The app owns the
     // save; the engine picks embers up as you walk into them and reports them back through embers().
@@ -93,7 +99,9 @@ public:
     int embers() const { return found_.load(); }
 
     // ---- deterministic testing (headless harness) ----
-    void setSynchronous(bool on) { sync_ = on; }  // build chunks on the calling thread, all at once
+    void setSynchronous(bool on) { sync_ = on; }
+    // GL thread: the people in the loaded chunks within `radius` of the camera, "<key>|<mesh>|<x>|<z>|<yaw>" ';'-joined.
+    std::string peopleNear(float radius);  // build chunks on the calling thread, all at once
     void teleport(float x, float z);
     void face(float yaw, float pitch);
     void simulate(int frames, float dt);
@@ -206,6 +214,11 @@ private:
     std::string talkName_, nearbyName_, place_;
     float placeTimer_ = 0;
     std::unordered_map<std::string, Vec3> heads_;  // per person key: smoothed head yaw (x), pitch (y), body turn (z)
+    std::unordered_map<std::string, TailSim> tails_;  // per person key: their tail's rope
+    std::vector<Vertex> tailVerts_;                   // this frame's skinned tails (world space)
+    std::vector<uint32_t> tailIdx_;
+    std::mutex moodMutex_;
+    std::unordered_map<std::string, int> moods_;      // set by the app (setMood)
     float peopleT_ = 0;
     Vec3 camPos_{0, 1.68f, 0};
     float light_[2] = {9, 10}, flicker_ = 0.5f;

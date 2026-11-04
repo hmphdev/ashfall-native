@@ -41,6 +41,7 @@ bool Engine::loadAssets() {
     if (assetsLoaded_) return true;
     auto t0 = std::chrono::steady_clock::now();
     if (!textures_.load("textures.pak") || !meshes_.load("meshes.pak", textures_)) return false;
+    if (!meshes_.loadRigs("rig.json")) ASH_LOGE("rig.json missing or unreadable: tails stay still");
     // every sky some biome uses, in a fixed order
     for (const auto& b : biomes())
         if (std::find(skyNames_.begin(), skyNames_.end(), b.sky) == skyNames_.end()) skyNames_.push_back(b.sky);
@@ -445,6 +446,21 @@ std::string Engine::nearbyPerson() {
     return nearbyName_;
 }
 
+std::string Engine::peopleNear(float radius) {
+    std::string out;
+    char buf[96];
+    for (const auto& kv : chunks_) {
+        if (!kv.second.w) continue;
+        for (const auto& p : kv.second.w->people) {
+            if (std::hypot(p.pos.x - camPos_.x, p.pos.z - camPos_.z) > radius) continue;
+            if (!out.empty()) out += ';';
+            std::snprintf(buf, sizeof buf, "|%.2f|%.2f|%.3f", p.pos.x, p.pos.z, p.yaw);
+            out += p.key + "|" + p.mesh + buf;
+        }
+    }
+    return out;
+}
+
 std::string Engine::structuresNear(float x, float z, float radius) {
     auto g = gen();
     if (!g) return "";
@@ -787,6 +803,12 @@ void Engine::updateGame(float dt) {
         std::lock_guard<std::mutex> lock(talkMutex_);
         place_ = where + "|" + inside + "|" + kind;
     }
+}
+
+void Engine::setMood(const std::string& key, int mood) {
+    std::lock_guard<std::mutex> lock(moodMutex_);
+    if (mood < MOOD_NEUTRAL || mood > MOOD_SCARED) moods_.erase(key);
+    else moods_[key] = mood;
 }
 
 Mat4 Engine::idleSway(float t, float phase) {
@@ -1234,6 +1256,8 @@ FrameParams Engine::frameParams() {
     const float pdt = clampf(t - peopleT_, 0.f, 0.1f);
     peopleT_ = t;
     const bool dlg = dialogueOpen_.load();
+    tailVerts_.clear();
+    tailIdx_.clear();
     forNear(60.f, [&](const World& w) {
         for (size_t i = 0; i < w.people.size(); ++i) {
             const auto& p = w.people[i];
@@ -1267,10 +1291,30 @@ FrameParams Engine::frameParams() {
             o.head = o.body * Mat4::translation({0, p.headPivotY, 0}) * Mat4::rotY(h.x) * Mat4::rotX(h.y + nod) *
                      Mat4::translation({0, -p.headPivotY, 0});
             o.breath = breath(t, p.phase, p.chestPivotY);
+            // a living tail nearby (tail.h); the light version needs its own tail split off to swap it
+            const bool far = d > kCharacterLodDistance;
+            if (p.tail && d < kTailSimDistance && (far ? p.lodTailIdx : p.tailIdx)) {
+                int mood = MOOD_AUTO;
+                {
+                    std::lock_guard<std::mutex> lock(moodMutex_);
+                    auto it = moods_.find(p.key);
+                    if (it == moods_.end()) it = moods_.find("*");
+                    if (it != moods_.end()) mood = it->second;
+                }
+                // left to itself: tail up for whoever comes to talk (cats greet that way), else easy and low
+                if (mood == MOOD_AUTO) mood = talking || (looking && d < 4.f) ? MOOD_HAPPY : MOOD_NEUTRAL;
+                TailSim& ts = tails_[p.key];
+                ts.step(*p.tail, o.body, mood, t);
+                ts.skin(*p.tail, o.body, far ? 1 : 0, tailVerts_, tailIdx_);
+                o.tail = true;
+            }
             f.people.push_back(o);
         }
     });
     if (heads_.size() > 512) heads_.clear();
+    if (tails_.size() > 256) tails_.clear();
+    f.tailVerts = &tailVerts_;
+    f.tailIdx = &tailIdx_;
     for (size_t fi = 0; fi < fires_.size(); ++fi) {
         const auto& fire = fires_[fi];
         FrameParams::FireFx fx;

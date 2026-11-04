@@ -440,14 +440,36 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
     if (!m) { ASH_LOGE("character %s missing from pack", name); return; }
     // kept in local space: the renderer places each person with its own idle (breathing, sway, head)
     Person p;
+    const PakRig* rig = c.meshes.rig(name);
     p.first = (uint32_t)characters.idx.size();
+    uint32_t base = (uint32_t)characters.verts.size();
     appendMesh(characters, *m, Mat4::identity());
     p.count = (uint32_t)characters.idx.size() - p.first;
-    p.lodFirst = p.first, p.lodCount = p.count;
-    if (const PakMesh* lod = c.meshes.find((std::string(name) + "_lod1").c_str())) {
+    if (rig) p.tailIdx = moveTailLast(characters.idx, p.first, p.count, base, *rig);
+    p.lodFirst = p.first, p.lodCount = p.count, p.lodTailIdx = p.tailIdx;
+    const std::string lodName = std::string(name) + "_lod1";
+    const PakMesh* lod = c.meshes.find(lodName.c_str());
+    const PakRig* lodRig = c.meshes.rig(lodName);
+    if (lod) {
         p.lodFirst = (uint32_t)characters.idx.size();
+        base = (uint32_t)characters.verts.size();
         appendMesh(characters, *lod, Mat4::identity());
         p.lodCount = (uint32_t)characters.idx.size() - p.lodFirst;
+        p.lodTailIdx = lodRig ? moveTailLast(characters.idx, p.lodFirst, p.lodCount, base, *lodRig) : 0;
+    }
+    if (rig && p.tailIdx) {
+        // one tail rig per model, shared by every chunk (chunks are built on the worker thread)
+        static std::mutex mu;
+        static std::unordered_map<std::string, std::shared_ptr<const TailRig>> cache;
+        static const MeshPak* cacheOf = nullptr;
+        std::lock_guard<std::mutex> lock(mu);
+        if (cacheOf != &c.meshes) cache.clear(), cacheOf = &c.meshes;
+        auto it = cache.find(name);
+        if (it == cache.end()) it = cache.emplace(name, TailRig::build(*m, *rig, lod, lodRig)).first;
+        p.tail = it->second;
+        if (!p.tail) p.tailIdx = p.lodTailIdx = 0;
+        // without a simulated lod tail the light version draws its static one
+        if (p.tail && !lodRig) p.lodTailIdx = 0;
     }
     p.pos = {x, height(x, z), z};
     p.yaw = yaw;
@@ -542,8 +564,22 @@ void World::makeShrine(BuildContext& c, float x, float z, float rot, int ember) 
     emberPos = {x, y0 + 2.05f, z};
 }
 
+namespace {
+std::mutex gCastMutex;
+std::string gCastOverride;
+}  // namespace
+
+void World::setCastOverride(const std::string& mesh) {
+    std::lock_guard<std::mutex> lock(gCastMutex);
+    gCastOverride = mesh;
+}
+
 std::string World::pickCharacter(const MeshPak& meshes, const std::string& role, uint32_t seed) {
-    // the cast: every character model that has a distance version
+    {
+        std::lock_guard<std::mutex> lock(gCastMutex);
+        if (!gCastOverride.empty() && meshes.find(gCastOverride)) return gCastOverride;
+    }
+    // the cast: every character model that has a distance version (people, not beasts or viewmodels)
     static std::vector<std::string> roster;
     static const MeshPak* rosterOf = nullptr;
     static std::mutex m;
@@ -553,7 +589,13 @@ std::string World::pickCharacter(const MeshPak& meshes, const std::string& role,
             roster.clear();
             for (const auto& pm : meshes.meshes) {
                 const std::string& n = pm.name;
-                if (n.size() > 5 && n.compare(n.size() - 5, 5, "_lod1") == 0) roster.push_back(n.substr(0, n.size() - 5));
+                if (n.size() <= 5 || n.compare(n.size() - 5, 5, "_lod1") != 0) continue;
+                std::string base = n.substr(0, n.size() - 5);
+                // people only: not the first-person viewmodels (vm_*) or animals (a rig without hands)
+                if (base.compare(0, 3, "vm_") == 0) continue;
+                const PakRig* rig = meshes.rig(base);
+                if (rig && rig->find("hand_R") < 0) continue;
+                roster.push_back(base);
             }
             std::sort(roster.begin(), roster.end());
             rosterOf = &meshes;

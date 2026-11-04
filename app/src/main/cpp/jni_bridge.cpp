@@ -43,6 +43,11 @@ ASH_JNI(jintArray, mapImage)(JNIEnv* env, jclass, jfloat x, jfloat z, jfloat mpp
 }
 ASH_JNI(void, setProgress)(JNIEnv*, jclass, jint embers, jboolean beacon) { engine()->setProgress(embers, beacon == JNI_TRUE); }
 ASH_JNI(jint, embers)(JNIEnv*, jclass) { return engine()->embers(); }
+ASH_JNI(void, setMood)(JNIEnv* env, jclass, jstring key, jint mood) {
+    const char* k = env->GetStringUTFChars(key, nullptr);
+    engine()->setMood(k ? k : "", mood);
+    if (k) env->ReleaseStringUTFChars(key, k);
+}
 ASH_JNI(void, setWeather)(JNIEnv*, jclass, jint mode) { engine()->setWeather(mode); }
 ASH_JNI(jfloat, precipitation)(JNIEnv*, jclass) { return engine()->precipitation(); }
 ASH_JNI(void, setSoundEnabled)(JNIEnv*, jclass, jboolean on) { engine()->setSoundEnabled(on == JNI_TRUE); }

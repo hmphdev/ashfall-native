@@ -87,8 +87,12 @@ struct FrameParams {
     struct FireFx { Mat4 ember, flames[3]; };
     std::vector<FireFx> fires;
     // people to draw: which chunk, which of its people, and their pose
-    struct PersonPose { const World* chunk = nullptr; int index = 0; Mat4 body, head, breath; };
+    // tail: their living tail is in tailVerts (so the batch's static one is left out)
+    struct PersonPose { const World* chunk = nullptr; int index = 0; Mat4 body, head, breath; bool tail = false; };
     std::vector<PersonPose> people;
+    // the living tails of the people above, skinned this frame (world space, character vertices)
+    const std::vector<Vertex>* tailVerts = nullptr;
+    const std::vector<uint32_t>* tailIdx = nullptr;
     const std::vector<PointVertex>* particles = nullptr;
     const std::vector<LineVertex>* rain = nullptr;  // streaks, two vertices each
     const std::vector<LineVertex>* creatures = nullptr;  // birds, insects, leaves: flat triangles
@@ -200,6 +204,9 @@ private:
     std::vector<ChunkGpu> chunks_;
     std::vector<ChunkGpu*> order_;  // this frame's chunks, near to far
     Batch ember_, flames_[3], skyDome_;
+    Batch tails_;  // streamed every frame
+    size_t tailVCap_ = 0, tailICap_ = 0;
+    void streamTails(const FrameParams& f);
     GLuint particleVao_ = 0, particleVbo_ = 0;
     size_t particleCap_ = 0;
 

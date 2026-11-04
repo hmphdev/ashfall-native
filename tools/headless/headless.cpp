@@ -11,10 +11,15 @@
 // then offset from there), "@<kind>" (village, city, outpost, ruins, oasis, camp, shrine) by the nearest
 // structure of that kind.
 //
+// ASH_TAIL=<mesh>[:frames[:seconds apart[:distance[:side angle]]]]: finds a person wearing that mesh in the
+// villages and cities near the spawn (everyone picked from the cast wears it) and films them from behind and to the side, `frames` shots
+// (tail_<n>.ppm) `seconds apart` (default 6 x 0.25 s, 2.2 m, 0.9 rad); ASH_MOOD=<0..3> sets everyone's mood.
+//
 // Renders a fixed set of camera shots to <out_dir>/<name>.ppm and prints frame timings.
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -90,6 +95,7 @@ int main(int argc, char** argv) {
     engine.setQuality(argc > 4 ? std::atoi(argv[4]) : ash::QUALITY_BALANCED);
     if (const char* dbg = std::getenv("ASH_DEBUG_FLAGS")) engine.setDebugFlags(std::atoi(dbg));
     if (const char* wx = std::getenv("ASH_WEATHER")) engine.setWeather(std::atoi(wx));  // 1 clear, 2 rain/snow
+    if (const char* mood = std::getenv("ASH_MOOD")) engine.setMood("*", std::atoi(mood));  // tails: 0..3, see tail.h
     ash::AssetSource::setDirectory(std::getenv("ASH_ASSETS") ? std::getenv("ASH_ASSETS") : "app/src/main/assets");
     auto t0 = std::chrono::steady_clock::now();
     if (!engine.onSurfaceCreated()) { std::fprintf(stderr, "engine init failed\n"); return 1; }
@@ -217,6 +223,66 @@ int main(int argc, char** argv) {
                     engine.info().c_str());
         eglTerminate(dpy);
         return 0;
+    }
+    if (const char* tail = std::getenv("ASH_TAIL")) {
+        char mesh[64] = {};
+        int frames = 6;
+        float gap = 0.25f, dist = 2.2f, side = 0.9f;
+        std::sscanf(tail, "%63[^:]:%d:%f:%f:%f", mesh, &frames, &gap, &dist, &side);
+        // the catfolk aren't in the towns' cast: dress the townsfolk in this mesh (chunks rebuilt below)
+        ash::World::setCastOverride(mesh);
+        engine.setSeed(seed + 1);
+        engine.setSeed(seed);
+        // villages and cities near the spawn, nearest first
+        std::vector<ash::Structure> list;
+        gen.structuresNear(spawn.x, spawn.z, 2500, list);
+        std::vector<std::pair<float, ash::Vec3>> towns = {{0.f, {spawn.x, 0, spawn.z}}};
+        for (const auto& s : list)
+            if (s.kind == ash::StructureKind::VILLAGE || s.kind == ash::StructureKind::CITY)
+                towns.push_back({std::hypot(s.x - spawn.x, s.z - spawn.z), {s.x, 0, s.z}});
+        std::sort(towns.begin(), towns.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        bool found = false;
+        std::string seen;
+        for (const auto& t : towns) {
+            engine.teleport(t.second.x, t.second.z);
+            engine.simulate(2, 1.f / 60.f);
+            std::string all = engine.peopleNear(120);
+            seen += all + ";";
+            size_t at = 0;
+            while (at < all.size() && !found) {
+                size_t end = all.find(';', at);
+                std::string item = all.substr(at, end == std::string::npos ? std::string::npos : end - at);
+                at = end == std::string::npos ? all.size() : end + 1;
+                char key[96], m[64];
+                float px, pz, pyaw;
+                if (std::sscanf(item.c_str(), "%95[^|]|%63[^|]|%f|%f|%f", key, m, &px, &pz, &pyaw) != 5 || std::string(m) != mesh) continue;
+                found = true;
+                // behind them and off to one side (they face +z turned by yaw)
+                float a = pyaw + ash::PI + side;
+                float cx = px + std::sin(a) * dist, cz = pz + std::cos(a) * dist;
+                float dx = px - cx, dz = pz - cz;
+                std::printf("%s (%s) at %.1f %.1f, filming from %.1f %.1f\n", key, m, px, pz, cx, cz);
+                engine.teleport(cx, cz);
+                engine.face(std::atan2(-dx, -dz), -0.22f);
+                // a frame drawn for every simulated one, as on the phone (the tails step when drawn)
+                auto run = [&](int n) { for (int k = 0; k < n; ++k) engine.simulate(1, 1.f / 60.f), engine.renderNow(); };
+                run(90);  // settle
+                for (int i = 0; i < frames; ++i) {
+                    run(std::max(1, (int)std::lround(gap * 60)));
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, msaaFbo);
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo);
+                    glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                    glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFbo);
+                    glFinish();
+                    writePpm(out + "/tail_" + std::to_string(i) + ".ppm", W, H);
+                }
+                std::printf("%s\n", engine.frameStats().c_str());
+            }
+            if (found) break;
+        }
+        if (!found) std::printf("nobody wearing %s near the spawn; there are: %s\n", mesh, seen.c_str());
+        eglTerminate(dpy);
+        return found ? 0 : 1;
     }
     for (const Shot& s : shots) {
         if (only && std::string(only).find(s.name) == std::string::npos) continue;
