@@ -284,13 +284,28 @@ class Cumulus:
         self.base_soft = base_soft
         rng = np.random.default_rng(seed)
         hw = width * 0.5
+        # every cloud its own silhouette: an off-centre peak, sometimes a second dome, its own puff sizes
+        # (fine and frothy, or a few big chunks) and its own amount of knobs
+        skew = rng.uniform(-0.35, 0.35)
+        peak = skew * hw
+        twin = rng.random() < 0.4
+        twin_x, twin_h = rng.choice([-1, 1]) * rng.uniform(0.35, 0.6) * hw, rng.uniform(0.5, 0.8)
+        r_lo, r_hi = [(0.12, 0.22), (0.16, 0.30), (0.22, 0.38)][int(rng.integers(3))]
+        knobs = rng.uniform(0.35, 0.8)
+
+        def dome(x, c, half, h):
+            return h * np.clip(1 - np.abs((x - c) / half) ** flat, 0, 1) ** 0.5
 
         def top(x):
-            return height * np.clip(1 - np.abs(x / hw) ** flat, 0, 1) ** 0.5
+            half = hw + (peak if x < peak else -peak)  # each side reaches the cloud's edge
+            t = dome(x, peak, max(half, hw * 0.3), height)
+            if twin:
+                t = max(t, dome(x, twin_x, hw * 0.45, height * twin_h))
+            return t
 
         puffs = []
         # interior fill
-        n_in = max(2, int(math.ceil(width / (height * 0.9))))
+        n_in = max(2, int(math.ceil(width / (height * rng.uniform(0.7, 1.2)))))
         for i in range(n_in):
             x = ((i + 0.5) / n_in * 2 - 1) * hw * 0.8
             t = float(top(x))
@@ -301,14 +316,14 @@ class Cumulus:
         while x < hw * 0.97:
             t = float(top(x))
             prof = t / height
-            r = height * rng.uniform(0.16, 0.30) * (0.55 + 0.45 * prof) * lumpy
+            r = height * rng.uniform(r_lo, r_hi) * (0.55 + 0.45 * prof) * lumpy
             r = max(r, height * 0.1)
             puffs.append((x, max(r * 0.7, t - r * 0.85), r))
             x += r * rng.uniform(1.0, 1.5)
         # small knobs on the upper outline for a crisp, painted silhouette
         extra = []
         for (px, py, r) in puffs[n_in:]:
-            if rng.random() < 0.55 * lumpy:
+            if rng.random() < knobs * lumpy:
                 a = rng.uniform(0.5, 2.6)
                 rr = r * rng.uniform(0.38, 0.55)
                 extra.append((px + math.cos(a) * r * 0.82, py + math.sin(a) * r * 0.82, rr))
@@ -508,7 +523,7 @@ def _fair_clouds(seed, n_low, n_mid, n_strokes, low_w=(18, 30), low_h=(7, 13), m
     for i in range(n_low):
         az = -180 + (i + rng.uniform(0.2, 0.8)) * 360 / n_low
         el, w, h = rng.uniform(3.0, 7.0), rng.uniform(*low_w), rng.uniform(*low_h)
-        cl.append(C(az, el, w, h, seed=seed + i, squash=rng.uniform(0.85, 1.0), lumpy=1.5))
+        cl.append(C(az, el, w, h, seed=seed + i, squash=rng.uniform(0.45, 0.95), lumpy=1.5))
         if h > 8 and rng.random() < 0.7:  # a tower growing out of the top: the classic summer cumulus
             cl.append(C(az + rng.uniform(-0.15, 0.15) * w, el + h * 0.45, w * rng.uniform(0.45, 0.6), h * 0.75,
                         seed=seed + 300 + i, squash=0.95, lumpy=1.6, flat=1.7))
@@ -520,6 +535,7 @@ def _fair_clouds(seed, n_low, n_mid, n_strokes, low_w=(18, 30), low_h=(7, 13), m
         az = -180 + (i + rng.uniform(0, 1)) * 360 / deck
         cl.append(C(az, rng.uniform(7, 12), rng.uniform(20, 30), rng.uniform(4, 6), seed=seed + 100 + i,
                     squash=0.65, flat=3.5, base_soft=1.0))
+        cl[-1].deck = True
     strokes = []
     for i in range(n_strokes):
         strokes.append(Stroke(rng.uniform(-180, 180), rng.uniform(22, 40), rng.uniform(30, 46), rng.uniform(0.9, 1.3),
@@ -553,6 +569,32 @@ def _ember_overcast(col, d, el, sun, st):
     col[:] = mix(col, c, a)
 
 
+def with_satellites(clouds, seed):
+    """2-3 small detached puffs beside each puffy cumulus (not the flat decks), each with its own seed,
+    so a cloud never stands alone in the same shape twice."""
+    rng = np.random.default_rng(seed)
+    out = list(clouds)
+    for k, c in enumerate(clouds):
+        if c.width < 10 or c.squash < 0.5 or getattr(c, "deck", False):
+            continue
+        for j in range(int(rng.integers(2, 4))):
+            side = rng.choice([-1, 1])
+            w = c.width * rng.uniform(0.12, 0.28)
+            out.append(Cumulus(c.az + side * (c.width * 0.5 + w * rng.uniform(0.2, 0.9)),
+                               max(1.5, c.el + rng.uniform(-0.2, 0.6) * c.height),
+                               w, c.height * rng.uniform(0.25, 0.45), seed=seed * 31 + k * 7 + j * 1009 + 1,
+                               squash=rng.uniform(0.45, 0.95), lumpy=rng.uniform(0.9, 1.5)))
+    return out
+
+
+def more_cirrus(strokes, n, seed):
+    """Extra high cirrus strokes (thin, faint, scattered over the upper sky)."""
+    rng = np.random.default_rng(seed)
+    return strokes + [Stroke(rng.uniform(-180, 180), rng.uniform(26, 62), rng.uniform(24, 50), rng.uniform(0.6, 1.1),
+                             angle=rng.uniform(-20, 20), bend=rng.uniform(-0.35, 0.35), seed=seed + i,
+                             n=int(rng.integers(1, 4)), alpha=rng.uniform(0.45, 0.75)) for i in range(n)]
+
+
 def paint_sky(style):
     st = STYLES[style]
     d, el = equirect_dirs()
@@ -565,6 +607,9 @@ def paint_sky(style):
         clouds, strokes = _ember_clouds()
     else:
         clouds, strokes = COMPOSE[style]()
+    if style != "ember":  # ember's sky is a smoke ceiling: its few clouds stay as they are
+        clouds = with_satellites(clouds, sum(map(ord, style)))
+        strokes = more_cirrus(strokes, {"dusk": 4, "murk": 4}.get(style, 6), 4000 + sum(map(ord, style)))
     for s in strokes:
         s.paint(col, d, sun, st)
     # far clouds first so near (big, low) ones overlap them
