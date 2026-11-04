@@ -1304,6 +1304,7 @@ FrameParams Engine::frameParams() {
                 // left to itself: tail up for whoever comes to talk (cats greet that way), else easy and low
                 if (mood == MOOD_AUTO) mood = talking || (looking && d < 4.f) ? MOOD_HAPPY : MOOD_NEUTRAL;
                 TailSim& ts = tails_[p.key];
+                if (!ts.live) ts.side = 12.f * std::sin(p.phase * 7.3f);  // each their own lean
                 ts.step(*p.tail, o.body, mood, t);
                 ts.skin(*p.tail, o.body, far ? 1 : 0, tailVerts_, tailIdx_);
                 o.tail = true;

@@ -11,7 +11,7 @@
 // then offset from there), "@<kind>" (village, city, outpost, ruins, oasis, camp, shrine) by the nearest
 // structure of that kind.
 //
-// ASH_TAIL=<mesh>[:frames[:seconds apart[:distance[:side angle]]]]: finds a person wearing that mesh in the
+// ASH_TAIL=<mesh>[:frames[:seconds apart[:distance[:side angle[:pitch]]]]]: finds a person wearing that mesh in the
 // villages and cities near the spawn (everyone picked from the cast wears it) and films them from behind and to the side, `frames` shots
 // (tail_<n>.ppm) `seconds apart` (default 6 x 0.25 s, 2.2 m, 0.9 rad); ASH_MOOD=<0..3> sets everyone's mood.
 //
@@ -227,8 +227,8 @@ int main(int argc, char** argv) {
     if (const char* tail = std::getenv("ASH_TAIL")) {
         char mesh[64] = {};
         int frames = 6;
-        float gap = 0.25f, dist = 2.2f, side = 0.9f;
-        std::sscanf(tail, "%63[^:]:%d:%f:%f:%f", mesh, &frames, &gap, &dist, &side);
+        float gap = 0.25f, dist = 2.2f, side = 0.9f, pitch = -0.22f;
+        std::sscanf(tail, "%63[^:]:%d:%f:%f:%f:%f", mesh, &frames, &gap, &dist, &side, &pitch);
         // the catfolk aren't in the towns' cast: dress the townsfolk in this mesh (chunks rebuilt below)
         ash::World::setCastOverride(mesh);
         engine.setSeed(seed + 1);
@@ -263,7 +263,7 @@ int main(int argc, char** argv) {
                 float dx = px - cx, dz = pz - cz;
                 std::printf("%s (%s) at %.1f %.1f, filming from %.1f %.1f\n", key, m, px, pz, cx, cz);
                 engine.teleport(cx, cz);
-                engine.face(std::atan2(-dx, -dz), -0.22f);
+                engine.face(std::atan2(-dx, -dz), pitch);
                 // a frame drawn for every simulated one, as on the phone (the tails step when drawn)
                 auto run = [&](int n) { for (int k = 0; k < n; ++k) engine.simulate(1, 1.f / 60.f), engine.renderNow(); };
                 run(90);  // settle

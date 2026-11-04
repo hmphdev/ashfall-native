@@ -11,15 +11,17 @@ namespace {
 
 constexpr float kStep = 1.f / 60.f;
 constexpr float kDeg = PI / 180.f;
+constexpr int kSegs = TailRig::kSegs, kDense = TailRig::kDense, kSamples = TailRig::kSamples;
 
-struct Shape { float base, curl, stiff, puff, wagAmp, wagSpeed; };
-// base / curl: the bend of segment i is base + curl * s^2, s = (i + 1) / segments, in degrees above
-// straight back (90 = up, -90 = down); stiff: the pull towards it per 60 Hz step; wagSpeed in rad/s
+struct Shape { float keys[TailSim::kKeys], stiff, puff, wagAmp, wagSpeed; };
+// keys: the bend of the tail at s = 0, 1/4, 1/2, 3/4, 1 of its length, in degrees above straight back
+// (90 = up, -90 = down, past -90 curls forward under); stiff: the pull towards it per 60 Hz step;
+// wagAmp in degrees at the tip, wagSpeed in rad/s
 const Shape kShapes[4] = {
-    {-55, 85, 0.06f, 1.0f, 5, 1.6f},     // neutral
-    {15, 95, 0.09f, 1.0f, 8, 2.2f},      // happy
-    {-20, 5, 0.22f, 1.3f, 28, 7.0f},     // angry
-    {-80, -15, 0.28f, 1.42f, 1.5f, 24},  // scared
+    {{-10, -50, -76, -70, -32}, 0.06f, 1.0f, 5, 1.6f},       // neutral: out of the back, hanging, a J at the tip
+    {{25, 70, 96, 128, 170}, 0.09f, 1.0f, 8, 2.2f},          // happy: up, the tip hooked over
+    {{-6, -20, -28, -30, -26}, 0.22f, 1.3f, 28, 7.0f},       // angry: low and straight, lashing
+    {{-40, -86, -102, -108, -104}, 0.28f, 1.42f, 1.5f, 24},  // scared: down and tucked under
 };
 
 // m is a rotation + translation (the character transform): its inverse is the transpose
@@ -33,27 +35,46 @@ Mat4 rigidInverse(const Mat4& m) {
     return r;
 }
 
-// the rotation taking unit vector a onto unit vector b (shortest arc), row-major 3x3
-struct Rot { float m[9]; Vec3 operator*(Vec3 v) const {
-    return {m[0] * v.x + m[1] * v.y + m[2] * v.z, m[3] * v.x + m[4] * v.y + m[5] * v.z, m[6] * v.x + m[7] * v.y + m[8] * v.z}; } };
-Rot arc(Vec3 a, Vec3 b) {
-    Vec3 v = cross(a, b);
+// rotates v by the shortest arc taking unit vector a onto unit vector b
+Vec3 arcRotate(Vec3 a, Vec3 b, Vec3 v) {
+    Vec3 axis = cross(a, b);
     float c = dot(a, b);
-    Rot r{{1, 0, 0, 0, 1, 0, 0, 0, 1}};
-    if (c < -0.9999f) {  // opposite: half a turn about any perpendicular
+    if (c > 0.99999f) return v;
+    if (c < -0.9999f) {  // opposite: half a turn about a perpendicular
         Vec3 p = normalize(std::fabs(a.x) < 0.9f ? cross(a, {1, 0, 0}) : cross(a, {0, 1, 0}));
-        float m[9] = {2 * p.x * p.x - 1, 2 * p.x * p.y, 2 * p.x * p.z, 2 * p.y * p.x, 2 * p.y * p.y - 1, 2 * p.y * p.z,
-                      2 * p.z * p.x, 2 * p.z * p.y, 2 * p.z * p.z - 1};
-        std::memcpy(r.m, m, sizeof m);
-        return r;
+        return p * (2 * dot(p, v)) - v;
     }
-    float k = 1.f / (1.f + c);
-    // R = I + [v]x + [v]x^2 / (1 + c)
-    float m[9] = {1 - k * (v.y * v.y + v.z * v.z), -v.z + k * v.x * v.y, v.y + k * v.x * v.z,
-                  v.z + k * v.x * v.y, 1 - k * (v.x * v.x + v.z * v.z), -v.x + k * v.y * v.z,
-                  -v.y + k * v.x * v.z, v.x + k * v.y * v.z, 1 - k * (v.x * v.x + v.y * v.y)};
-    std::memcpy(r.m, m, sizeof m);
-    return r;
+    // Rodrigues with the unnormalised axis: v + axis x v + axis x (axis x v) / (1 + c)
+    Vec3 av = cross(axis, v);
+    return v + av + cross(axis, av) * (1.f / (1.f + c));
+}
+
+// A Catmull-Rom curve through pts[0..n], ends extrapolated; kSamples samples per segment, n * kSamples + 1.
+void curve(const Vec3* pts, int n, Vec3* out) {
+    auto P = [&](int i) {
+        if (i < 0) return pts[0] * 2.f - pts[1];
+        if (i > n) return pts[n] * 2.f - pts[n - 1];
+        return pts[i];
+    };
+    for (int s = 0; s < n; ++s) {
+        Vec3 a = P(s - 1), b = P(s), c = P(s + 1), d = P(s + 2);
+        for (int k = 0; k < kSamples; ++k) {
+            float t = (float)k / kSamples, t2 = t * t, t3 = t2 * t;
+            out[s * kSamples + k] = (b * 2.f + (c - a) * t + (a * 2.f - b * 5.f + c * 4.f - d) * t2 +
+                                     (b * 3.f - a - c * 3.f + d) * t3) * 0.5f;
+        }
+    }
+    out[n * kSamples] = pts[n];
+}
+
+// Tangents and parallel-transported normals along a dense curve; the first normal is n0 (made perpendicular).
+void frames(const Vec3* c, int n, Vec3 n0, Vec3* T, Vec3* N) {
+    for (int i = 0; i <= n; ++i) T[i] = normalize(c[std::min(i + 1, n)] - c[std::max(i - 1, 0)]);
+    N[0] = normalize(n0 - T[0] * dot(n0, T[0]));
+    for (int i = 1; i <= n; ++i) {
+        Vec3 m = arcRotate(T[i - 1], T[i], N[i - 1]);
+        N[i] = normalize(m - T[i] * dot(m, T[i]));
+    }
 }
 
 int tailIndex(const std::string& name) {
@@ -69,17 +90,36 @@ bool looseHull(const std::string& n) {
            n.compare(0, 7, "forearm") == 0 || n.compare(0, 4, "hand") == 0;
 }
 
-void extract(const PakMesh& m, const PakRig& rig, const std::vector<int>& segOf, TailRig::Skin& out) {
+// the tail triangles of a mesh, and where each of their vertices rides on the rest curve
+void extract(const PakMesh& m, const PakRig& rig, const std::vector<bool>& tail, const Vec3* dense,
+             const Vec3* T, const Vec3* N, TailRig::Skin& out) {
     std::vector<int> remap(m.verts.size(), -1);
-    auto seg = [&](uint32_t v) { return segOf[rig.vertexPart[v]]; };
     for (size_t i = 0; i + 2 < m.idx.size(); i += 3) {
         uint32_t a = m.idx[i], b = m.idx[i + 1], c = m.idx[i + 2];
-        if (seg(a) < 0 || seg(b) < 0 || seg(c) < 0) continue;
+        if (!tail[rig.vertexPart[a]] || !tail[rig.vertexPart[b]] || !tail[rig.vertexPart[c]]) continue;
         for (uint32_t v : {a, b, c}) {
             if (remap[v] < 0) {
                 remap[v] = (int)out.verts.size();
-                out.verts.push_back(m.verts[v]);
-                out.seg.push_back((uint8_t)seg(v));
+                const Vertex& x = m.verts[v];
+                Vec3 p{x.px, x.py, x.pz};
+                // the nearest point on the dense polyline
+                float best = 1e9f;
+                TailRig::Ride r{0, 0, {}, {}};
+                for (int k = 0; k < kDense; ++k) {
+                    Vec3 d = dense[k + 1] - dense[k];
+                    float t = clampf(dot(p - dense[k], d) / std::max(dot(d, d), 1e-12f), 0, 1);
+                    float e = length(p - (dense[k] + d * t));
+                    if (e < best) best = e, r.at = (uint16_t)k, r.frac = t;
+                }
+                Vec3 at = lerp(dense[r.at], dense[r.at + 1], r.frac);
+                Vec3 t = normalize(lerp(T[r.at], T[r.at + 1], r.frac)), n = N[r.at];
+                n = normalize(n - t * dot(n, t));
+                Vec3 bn = cross(t, n);
+                Vec3 off = p - at, nrm{x.nx / 127.f, x.ny / 127.f, x.nz / 127.f};
+                r.off = {dot(off, t), dot(off, n), dot(off, bn)};
+                r.nrm = {dot(nrm, t), dot(nrm, n), dot(nrm, bn)};
+                out.verts.push_back(x);
+                out.ride.push_back(r);
             }
             out.idx.push_back((uint32_t)remap[v]);
         }
@@ -111,50 +151,61 @@ uint32_t moveTailLast(std::vector<uint32_t>& idx, uint32_t first, uint32_t count
 
 std::shared_ptr<const TailRig> TailRig::build(const PakMesh& full, const PakRig& rig, const PakMesh* lod,
                                               const PakRig* lodRig) {
-    // the chain: tail_0 .. tail_n, each the child of the one before
-    std::vector<int> segOf(rig.parts.size(), -1), partOf;
+    // the chain: tail_0 .. tail_n
+    std::vector<int> partOf;
     for (size_t i = 0; i < rig.parts.size(); ++i) {
         int n = tailIndex(rig.parts[i].name);
-        if (n < 0 || n >= kMaxSeg) continue;
-        segOf[i] = n;
+        if (n < 0 || n > 16) continue;
         if ((int)partOf.size() <= n) partOf.resize(n + 1, -1);
         partOf[n] = (int)i;
     }
-    if (partOf.empty() || std::find(partOf.begin(), partOf.end(), -1) != partOf.end()) return nullptr;
+    if (partOf.size() < 2 || std::find(partOf.begin(), partOf.end(), -1) != partOf.end()) return nullptr;
+    const std::vector<bool> tail = tailParts(rig);
     auto r = std::make_shared<TailRig>();
-    r->segs = (int)partOf.size();
-    for (int s = 0; s < r->segs; ++s) r->joint[s] = rig.parts[partOf[s]].pivot;
     if (rig.parts[partOf[0]].swing >= 0) r->swing = rig.parts[partOf[0]].swing;
-    // the tip: the last segment's vertex farthest from its pivot
-    const int last = r->segs - 1;
+    // the rig's joints and the tip (the last part's vertex farthest from its pivot) give the centreline
+    std::vector<Vec3> joints;
+    for (int p : partOf) joints.push_back(rig.parts[p].pivot);
     float far = 0;
-    Vec3 tip = r->joint[last];
+    Vec3 tip = joints.back();
     for (size_t v = 0; v < full.verts.size(); ++v) {
-        if (segOf[rig.vertexPart[v]] != last) continue;
+        if (rig.vertexPart[v] != partOf.back()) continue;
         Vec3 p{full.verts[v].px, full.verts[v].py, full.verts[v].pz};
-        float d = length(p - r->joint[last]);
-        if (d > far) far = d, tip = p;
+        if (length(p - joints.back()) > far) far = length(p - joints.back()), tip = p;
     }
-    r->joint[r->segs] = tip;
-    for (int s = 0; s < r->segs; ++s) r->len[s] = std::max(length(r->joint[s + 1] - r->joint[s]), 0.01f);
-
-    extract(full, rig, segOf, r->skin[0]);
+    joints.push_back(tip);
+    // resample it into the rope: kSegs equal lengths along a smooth curve through the joints
+    const int nj = (int)joints.size() - 1;
+    std::vector<Vec3> fine(nj * kSamples + 1);
+    curve(joints.data(), nj, fine.data());
+    std::vector<float> arc(fine.size(), 0.f);
+    for (size_t i = 1; i < fine.size(); ++i) arc[i] = arc[i - 1] + length(fine[i] - fine[i - 1]);
+    for (int j = 0; j <= kSegs; ++j) {
+        float want = arc.back() * j / kSegs;
+        size_t k = std::lower_bound(arc.begin(), arc.end(), want) - arc.begin();
+        if (k == 0) { r->rest[j] = fine[0]; continue; }
+        k = std::min(k, fine.size() - 1);
+        float t = (want - arc[k - 1]) / std::max(arc[k] - arc[k - 1], 1e-9f);
+        r->rest[j] = lerp(fine[k - 1], fine[k], clampf(t, 0, 1));
+    }
+    for (int s = 0; s < kSegs; ++s) r->len[s] = std::max(length(r->rest[s + 1] - r->rest[s]), 0.005f);
+    // the rest curve the skin rides on (sampled exactly as the live one will be)
+    Vec3 dense[kDense + 1], T[kDense + 1], N[kDense + 1];
+    curve(r->rest, kSegs, dense);
+    frames(dense, kDense, {1, 0, 0}, T, N);
+    r->rootT = T[0], r->rootN = N[0];
+    extract(full, rig, tail, dense, T, N, r->skin[0]);
     if (r->skin[0].idx.empty()) return nullptr;
     r->skin[1] = r->skin[0];
     if (lod && lodRig && lodRig->parts.size() == rig.parts.size()) {
         TailRig::Skin s;
-        extract(*lod, *lodRig, segOf, s);
+        extract(*lod, *lodRig, tail, dense, T, N, s);
         if (!s.idx.empty()) r->skin[1] = std::move(s);
     }
-    // thickness: the mean distance of the tail's vertices from their segment's axis
+    // thickness: the mean distance of the tail's vertices from the centreline
     double sum = 0;
-    for (size_t i = 0; i < r->skin[0].verts.size(); ++i) {
-        const Vertex& v = r->skin[0].verts[i];
-        int s = r->skin[0].seg[i];
-        Vec3 a = r->joint[s], d = normalize(r->joint[s + 1] - a), q = Vec3{v.px, v.py, v.pz} - a;
-        sum += length(q - d * dot(q, d));
-    }
-    r->radius = clampf((float)(sum / r->skin[0].verts.size()) * 1.15f, 0.012f, 0.06f);
+    for (const auto& ride : r->skin[0].ride) sum += std::hypot(ride.off.y, ride.off.z);
+    r->radius = clampf((float)(sum / r->skin[0].ride.size()) * 1.1f, 0.012f, 0.06f);
 
     // the hull, around the vertical axis through the hips pivot, up to the neck
     const int hips = rig.find("hips"), head = rig.find("head");
@@ -198,15 +249,14 @@ float TailRig::hullAt(Vec3 q) const {
 }
 
 void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
-    const int n = rig.segs;
     const Shape& want = kShapes[mood < 0 || mood > 3 ? 0 : mood];
     if (!live || lastT < 0 || t - lastT > 0.5f || t < lastT) {
         // first sight (or back after a while): already in the mood's shape, at rest
-        base = want.base, curl = want.curl, stiff = want.stiff, puff = want.puff;
-        wagAmp = want.wagAmp, wagSpeed = want.wagSpeed;
-        Vec3 target[TailRig::kMaxSeg + 1];
+        std::copy(want.keys, want.keys + kKeys, keys);
+        stiff = want.stiff, puff = want.puff, wagAmp = want.wagAmp, wagSpeed = want.wagSpeed;
+        Vec3 target[kSegs + 1];
         shape(rig, target);
-        for (int i = 0; i <= n; ++i) p[i] = prev[i] = body.point(target[i]);
+        for (int i = 0; i <= kSegs; ++i) p[i] = prev[i] = body.point(target[i]);
         live = true;
         acc = 0;
         lastT = t;
@@ -214,8 +264,7 @@ void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
     const float dt = t - lastT;
     lastT = t;
     const float e = 1 - std::exp(-3.f * dt);  // the shape changes over about a third of a second
-    base = lerpf(base, want.base, e);
-    curl = lerpf(curl, want.curl, e);
+    for (int k = 0; k < kKeys; ++k) keys[k] = lerpf(keys[k], want.keys[k], e);
     stiff = lerpf(stiff, want.stiff, e);
     puff = lerpf(puff, want.puff, 1 - std::exp(-6.f * dt));  // the fur stands up quicker
     wagAmp = lerpf(wagAmp, want.wagAmp, e);
@@ -230,15 +279,16 @@ void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
 }
 
 void TailSim::shape(const TailRig& rig, Vec3* target) const {
-    // the shape to aim for, in character space: segment i bends base + curl * s^2 up from straight back,
-    // and the wag swings it sideways, a little later and wider towards the tip (a travelling wave)
-    const int n = rig.segs;
-    target[0] = rig.joint[0];
-    for (int i = 0; i < n; ++i) {
-        float s = (float)(i + 1) / n;
-        float pitch = base + curl * s * s;
-        if (i == 0) pitch = std::max(pitch, -30.f);  // the root leaves the back before it bends down
-        float yaw = wagAmp * s * std::sin(phase - 0.8f * i);
+    // the shape to aim for, in character space: each segment heads at the profile's bend for its place
+    // along the tail, leaning by `side`, and the wag swings it sideways, later and wider towards the tip (a
+    // travelling wave)
+    target[0] = rig.rest[0];
+    for (int i = 0; i < kSegs; ++i) {
+        float s = (i + 0.5f) / kSegs;
+        float x = s * (kKeys - 1);
+        int k = std::min((int)x, kKeys - 2);
+        float pitch = lerpf(keys[k], keys[k + 1], x - k);
+        float yaw = side * s + wagAmp * s * std::sin(phase - 1.6f * s * kSegs / 4.f);
         pitch *= kDeg, yaw *= kDeg;
         Vec3 d{std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)};
         target[i + 1] = target[i] + d * rig.len[i];
@@ -246,22 +296,21 @@ void TailSim::shape(const TailRig& rig, Vec3* target) const {
 }
 
 void TailSim::substep(const TailRig& rig, const Mat4& body, const Mat4& inv) {
-    const int n = rig.segs;
-    Vec3 target[TailRig::kMaxSeg + 1];
+    Vec3 target[kSegs + 1];
     shape(rig, target);
     // looser chains (higher swing) follow the shape more lazily
     const float k = clampf(stiff * (1.4f - 0.75f * rig.swing), 0.01f, 0.6f);
     const Vec3 g{0, -9.8f * kStep * kStep, 0};
     p[0] = prev[0] = body.point(target[0]);
-    for (int i = 1; i <= n; ++i) {
+    for (int i = 1; i <= kSegs; ++i) {
         Vec3 v = (p[i] - prev[i]) * 0.965f;
         prev[i] = p[i];
         p[i] = p[i] + v + g;
         p[i] = p[i] + (body.point(target[i]) - p[i]) * k;
     }
     const float r = rig.radius * puff;
-    for (int it = 0; it < 4; ++it) {
-        for (int i = 0; i < n; ++i) {
+    for (int it = 0; it < 5; ++it) {
+        for (int i = 0; i < kSegs; ++i) {
             Vec3 d = p[i + 1] - p[i];
             float L = std::max(length(d), 1e-5f);
             Vec3 fix = d * ((L - rig.len[i]) / L);
@@ -269,7 +318,7 @@ void TailSim::substep(const TailRig& rig, const Mat4& body, const Mat4& inv) {
             else p[i] = p[i] + fix * 0.5f, p[i + 1] = p[i + 1] - fix * 0.5f;
         }
         // out of the body: radially away from the hull's axis
-        for (int i = 1; i <= n; ++i) {
+        for (int i = 1; i <= kSegs; ++i) {
             Vec3 q = inv.point(p[i]);
             float R = rig.hullAt(q);
             if (R <= 0) continue;
@@ -286,41 +335,26 @@ void TailSim::substep(const TailRig& rig, const Mat4& body, const Mat4& inv) {
 
 void TailSim::skin(const TailRig& rig, const Mat4& body, int which, std::vector<Vertex>& verts,
                    std::vector<uint32_t>& idx) const {
-    const int n = rig.segs;
     const Mat4 inv = rigidInverse(body);
-    // each segment: its rest axis, where it is now and how it turned (character space)
-    Vec3 q[TailRig::kMaxSeg + 1], axis[TailRig::kMaxSeg];
-    Rot rot[TailRig::kMaxSeg];
-    for (int i = 0; i <= n; ++i) q[i] = inv.point(p[i]);
-    for (int i = 0; i < n; ++i) {
-        axis[i] = normalize(rig.joint[i + 1] - rig.joint[i]);
-        rot[i] = arc(axis[i], normalize(q[i + 1] - q[i]));
-    }
-    auto place = [&](int s, Vec3 v) {
-        Vec3 rel = v - rig.joint[s];
-        Vec3 along = axis[s] * dot(rel, axis[s]);
-        return q[s] + rot[s] * (along + (rel - along) * puff);  // puffed: thicker about the axis
-    };
+    // the live curve through the rope (character space), its frames carried from the rest frame at the root
+    Vec3 q[kSegs + 1], dense[kDense + 1], T[kDense + 1], N[kDense + 1];
+    for (int i = 0; i <= kSegs; ++i) q[i] = inv.point(p[i]);
+    curve(q, kSegs, dense);
+    frames(dense, kDense, arcRotate(rig.rootT, normalize(dense[1] - dense[0]), rig.rootN), T, N);
     const TailRig::Skin& sk = rig.skin[which ? 1 : 0];
     const uint32_t base = (uint32_t)verts.size();
     for (size_t i = 0; i < sk.verts.size(); ++i) {
         Vertex v = sk.verts[i];
-        const int s = sk.seg[i];
-        Vec3 rest{v.px, v.py, v.pz};
-        Vec3 pos = place(s, rest);
-        // near a joint, blend halfway with the neighbouring segment so the bend is round, not a kink
-        float a = dot(rest - rig.joint[s], axis[s]) / rig.len[s];
-        if (s > 0) {
-            float w = 0.5f * clampf(1 - a / 0.35f, 0, 1);
-            if (w > 0) pos = lerp(pos, place(s - 1, rest), w);
-        }
-        if (s + 1 < n) {
-            float w = 0.5f * clampf(1 - (1 - a) / 0.35f, 0, 1);
-            if (w > 0) pos = lerp(pos, place(s + 1, rest), w);
-        }
-        Vec3 nrm = body.dir(rot[s] * Vec3{v.nx / 127.f, v.ny / 127.f, v.nz / 127.f});
-        nrm = normalize(nrm);
+        const TailRig::Ride& r = sk.ride[i];
+        Vec3 at = lerp(dense[r.at], dense[r.at + 1], r.frac);
+        Vec3 t = normalize(lerp(T[r.at], T[r.at + 1], r.frac)), n = N[r.at];
+        n = normalize(n - t * dot(n, t));
+        Vec3 bn = cross(t, n);
+        // puffed: thicker about the centreline
+        Vec3 pos = at + t * r.off.x + (n * r.off.y + bn * r.off.z) * puff;
+        Vec3 nrm = normalize(t * r.nrm.x + n * r.nrm.y + bn * r.nrm.z);
         pos = body.point(pos);
+        nrm = normalize(body.dir(nrm));
         v.px = pos.x, v.py = pos.y, v.pz = pos.z;
         v.nx = (int8_t)std::lround(clampf(nrm.x, -1, 1) * 127);
         v.ny = (int8_t)std::lround(clampf(nrm.y, -1, 1) * 127);
