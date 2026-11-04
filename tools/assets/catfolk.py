@@ -228,13 +228,18 @@ def tail(out, r, fur, tip, lname, limg):
         pts.append(pts[-1] + step * np.array([0.0, math.sin(a), -math.cos(a)]))
     pts = np.array(pts)
     pts[:, 0] += 0.035 * np.sin(np.pi * s) * s * r.get("tail_sway", 1.0)  # a lazy S to one side
-    rad = 0.023 * (1 - 0.4 * s)
-    tuft = np.clip((s - 0.78) / 0.22, 0, 1)
-    rad = rad * (1 + 0.45 * np.sin(np.pi * np.clip(tuft * 1.15, 0, 1)) ** 0.8)
+    # slim at the root, thickening into a bushy brush: the silhouette is what reads at 20 m
+    rad = 0.030 * (1 - 0.32 * s)
+    rad = rad * (1 + 0.85 * np.clip((s - 0.5) / 0.45, 0, 1) ** 0.9)
     rad[-1] = 0.002  # closed tip
     segs = 9
     P, N, UV, I = tube(pts, list(rad), segs)
     ring = np.repeat(np.arange(n), segs + 1)
+    # clumps: push ring vertices in and out around the circumference so the edge is fur, not a pipe
+    ang = np.tile(np.linspace(0, 2 * math.pi, segs + 1), n)
+    rough = 0.55 + 0.45 * np.clip((s - 0.35) / 0.5, 0, 1)
+    clump = rough[ring] * (0.12 * np.sin(3 * ang + ring * 0.8) + 0.07 * np.sin(5 * ang - ring * 1.7))
+    P = P + N * (rad[ring] * clump)[:, None]
     # colour: fur, tabby rings, darker tip
     col = np.tile(fur, (n, 1))
     if r.get("tabby"):
