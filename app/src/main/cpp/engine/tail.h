@@ -6,15 +6,17 @@
 // it. The tail's vertices are skinned on the CPU every frame along a smooth curve through the rope (so it
 // bends round, not in rigid pieces); the rest of the character stays a static batch.
 //
-// Life: the rope bends segment by segment (each one springs towards its shape direction from wherever the
-// one before it is now, so motion runs down the tail like a whip and overshoots before it settles), and
-// while idle the tail sweeps slowly, its tip curls and uncurls, and every few seconds the tip twitches.
+// Life: each segment is a direction on an angular spring and damper towards its shape direction (positions
+// chain from the directions, so the lengths are exact and nothing fights; stable however it's pushed). The
+// springs soften towards the tip, so a turn of the body reaches the tip late, like a whip, overshoots a
+// little and settles. While idle the tail sweeps slowly, its tip curls and uncurls, and every few seconds
+// the tip twitches.
 //
-//   mood      shape                                         stiffness  puff   wag
+//   mood      shape                                         spring     puff   wag
 //   neutral   leaves the back, hangs, the tip flicks out    loose      1      small, slow
 //   happy     up, the tip curled over (a question mark)     medium     1      slow
-//   angry     low and straight                              stiff      1.3x   fast, wide lashing
-//   scared    tucked down and under, behind the legs        stiff      1.4x   a tremble
+//   angry     low and straight                              firm       1.3x   fast, wide lashing
+//   scared    tucked down and under, behind the legs        firm       1.4x   a tremble
 #pragma once
 #include <memory>
 #include <vector>
@@ -65,7 +67,8 @@ uint32_t moveTailLast(std::vector<uint32_t>& idx, uint32_t first, uint32_t count
 
 struct TailSim {
     static constexpr int kKeys = 5;  // the shape's bend profile: degrees above straight back at s = 0 .. 1
-    Vec3 p[TailRig::kSegs + 1], prev[TailRig::kSegs + 1];
+    Vec3 p[TailRig::kSegs + 1];                     // the rope's points (world space), chained from dir
+    Vec3 dir[TailRig::kSegs], spin[TailRig::kSegs];  // each segment's direction and angular velocity (world)
     bool live = false;
     float acc = 0, phase = 0, lastT = -1;
     float side = 0;  // degrees: this one's tail leans a little to one side (set before the first step)
@@ -73,7 +76,7 @@ struct TailSim {
     // idle life on top of the wag: a slow sweep, the tip curling and uncurling, now and then a twitch
     float clock = 0, nextFlick = 2, flickT = -1, flickDir = 1;
     // the shape now, eased towards the mood's
-    float keys[kKeys] = {}, stiff = 0.06f, puff = 1, wagAmp = 5, wagSpeed = 1.6f;
+    float keys[kKeys] = {}, freq = 7, zeta = 0.5f, puff = 1, wagAmp = 5, wagSpeed = 1.6f;
     float sweep = 0, curl = 0, flick = 0, every = 4;
 
     // Advances to time t (seconds) at a fixed 60 Hz; body is the character's transform this frame.

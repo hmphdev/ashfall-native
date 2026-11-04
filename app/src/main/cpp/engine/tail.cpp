@@ -13,16 +13,17 @@ constexpr float kStep = 1.f / 60.f;
 constexpr float kDeg = PI / 180.f;
 constexpr int kSegs = TailRig::kSegs, kDense = TailRig::kDense, kSamples = TailRig::kSamples;
 
-struct Shape { float keys[TailSim::kKeys], stiff, puff, wagAmp, wagSpeed, sweep, curl, flick, every; };
+struct Shape { float keys[TailSim::kKeys], freq, zeta, puff, wagAmp, wagSpeed, sweep, curl, flick, every; };
 // keys: the bend of the tail at s = 0, 1/4, 1/2, 3/4, 1 of its length, in degrees above straight back
-// (90 = up, -90 = down, past -90 curls forward under); stiff: the pull towards it per 60 Hz step;
+// (90 = up, -90 = down, past -90 curls forward under); freq: the root spring's natural frequency (rad/s,
+// softer towards the tip), zeta its damping ratio (1 = no overshoot);
 // wagAmp in degrees at the tip, wagSpeed in rad/s; idle life: sweep (degrees at the tip, a slow side to
 // side over ~15 s), curl (degrees the tip curls and uncurls), flick (degrees of a tip twitch) every ~`every` s
 const Shape kShapes[4] = {
-    {{-10, -50, -76, -70, -32}, 0.10f, 1.0f, 8, 1.6f, 28, 22, 40, 4},     // neutral: out of the back, hanging, a J
-    {{25, 70, 96, 128, 170}, 0.24f, 1.0f, 10, 2.4f, 14, 20, 35, 3},       // happy: up, the tip hooked over
-    {{-6, -20, -28, -30, -26}, 0.30f, 1.3f, 30, 7.0f, 0, 4, 45, 1.2f},    // angry: low and straight, lashing
-    {{-40, -86, -102, -108, -104}, 0.35f, 1.42f, 1.5f, 24, 0, 0, 0, 99},  // scared: down and tucked under
+    {{-10, -50, -76, -70, -32}, 7, 0.45f, 1.0f, 8, 1.6f, 26, 18, 22, 4},      // neutral: out of the back, hanging, a J
+    {{25, 70, 96, 122, 145}, 10, 0.6f, 1.0f, 10, 2.4f, 14, 16, 22, 3.5f},     // happy: up, the tip hooked over
+    {{-6, -20, -28, -30, -26}, 16, 0.55f, 1.3f, 30, 7.0f, 0, 4, 30, 1.6f},    // angry: low and straight, lashing
+    {{-40, -86, -102, -108, -104}, 18, 0.85f, 1.42f, 1.5f, 24, 0, 0, 0, 99},  // scared: down and tucked under
 };
 
 // m is a rotation + translation (the character transform): its inverse is the transpose
@@ -242,11 +243,21 @@ std::shared_ptr<const TailRig> TailRig::build(const PakMesh& full, const PakRig&
 }
 
 float TailRig::hullAt(Vec3 q) const {
-    int row = (int)std::floor((q.y - hullY0) / hullDy);
-    if (row < 0 || row >= hullRows) return 0;
+    // interpolated between rows and sectors: a stepped hull would snap the rope from cell to cell
+    float fy = (q.y - hullY0) / hullDy - 0.5f;
+    if (fy < -0.5f || fy > hullRows - 0.5f) return 0;
+    int r0 = (int)std::floor(fy);
+    float ty = fy - r0;
+    int r1 = std::min(r0 + 1, hullRows - 1);
+    r0 = std::max(r0, 0);
     float dx = q.x - axisX, dz = q.z - axisZ;
-    int sec = (int)((std::atan2(dx, dz) + PI) / (2 * PI) * kSectors) % kSectors;
-    return hull[(size_t)row * kSectors + sec];
+    float fs = (std::atan2(dx, dz) + PI) / (2 * PI) * kSectors - 0.5f;
+    int s0 = (int)std::floor(fs);
+    float ts = fs - s0;
+    s0 = (s0 % kSectors + kSectors) % kSectors;
+    int s1 = (s0 + 1) % kSectors;
+    auto at = [&](int r, int s) { return hull[(size_t)r * kSectors + s]; };
+    return lerpf(lerpf(at(r0, s0), at(r0, s1), ts), lerpf(at(r1, s0), at(r1, s1), ts), ty);
 }
 
 void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
@@ -254,13 +265,14 @@ void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
     if (!live || lastT < 0 || t - lastT > 0.5f || t < lastT) {
         // first sight (or back after a while): already in the mood's shape, at rest
         std::copy(want.keys, want.keys + kKeys, keys);
-        stiff = want.stiff, puff = want.puff, wagAmp = want.wagAmp, wagSpeed = want.wagSpeed;
+        freq = want.freq, zeta = want.zeta, puff = want.puff, wagAmp = want.wagAmp, wagSpeed = want.wagSpeed;
         sweep = want.sweep, curl = want.curl, flick = want.flick, every = want.every;
         flickT = -1;
         nextFlick = every * (0.3f + 0.7f * ((seed >> 8) % 1000) / 1000.f);
         Vec3 dir[kSegs], target[kSegs + 1];
         shape(rig, dir, target);
-        for (int i = 0; i <= kSegs; ++i) p[i] = prev[i] = body.point(target[i]);
+        for (int i = 0; i <= kSegs; ++i) p[i] = body.point(target[i]);
+        for (int i = 0; i < kSegs; ++i) this->dir[i] = normalize(body.dir(dir[i])), spin[i] = {};
         live = true;
         acc = 0;
         lastT = t;
@@ -269,7 +281,8 @@ void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
     lastT = t;
     const float e = 1 - std::exp(-3.f * dt);  // the shape changes over about a third of a second
     for (int k = 0; k < kKeys; ++k) keys[k] = lerpf(keys[k], want.keys[k], e);
-    stiff = lerpf(stiff, want.stiff, e);
+    freq = lerpf(freq, want.freq, e);
+    zeta = lerpf(zeta, want.zeta, e);
     puff = lerpf(puff, want.puff, 1 - std::exp(-6.f * dt));  // the fur stands up quicker
     wagAmp = lerpf(wagAmp, want.wagAmp, e);
     wagSpeed = lerpf(wagSpeed, want.wagSpeed, e);
@@ -299,7 +312,7 @@ void TailSim::shape(const TailRig& rig, Vec3* dir, Vec3* target) const {
     // along the tail, leaning by `side`; the wag swings it sideways, later and wider towards the tip (a
     // travelling wave); idle life sweeps the whole tail slowly, curls the tip and twitches it
     const float ph = (seed % 6283) / 1000.f;  // this one's own timing
-    const float flickEnv = flickT >= 0 ? std::exp(-flickT * 5.f) * std::sin(flickT * 17.f) : 0.f;
+    const float flickEnv = flickT >= 0 ? std::exp(-flickT * 4.f) * std::sin(flickT * 10.f) : 0.f;
     target[0] = rig.rest[0];
     for (int i = 0; i < kSegs; ++i) {
         float s = (i + 0.5f) / kSegs;
@@ -322,44 +335,48 @@ void TailSim::shape(const TailRig& rig, Vec3* dir, Vec3* target) const {
 }
 
 void TailSim::substep(const TailRig& rig, const Mat4& body, const Mat4& inv) {
-    Vec3 dir[kSegs], target[kSegs + 1];
-    shape(rig, dir, target);
-    // looser chains (higher swing) follow the shape more lazily
-    const float k = clampf(stiff * (1.4f - 0.75f * rig.swing), 0.01f, 0.6f);
-    const Vec3 g{0, -0.5f * 9.8f * kStep * kStep, 0};
-    p[0] = prev[0] = body.point(target[0]);
-    for (int i = 1; i <= kSegs; ++i) {
-        Vec3 v = (p[i] - prev[i]) * 0.985f;  // light damping: it overshoots and settles
-        prev[i] = p[i];
-        p[i] = p[i] + v + g;
-    }
-    // each segment springs towards its shape direction from where the one before it is now: a bend near
-    // the root carries the rest of the tail with it, late, like a whip
-    for (int i = 0; i < kSegs; ++i) {
-        Vec3 want = p[i] + body.dir(dir[i]) * rig.len[i];
-        p[i + 1] = p[i + 1] + (want - p[i + 1]) * k;
-    }
+    Vec3 want[kSegs], target[kSegs + 1];
+    shape(rig, want, target);
+    // looser chains (higher swing) are softer springs
+    const float w0 = freq * (1.3f - 0.5f * rig.swing);
+    const Vec3 down{0, -1, 0};
+    p[0] = body.point(target[0]);
     const float r = rig.radius * puff;
-    for (int it = 0; it < 5; ++it) {
-        for (int i = 0; i < kSegs; ++i) {
-            Vec3 d = p[i + 1] - p[i];
-            float L = std::max(length(d), 1e-5f);
-            Vec3 fix = d * ((L - rig.len[i]) / L);
-            if (i == 0) p[1] = p[1] - fix;  // the root is pinned
-            else p[i] = p[i] + fix * 0.5f, p[i + 1] = p[i + 1] - fix * 0.5f;
+    for (int i = 0; i < kSegs; ++i) {
+        // the spring: softer towards the tip (so motion reaches it late), a touch of gravity, damping
+        const float s = (i + 0.5f) / kSegs;
+        const float w = w0 * (1.f - 0.45f * s);
+        Vec3 goal = normalize(body.dir(want[i]));
+        Vec3 torque = cross(dir[i], goal) * (w * w) + cross(dir[i], down) * 2.5f - spin[i] * (2 * zeta * w);
+        spin[i] = spin[i] + torque * kStep;
+        spin[i] = spin[i] - dir[i] * dot(spin[i], dir[i]);  // no twist about its own axis
+        float a = length(spin[i]) * kStep;
+        if (a > 1e-7f) {
+            Vec3 ax = spin[i] * (1.f / length(spin[i]));
+            Vec3 d = dir[i];
+            // Rodrigues about ax (perpendicular to d): d cos a + (ax x d) sin a
+            dir[i] = normalize(d * std::cos(a) + cross(ax, d) * std::sin(a));
         }
-        // out of the body: radially away from the hull's axis
-        for (int i = 1; i <= kSegs; ++i) {
-            Vec3 q = inv.point(p[i]);
-            float R = rig.hullAt(q);
-            if (R <= 0) continue;
+        p[i + 1] = p[i] + dir[i] * rig.len[i];
+        // out of the body: the point radially away from the hull's axis, the segment turned to reach it
+        Vec3 q = inv.point(p[i + 1]);
+        float R = rig.hullAt(q);
+        if (R > 0) {
             R += r;
             float dx = q.x - rig.axisX, dz = q.z - rig.axisZ, d = std::hypot(dx, dz);
-            if (d >= R) continue;
-            if (d < 1e-4f) dx = 0, dz = -1, d = 1;  // dead centre: out the back
-            q.x = rig.axisX + dx / d * R;
-            q.z = rig.axisZ + dz / d * R;
-            p[i] = body.point(q);
+            if (d < R) {
+                if (d < 1e-4f) dx = 0, dz = -1, d = 1;  // dead centre: out the back
+                // soft contact: most of the way out each step, so touching the body never snaps
+                const float out = d + (R - d) * 0.6f;
+                q.x = rig.axisX + dx / d * out;
+                q.z = rig.axisZ + dz / d * out;
+                Vec3 nd = normalize(body.point(q) - p[i]);
+                // the turn it took is not velocity: drop the part of the spin that pushed it in
+                Vec3 push = cross(dir[i], nd);
+                if (dot(spin[i], push) < 0) spin[i] = spin[i] - push * (dot(spin[i], push) / std::max(dot(push, push), 1e-9f));
+                dir[i] = nd;
+                p[i + 1] = p[i] + dir[i] * rig.len[i];
+            }
         }
     }
 }
