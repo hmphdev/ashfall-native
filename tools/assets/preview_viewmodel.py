@@ -2,8 +2,9 @@
 """Preview the first-person viewmodels from the camera (origin, looking down -Z), with the same toon
 renderer as preview_characters.py. Crosses mark the contract's hand positions (+-0.18, -0.25, -0.35).
 
-    python3 tools/assets/preview_viewmodel.py out.png   # columns vm_sword | vm_axe; rows: first person,
-                                                        # view lowered 12 degrees, right side, fist close-up
+    python3 tools/assets/preview_viewmodel.py out.png   # columns vm_sword | vm_axe | vm_spear | vm_club |
+                                                        # vm_bow (+ vm_bow_arrow); rows: first person, view
+                                                        # lowered 12 degrees, right side, fist close-up
 """
 import os
 import sys
@@ -51,8 +52,12 @@ if __name__ == "__main__":
     base, ext = os.path.splitext(out)
     hands = [viewmodel.HAND * [1, 1, 1], viewmodel.HAND * [-1, 1, 1]]
     tiles = []
+    extra = {"vm_bow": "vm_bow_arrow"}  # drawn together; the arrow is its own mesh
+    by_name = {m.name: m for m in meshes}
     for m in meshes:
-        its = items_of(m, layers)
+        if m.name in extra.values():
+            continue
+        its = items_of(m, layers) + (items_of(by_name[extra[m.name]], layers) if m.name in extra else [])
         row = []
         # first person: eye at the origin looking down -Z, at the engine's landscape (16:9) field of view
         p = f"{base}_{m.name}.png"
@@ -68,15 +73,17 @@ if __name__ == "__main__":
         render([its], p, 960, 540, cam_eye=(1.6, -0.1, -0.35), cam_tgt=(0, -0.1, -0.35), fov=40)
         cross(p, hands[:1], (1.6, -0.1, -0.35), (0, -0.1, -0.35), 40)
         row.append(Image.open(p).copy())
-        # close-up of the right fist on the grip
-        eye = viewmodel.HAND + (-0.25, 0.12, -0.3)
-        render([its], p, 960, 540, cam_eye=tuple(eye), cam_tgt=tuple(viewmodel.HAND), fov=30)
+        # close-up of the fist on the grip (the left one for the bow)
+        hand = viewmodel.HAND * ([-1, 1, 1] if m.name == "vm_bow" else 1)
+        eye = hand + ((0.25 if m.name == "vm_bow" else -0.25), 0.12, -0.3)
+        render([its], p, 960, 540, cam_eye=tuple(eye), cam_tgt=tuple(hand), fov=30)
         row.append(Image.open(p).copy())
         os.remove(p)
         tiles.append(row)
-    sheet = Image.new("RGB", (960 * len(tiles), 540 * len(tiles[0])))
+    tw, th = 640, 360  # tiles scaled down so five columns stay a reasonable sheet
+    sheet = Image.new("RGB", (tw * len(tiles), th * len(tiles[0])))
     for i, row in enumerate(tiles):
         for j, t in enumerate(row):
-            sheet.paste(t, (i * 960, j * 540))
+            sheet.paste(t.resize((tw, th), Image.LANCZOS), (i * tw, j * th))
     sheet.save(out)
     print("wrote", out)
