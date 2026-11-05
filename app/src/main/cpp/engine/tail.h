@@ -12,11 +12,17 @@
 // little and settles. While idle the tail sweeps slowly, its tip curls and uncurls, and every few seconds
 // the tip twitches.
 //
-//   mood      shape                                         spring     puff   wag
-//   neutral   leaves the back, hangs, the tip flicks out    loose      1      small, slow
-//   happy     up, the tip curled over (a question mark)     medium     1      slow
-//   angry     low and straight                              firm       1.3x   fast, wide lashing
-//   scared    tucked down and under, behind the legs        firm       1.4x   a tremble
+// Each segment's spring aims at its bend *relative to its parent's actual direction* (as VRM SpringBone and
+// Dynamic Bone do), blended with a little of the absolute shape (`hold`) so the pose is kept: a bend at the
+// root carries the rest of the tail with it instead of every segment fighting for its own place. Weight
+// (`grav`) sags the tail more towards the tip, and the root's acceleration swings it the other way, so it
+// trails a start, a stop, a turn or a hop and swings back.
+//
+//   mood      shape                                         spring     puff   wag             weight
+//   neutral   leaves the back, droops, the tip flicks up    loose      1      small, slow     heavy
+//   happy     up, the tip curled over (a question mark)     medium     1      slow            held up
+//   angry     puffed, arched up from the root, tip down     firm       1.55x  fast lashing    held up
+//   scared    down and curled in under, round the legs      firm       1.45x  a tremble       clamped
 #pragma once
 #include <memory>
 #include <vector>
@@ -76,7 +82,10 @@ struct TailSim {
     // idle life on top of the wag: a slow sweep, the tip curling and uncurling, now and then a twitch
     float clock = 0, nextFlick = 2, flickT = -1, flickDir = 1;
     // the shape now, eased towards the mood's
-    float keys[kKeys] = {}, freq = 7, zeta = 0.5f, puff = 1, wagAmp = 5, wagSpeed = 1.6f;
+    float keys[kKeys] = {}, freq = 7, zeta = 0.5f, puff = 1, wagAmp = 5, wagSpeed = 1.6f, grav = 8, hold = 0.3f, wrap = 0;
+    // the root's last velocity (world), for its acceleration
+    Vec3 rootVel{};
+    int rootSteps = 0;
     float sweep = 0, curl = 0, flick = 0, every = 4;
 
     // Advances to time t (seconds) at a fixed 60 Hz; body is the character's transform this frame.
