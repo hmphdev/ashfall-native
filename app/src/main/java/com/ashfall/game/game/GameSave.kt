@@ -6,7 +6,8 @@ import org.json.JSONObject
 
 /**
  * Everything about a playthrough that isn't the story itself: which world (seed), where you stand,
- * which embers you carry and which you've heard of, the places you've found, how long you've played.
+ * which embers you carry and which you've heard of, the places you've found, how long you've played,
+ * and the time of day.
  */
 data class SaveState(
     val seed: Int,
@@ -17,6 +18,7 @@ data class SaveState(
     val sites: List<Site> = emptyList(),  // places discovered (for the map and fast travel)
     val visitedIds: Set<String> = emptySet(),  // places actually walked into (fast travel targets)
     val playSeconds: Long = 0,
+    val clock: Float = 8f,        // world time in hours, 0..24
 ) {
     val hasPose get() = !x.isNaN() && !z.isNaN()
 
@@ -39,6 +41,7 @@ data class SaveState(
             })
             put("visited", JSONArray(s.visitedIds.toList()))
             put("play", s.playSeconds)
+            put("clock", s.clock.toDouble())
         }.toString()
 
         fun decode(raw: String): SaveState {
@@ -63,6 +66,7 @@ data class SaveState(
                 sites = sites,
                 visitedIds = visited,
                 playSeconds = o.optLong("play"),
+                clock = o.optDouble("clock", 8.0).toFloat(),
             )
         }
 

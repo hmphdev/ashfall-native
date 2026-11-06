@@ -34,6 +34,10 @@ const CastEntry kCast[] = {
     {"tamsin", "hunter scout traveller"},
     {"brigid", "healer herbalist"},
     {"nell", "street kid child"},
+    {"mika", "traveller merchant herbalist"},
+    {"ren", "scout hunter traveller"},
+    {"yuki", "healer herbalist pilgrim"},
+    {"sora", "traveller hunter scout"},
 };
 }  // namespace
 

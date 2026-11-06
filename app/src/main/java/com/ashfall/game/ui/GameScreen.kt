@@ -66,6 +66,7 @@ import com.ashfall.game.game.SaveState
 import com.ashfall.game.game.SaveStore
 import com.ashfall.game.game.Site
 import com.ashfall.game.game.TalkTarget
+import com.ashfall.game.game.clockText
 import com.ashfall.game.talk.TalkController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -108,6 +109,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     var flags by remember { mutableIntStateOf(0) }
     var fps by remember { mutableIntStateOf(0) }
     var stamina by remember { mutableFloatStateOf(1f) }
+    var clock by remember { mutableFloatStateOf(8f) }
     var target by remember { mutableStateOf<TalkTarget?>(null) }
     var place by remember { mutableStateOf(Place("", "", "")) }
     var pose by remember { mutableStateOf(floatArrayOf(0f, 0f, 0f)) }
@@ -132,7 +134,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
 
     fun persist(s: SaveState = save) {
         val p = NativeEngine.pose()
-        save = s.copy(x = p[0], z = p[1], yaw = p[2])
+        save = s.copy(x = p[0], z = p[1], yaw = p[2], clock = clock)
         saves.save(save)
     }
 
@@ -282,6 +284,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 if (now - lastTalk > 250_000_000L) {
                     lastTalk = now
                     stamina = NativeEngine.stamina()
+                    clock = NativeEngine.worldTime()
                     target = TalkTarget.parse(NativeEngine.talkTarget())
                     place = Place.parse(NativeEngine.placeInfo())
                     // an ember just picked up?
@@ -396,8 +399,9 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             Column(Modifier.align(Alignment.TopCenter).padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 CompassStrip(pose[2], marks)
                 Spacer(Modifier.height(3.dp))
-                BasicText(place.label.uppercase(), style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.6f), fontSize = 9.sp,
-                    shadow = Shadow(Ash.Shadow, blurRadius = 6f)))
+                BasicText(listOf(place.label.uppercase(), clockText(clock)).filter { it.isNotBlank() }.joinToString("  ·  "),
+                    style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.6f), fontSize = 9.sp,
+                        shadow = Shadow(Ash.Shadow, blurRadius = 6f)))
             }
             // top right: fps (tap: quality, long-press: perf probes), the map, notices
             Column(Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 12.dp), horizontalAlignment = Alignment.End) {

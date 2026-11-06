@@ -16,12 +16,20 @@
 #include <EGL/eglext.h>
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
 #include <cmath>
 #include <thread>
+
+#if defined(__ANDROID__)
+// Android 15's bionic rejects executables whose TLS segment is aligned under 64 bytes.
+namespace {
+thread_local char tlsAlignPad __attribute__((used, aligned(64)));
+}
+#endif
 
 #include "../../app/src/main/cpp/engine/engine.h"
 
@@ -44,6 +52,27 @@ bool writePpm(const std::string& path, int w, int h) {
     return true;
 }
 
+bool writeWav(const std::string& path, const std::vector<float>& pcm, int rate) {
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const uint32_t bytes = (uint32_t)(pcm.size() * 2);
+    auto w32 = [&](uint32_t v) { std::fwrite(&v, 4, 1, f); };
+    auto w16 = [&](uint16_t v) { std::fwrite(&v, 2, 1, f); };
+    std::fwrite("RIFF", 1, 4, f);
+    w32(36 + bytes);
+    std::fwrite("WAVEfmt ", 1, 8, f);
+    w32(16); w16(1); w16(2); w32((uint32_t)rate); w32((uint32_t)rate * 4); w16(4); w16(16);
+    std::fwrite("data", 1, 4, f);
+    w32(bytes);
+    for (float s : pcm) {
+        float c = s < -1.f ? -1.f : s > 1.f ? 1.f : s;
+        int16_t v = (int16_t)std::lround(c * 32767.f);
+        std::fwrite(&v, 2, 1, f);
+    }
+    std::fclose(f);
+    return true;
+}
+
 void GL_APIENTRY onGlDebug(GLenum, GLenum type, GLuint, GLenum severity, GLsizei, const GLchar* msg, const void*) {
     static int count = 0;
     if (count++ < 12) std::fprintf(stderr, "GL debug [type 0x%x sev 0x%x]: %s\n", type, severity, msg);
@@ -57,13 +86,19 @@ struct Shot {
 }  // namespace
 
 int main(int argc, char** argv) {
+#if defined(__ANDROID__)
+    (void)tlsAlignPad;
+#endif
     std::string out = argc > 1 ? argv[1] : ".";
     int W = argc > 3 ? std::atoi(argv[2]) : 1280;
     int H = argc > 3 ? std::atoi(argv[3]) : 600;
 
     auto getPlatformDisplay = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
-    EGLDisplay dpy = getPlatformDisplay ? getPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr)
-                                        : eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    // Android's vendor driver has no surfaceless platform; ASH_EGL_DEFAULT=1 uses the default display
+    const bool eglDefault = std::getenv("ASH_EGL_DEFAULT") != nullptr;
+    EGLDisplay dpy = (!eglDefault && getPlatformDisplay)
+                         ? getPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr)
+                         : eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (!eglInitialize(dpy, nullptr, nullptr)) { std::fprintf(stderr, "eglInitialize failed\n"); return 1; }
 
     const EGLint cfgAttr[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
@@ -232,8 +267,11 @@ int main(int argc, char** argv) {
         engine.face(s.yaw, s.pitch);
         engine.simulate((int)(s.seconds * 60), 1.f / 60.f);
         double build = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
+        // warm up shader compiles and first-use driver allocations, then time steady-state frames
+        for (int i = 0; i < 3; ++i) engine.renderNow();
         auto a = std::chrono::steady_clock::now();
-        const int frames = 3;
+        int frames = std::getenv("ASH_FRAMES") ? std::atoi(std::getenv("ASH_FRAMES")) : 10;
+        if (frames < 1) frames = 1;
         for (int i = 0; i < frames; ++i) engine.renderNow();
         glBindFramebuffer(GL_READ_FRAMEBUFFER, msaaFbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo);
@@ -244,8 +282,21 @@ int main(int argc, char** argv) {
         std::string path = out + "/" + s.name + ".ppm";
         if (path.find('@') != std::string::npos) path.replace(path.find('@'), 1, "");
         writePpm(path, W, H);
-        std::printf("%-18s at %7.0f %7.0f  build %6.0f ms  %6.1f ms/frame (software)  %s  %s\n", s.name.c_str(), bx + s.x,
-                    bz + s.z, build, ms, engine.placeInfo().c_str(), engine.frameStats().c_str());
+        if (std::getenv("ASH_AUDIO")) {
+            int secs = std::getenv("ASH_AUDIO_SECS") ? std::atoi(std::getenv("ASH_AUDIO_SECS")) : 8;
+            if (secs < 1) secs = 1;
+            const int rate = 48000;
+            std::vector<float> pcm((size_t)rate * secs * 2);
+            auto at0 = std::chrono::steady_clock::now();
+            engine.renderAudio(pcm.data(), rate * secs, rate);
+            double ams = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at0).count();
+            std::printf("  audio %d s in %.1f ms (%.0fx real time)\n", secs, ams, 1000.0 * secs / ams);
+            std::string apath = out + "/" + s.name + ".wav";
+            if (apath.find('@') != std::string::npos) apath.replace(apath.find('@'), 1, "");
+            writeWav(apath, pcm, rate);
+        }
+        std::printf("%-18s at %7.0f %7.0f  build %6.0f ms  %6.1f ms/frame  time %5.2fh  %s  %s\n", s.name.c_str(), bx + s.x,
+                    bz + s.z, build, ms, engine.worldTime(), engine.placeInfo().c_str(), engine.frameStats().c_str());
     }
     eglTerminate(dpy);
     return 0;

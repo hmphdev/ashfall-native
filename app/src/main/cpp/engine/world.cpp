@@ -542,6 +542,15 @@ void World::makeShrine(BuildContext& c, float x, float z, float rot, int ember) 
     emberPos = {x, y0 + 2.05f, z};
 }
 
+static bool personMesh(const std::string& n) {
+    // beasts (beast.py) and the viewmodels/weapons also ship _lod1/_lod2, but they are not townsfolk
+    static const char* kBeasts[] = {"wolf", "deer", "boar", "rabbit", "crow"};
+    if (n.rfind("vm_", 0) == 0 || n.rfind("wpn_", 0) == 0 || n.rfind("prop_", 0) == 0) return false;
+    for (const char* b : kBeasts)
+        if (n == b) return false;
+    return true;
+}
+
 std::string World::pickCharacter(const MeshPak& meshes, const std::string& role, uint32_t seed) {
     // the cast: every character model that has a distance version
     static std::vector<std::string> roster;
@@ -553,7 +562,8 @@ std::string World::pickCharacter(const MeshPak& meshes, const std::string& role,
             roster.clear();
             for (const auto& pm : meshes.meshes) {
                 const std::string& n = pm.name;
-                if (n.size() > 5 && n.compare(n.size() - 5, 5, "_lod1") == 0) roster.push_back(n.substr(0, n.size() - 5));
+                if (n.size() > 5 && n.compare(n.size() - 5, 5, "_lod1") == 0 && personMesh(n))
+                    roster.push_back(n.substr(0, n.size() - 5));
             }
             std::sort(roster.begin(), roster.end());
             rosterOf = &meshes;

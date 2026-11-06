@@ -49,6 +49,11 @@ object NativeEngine {
     @JvmStatic external fun setDialogueOpen(open: Boolean)
     /** Run while held (only pushing forwards, with stamina left). */
     @JvmStatic external fun setSprint(on: Boolean)
+
+    /** World time in hours since midnight, 0..24 (one in-game day per 24 real minutes). */
+    @JvmStatic external fun worldTime(): Float
+    /** Restores the clock, e.g. from a save. Wraps any value into a day. */
+    @JvmStatic external fun setWorldTime(hours: Float)
     /** Stamina 0..1; negative while winded (no sprinting until it's back to 35%). */
     @JvmStatic external fun stamina(): Float
     /** Who you can talk to now (or are talking to): "<key>|<mesh>|<role>|<place>|<kind>|<biome>"; "" = nobody. */

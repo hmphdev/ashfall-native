@@ -51,6 +51,10 @@ public:
     // 0 = automatic (each biome's own chance of rain or snow), 1 = always clear, 2 = always rain/snow
     void setWeather(int mode) { weatherMode_.store(mode < 0 || mode > 2 ? 0 : mode); }
     float precipitation() const { return rainNow_.load(); }  // 0..1, for the HUD
+    // The world clock: hours since midnight, 0..24. Advances only while the game is running.
+    float worldTime() const { return clockHours_.load(); }
+    // Sets the clock, e.g. when loading a save. Values outside a day wrap; NaN is ignored.
+    void setWorldTime(float hours);
     void setSoundEnabled(bool on) { soundOn_.store(on); }
     // Desktop tools: mix `frames` stereo frames of the current soundscape (no audio device needed).
     void renderAudio(float* out, int frames, int rate) { audio_.render(out, frames, rate); }
@@ -177,6 +181,8 @@ private:
     float msStream_ = 0, msUpdate_ = 0, msRender_ = 0;  // smoothed CPU ms per frame
     float phaseMs_[7] = {}, partMs_[7] = {};
     std::atomic<float> rainNow_{0};
+    std::atomic<float> clockHours_{8.f};  // world time, hours; advanced by update()
+    static constexpr float kDaySeconds = 24.f * 60.f;  // one in-game day of play
     std::atomic<float> poseX_{0}, poseZ_{0}, poseYaw_{0};
 
     // game state

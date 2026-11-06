@@ -1,6 +1,7 @@
 #include "engine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <set>
 
@@ -70,6 +71,7 @@ void Engine::setSeed(uint32_t seed) {
         gen_ = g;
     }
     seed_.store(seed);
+    clockHours_.store(8.f);  // a new world starts in the morning
     {
         std::lock_guard<std::mutex> lock(jobMutex_);
         jobs_.clear();
@@ -428,6 +430,12 @@ void Engine::setPaused(bool paused) {
 }
 int Engine::stateFlags() const { return flags_.load(); }
 
+void Engine::setWorldTime(float hours) {
+    if (!std::isfinite(hours)) return;
+    hours = std::fmod(hours, 24.f);
+    clockHours_.store(hours < 0 ? hours + 24.f : hours);
+}
+
 // ---------------------------------------------------------------- the world, for the app
 
 std::string Engine::placeInfo() {
@@ -490,6 +498,8 @@ std::vector<uint32_t> Engine::mapImage(float x, float z, float mpp, int size) {
 
 void Engine::update(float dt) {
     time_ += dt;
+    // the world clock: one in-game day per kDaySeconds of play, so a village's day can be seen in one sitting
+    clockHours_.store(std::fmod(clockHours_.load() + dt * (24.f / kDaySeconds), 24.f));
     auto lap = [&, t = std::chrono::steady_clock::now()](int i) mutable {
         auto n = std::chrono::steady_clock::now();
         phaseMs_[i] = phaseMs_[i] * 0.9f + std::chrono::duration<float, std::milli>(n - t).count() * 0.1f;
@@ -914,7 +924,7 @@ const SoundProfile kSoundProfiles[] = {
     {"forest", 0.2f, 1.f, 0.05f, 0.f, Surface::Grass},
     {"redwood", 0.15f, 0.7f, 0.f, 0.f, Surface::Grass},
     {"snowfields", 0.7f, 0.f, 0.f, 0.f, Surface::Snow},
-    {"wastes", 0.45f, 0.f, 0.f, 1.f, Surface::Ash},
+    {"wastes", 0.28f, 0.f, 0.f, 1.f, Surface::Ash},
     {"ocean", 0.6f, 0.15f, 0.f, 0.f, Surface::Sand},
     {"beach", 0.55f, 0.25f, 0.f, 0.f, Surface::Sand},
 };
@@ -943,13 +953,24 @@ void Engine::updateAudio(float dt) {
     waterTimer_ -= dt;
     if (waterTimer_ <= 0 && probe_.gen) {
         waterTimer_ = 0.35f;
-        waterNear_ = 1.f - smoothstep(0.f, 22.f, probe_.shoreDistance(x, z));
+        const float sd = probe_.shoreDistance(x, z);
+        waterNear_ = 1.f - smoothstep(0.f, 22.f, sd);
+        p.waterCut.store(1.f - smoothstep(3.f, 50.f, sd));
     }
     p.water.store(swim_ > 0.5f ? 1.f : waterNear_);
-    float fire = 0;
-    for (const auto& f : fires_) fire = std::max(fire, 1.f - smoothstep(1.5f, 14.f, std::hypot(f.pos.x - x, f.pos.z - z)));
+    if (swim_ > 0.5f) p.waterCut.store(1.f);
+    float fire = 0, fireD = 1e9f;
+    for (const auto& f : fires_) {
+        const float d = std::hypot(f.pos.x - x, f.pos.z - z);
+        fireD = std::min(fireD, d);
+        fire = std::max(fire, 1.f - smoothstep(1.5f, 14.f, d));
+    }
     p.fire.store(fire);
-    p.master.store(soundOn_.load() ? 1.6f : 0.f);
+    p.fireCut.store(1.f - smoothstep(4.f, 55.f, fireD));
+    p.space.store(b && b->id == "wastes" ? 0.18f : 0.35f);
+    float master = soundOn_.load() ? 4.5f : 0.f;
+    if (b && b->id == "wastes") master *= 0.62f;  // the drone needs less level than the green country
+    p.master.store(master);
 
     // a footstep every half walk cycle (the camera bob is sin(walkPhase_))
     int step = (int)std::floor(walkPhase_ / PI);
@@ -967,6 +988,7 @@ void Engine::updateAudio(float dt) {
     if (ambientEv_.plops) {
         p.plopGain.store(ambientEv_.plopGain);
         p.plopPan.store(ambientEv_.plopPan);
+        p.plopCut.store(clampf(ambientEv_.plopGain * 2.2f, 0.25f, 1.f));
         p.plops.fetch_add(1);
         ambientEv_.plops = 0;
     }
@@ -974,6 +996,7 @@ void Engine::updateAudio(float dt) {
         p.cryKind.store(ambientEv_.cryKind);
         p.cryGain.store(ambientEv_.cryGain);
         p.cryPan.store(ambientEv_.cryPan);
+        p.cryCut.store(clampf(ambientEv_.cryGain * 2.2f, 0.25f, 1.f));
         p.cries.fetch_add(1);
         ambientEv_.cries = 0;
     }

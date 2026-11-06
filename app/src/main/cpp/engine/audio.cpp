@@ -122,6 +122,8 @@ void Audio::render(float* out, int frames, int rate) {
                 tFlow = params.waterFlow.load(), tFire = params.fire.load(), tBirds = params.birds.load(),
                 tCrickets = params.crickets.load(), tDrone = params.drone.load(),
                 tMaster = paused_.load() ? 0.f : params.master.load();
+    const float tSpace = params.space.load(), tWaterCut = params.waterCut.load(), tFireCut = params.fireCut.load(),
+                tCryCut = params.cryCut.load(), tPlopCut = params.plopCut.load();
     int steps = params.steps.load();
     if (steps != seenSteps_) {
         seenSteps_ = steps;
@@ -174,6 +176,11 @@ void Audio::render(float* out, int frames, int rate) {
         sCrickets_ += (tCrickets - sCrickets_) * k;
         sDrone_ += (tDrone - sDrone_) * k;
         sMaster_ += (tMaster - sMaster_) * k;
+        sSpace_ += (tSpace - sSpace_) * k;
+        sWaterCut_ += (tWaterCut - sWaterCut_) * k;
+        sFireCut_ += (tFireCut - sFireCut_) * k;
+        sCryCut_ += (tCryCut - sCryCut_) * k;
+        sPlopCut_ += (tPlopCut - sPlopCut_) * k;
         float L = 0, R = 0;
 
         // ---- wind: low rumble plus a whistling band that rises with the gusts
@@ -186,7 +193,7 @@ void Audio::render(float* out, int frames, int rate) {
                 float n = white();
                 windLp_[c] += (n - windLp_[c]) * 0.015f;
                 float band = windBand_[c].process(n, f, 0.45f);
-                float w = (windLp_[c] * 3.0f + band * 0.16f) * sWind_ * (0.3f + 0.7f * gust_);
+                float w = (windLp_[c] * 2.0f + band * 0.22f) * sWind_ * (0.3f + 0.7f * gust_);
                 (c ? R : L) += w * 0.55f;
             }
         }
@@ -223,6 +230,7 @@ void Audio::render(float* out, int frames, int rate) {
         }
 
         // ---- water: babbling band-passed noise, its pitch and loudness wobbling like a stream
+        float waterL = 0, waterR = 0;
         if (sWater_ > 0.002f) {
             for (int j = 0; j < 4; ++j) {
                 babblePh_[j] += kTau * babbleF_[j] * (0.6f + 0.8f * sFlow_) * dt;
@@ -235,20 +243,30 @@ void Audio::render(float* out, int frames, int rate) {
             waterLp_ += (n0 - waterLp_) * 0.05f;
             for (int c = 0; c < 2; ++c) {
                 float b = waterBand_[c].process(white(), f * (c ? 1.07f : 1.f), 0.25f);
-                (c ? R : L) += (b * am * 0.22f + waterLp_ * 0.35f) * sWater_ * (0.45f + 0.55f * sFlow_);
+                float v = (b * am * 0.22f + waterLp_ * 0.35f) * sWater_ * (0.45f + 0.55f * sFlow_);
+                (c ? waterR : waterL) += v;
             }
+        }
+        {
+            // distance: far water loses its top end, so a river reads as a place, not a source
+            const float wc = 1.f - std::exp(-kTau * (300.f + 6700.f * sWaterCut_) / rate);
+            waterDistLp_[0] += (waterL - waterDistLp_[0]) * wc;
+            waterDistLp_[1] += (waterR - waterDistLp_[1]) * wc;
+            L += waterDistLp_[0];
+            R += waterDistLp_[1];
         }
 
         // ---- campfire: a soft roar and random crackling pops
+        float fireL = 0, fireR = 0;
         if (sFire_ > 0.002f) {
             float n = white();
             fireLp_ += (n - fireLp_) * 0.03f;
-            L += fireLp_ * sFire_ * 0.5f;
-            R += fireLp_ * sFire_ * 0.5f;
-            if (uni() < sFire_ * 14.f * dt) {
+            fireL += fireLp_ * sFire_ * 0.5f;
+            fireR += fireLp_ * sFire_ * 0.5f;
+            if (uni() < sFire_ * 18.f * dt) {
                 for (auto& p : pops_)
                     if (p.amp < 1e-3f) {
-                        p.amp = (0.05f + 0.35f * uni() * uni()) * sFire_;
+                        p.amp = (0.08f + 0.5f * uni() * uni()) * sFire_;
                         p.decay = std::exp(-dt / (0.0015f + 0.006f * uni()));
                         p.pan = 0.3f + 0.4f * uni();
                         p.lp = 0;
@@ -261,8 +279,16 @@ void Audio::render(float* out, int frames, int rate) {
             p.lp += (white() - p.lp) * 0.6f;
             float s = p.lp * p.amp;
             p.amp *= p.decay;
-            L += s * (1 - p.pan);
-            R += s * p.pan;
+            fireL += s * (1 - p.pan);
+            fireR += s * p.pan;
+        }
+        {
+            // distance: a far fire is a dull roar, not a bright crackle
+            const float fc = 1.f - std::exp(-kTau * (300.f + 6700.f * sFireCut_) / rate);
+            fireDistLp_[0] += (fireL - fireDistLp_[0]) * fc;
+            fireDistLp_[1] += (fireR - fireDistLp_[1]) * fc;
+            L += fireDistLp_[0];
+            R += fireDistLp_[1];
         }
 
         // ---- birds: short songs of 2-6 swept whistles, from two birds in different places
@@ -275,7 +301,7 @@ void Audio::render(float* out, int frames, int rate) {
                     if (sBirds_ > 0.05f) {
                         c.notesLeft = 2 + (int)(uni() * 5);
                         c.pan = uni();
-                        c.amp = (0.03f + 0.04f * uni()) * sBirds_;
+                        c.amp = (0.04f + 0.05f * uni()) * sBirds_;
                         c.f0 = 2600.f + 2200.f * uni();
                         c.f1 = c.f0 + (uni() - 0.4f) * 1600.f;
                         c.dur = 0.05f + 0.1f * uni();
@@ -310,7 +336,7 @@ void Audio::render(float* out, int frames, int rate) {
                 cricketPh_[c] += kTau * (c ? 4650.f : 4300.f) * dt;
                 if (cricketPh_[c] > kTau) cricketPh_[c] -= kTau;
                 float gate = t < 0.11f ? std::fmax(0.f, std::sin(kTau * 28.f * t)) : 0.f;
-                (c ? R : L) += std::sin(cricketPh_[c]) * gate * 0.035f * sCrickets_;
+                (c ? R : L) += std::sin(cricketPh_[c]) * gate * 0.045f * sCrickets_;
             }
         }
 
@@ -354,6 +380,9 @@ void Audio::render(float* out, int frames, int rate) {
             float bloop = std::sin(p.phase) * std::fmin(1.f, t / 0.003f) * std::exp(-t / 0.045f);
             float splash = p.f.process(white(), svfF(2200.f, rate), 1.2f) * std::exp(-t / 0.07f) * 0.5f;
             float s = (bloop * 0.45f + splash) * p.gain;
+            const float pc = 1.f - std::exp(-kTau * (400.f + 6000.f * sPlopCut_) / rate);
+            p.cutLp += (s - p.cutLp) * pc;
+            s = p.cutLp;
             L += s * (1.f - p.pan) * 2.f;
             R += s * p.pan * 2.f;
         }
@@ -383,6 +412,9 @@ void Audio::render(float* out, int frames, int rate) {
             }
             cry_.lp += (s - cry_.lp) * 0.35f;  // distance takes the edge off
             s = cry_.lp * cry_.gain;
+            const float cc = 1.f - std::exp(-kTau * (300.f + 6000.f * sCryCut_) / rate);
+            cry_.cutLp += (s - cry_.cutLp) * cc;
+            s = cry_.cutLp;
             L += s * (1.f - cry_.pan) * 2.f;
             R += s * cry_.pan * 2.f;
         }
@@ -456,6 +488,11 @@ void Audio::render(float* out, int frames, int rate) {
             R += s * st.pan * 2.f;
         }
 
+        // space: one short stereo reverb send, so the world sounds like a place and not a studio
+        const float send = (L + R) * 0.5f * sSpace_;
+        L += reverbSample(send, 0);
+        R += reverbSample(send, 1);
+
         // master: a gentle low-pass (~7 kHz) takes the digital fizz off the noise sources, then a soft clip
         masterLp_[0] += (L - masterLp_[0]) * lpK;
         masterLp_[1] += (R - masterLp_[1]) * lpK;
@@ -464,6 +501,34 @@ void Audio::render(float* out, int frames, int rate) {
         out[i * 2] = L / (1.f + std::fabs(L));
         out[i * 2 + 1] = R / (1.f + std::fabs(R));
     }
+}
+
+// Four damped combs into two allpasses per channel; the right channel's delays are 23 samples longer
+// so the wet return is wide instead of mono. Feedback 0.76 gives roughly a 0.6 s tail.
+float Audio::reverbSample(float in, int ch) {
+    static constexpr int kCombLen[4] = {1116, 1188, 1277, 1356};
+    static constexpr int kApLen[2] = {225, 556};
+    float out = 0;
+    for (int c = 0; c < 4; ++c) {
+        const int n = kCombLen[c] + ch * 23;
+        int& i = combIdx_[ch][c];
+        const float y = comb_[ch][c][i];
+        combStore_[ch][c] = y * 0.75f + combStore_[ch][c] * 0.25f;  // damping
+        comb_[ch][c][i] = in + combStore_[ch][c] * 0.76f;
+        if (++i >= n) i = 0;
+        out += y;
+    }
+    out *= 0.25f;
+    for (int a = 0; a < 2; ++a) {
+        const int n = kApLen[a] + ch * 23;
+        int& i = apIdx_[ch][a];
+        const float buf = ap_[ch][a][i];
+        const float y = -out + buf;
+        ap_[ch][a][i] = out + buf * 0.5f;
+        if (++i >= n) i = 0;
+        out = y;
+    }
+    return out * 0.5f;
 }
 
 }  // namespace ash

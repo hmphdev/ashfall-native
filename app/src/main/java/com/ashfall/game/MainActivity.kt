@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
         val saves = SaveStore(this)
         val save = saves.load() ?: SaveState.newWorld().also { saves.save(it) }
         NativeEngine.setSeed(save.seed)
+        NativeEngine.setWorldTime(save.clock)
         if (save.hasPose && savedInstanceState == null) NativeEngine.restorePose(save.x, save.z, save.yaw)
         NativeEngine.setProgress(save.embers, save.beacon)
         surface = GameSurfaceView(this, msaaSamples = prefs.surfaceSamples)

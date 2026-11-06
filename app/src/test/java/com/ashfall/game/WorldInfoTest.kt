@@ -57,12 +57,14 @@ class WorldInfoTest {
 
     @Test
     fun saveRoundTripsAndCollectsSites() {
-        var s = SaveState(seed = 77, x = 1f, z = 2f, yaw = 0.5f, embers = 5, revealed = 7, beacon = false)
+        var s = SaveState(seed = 77, x = 1f, z = 2f, yaw = 0.5f, embers = 5, revealed = 7, beacon = false, clock = 13.5f)
         s = s.withSites(listOf(Site("village", 1f, 2f, "Oakford", "42"), Site("camp", 0f, 0f, "a camp", "9")))
         s = s.withSites(listOf(Site("village", 1f, 2f, "Oakford", "42")))
         assertEquals(1, s.sites.size)  // camps aren't kept, nothing twice
         s = s.copy(visitedIds = setOf("42"), playSeconds = 600)
         assertEquals(s, SaveState.decode(SaveState.encode(s)))
+        // saves written before the clock existed still load, at the default morning
+        assertEquals(8f, SaveState.decode("{\"seed\":1}").clock, 1e-4f)
         assertTrue(!SaveState(seed = 3).hasPose)
         assertEquals("Find the remaining embers. Ask around.", Quest.objective(0b1, false, 0b1))
     }

@@ -54,6 +54,8 @@ ASH_JNI(void, addLook)(JNIEnv*, jclass, jfloat dx, jfloat dy) { engine()->addLoo
 ASH_JNI(void, setDialogueOpen)(JNIEnv*, jclass, jboolean open) { engine()->setDialogueOpen(open == JNI_TRUE); }
 ASH_JNI(void, setSprint)(JNIEnv*, jclass, jboolean on) { engine()->setSprint(on == JNI_TRUE); }
 ASH_JNI(jfloat, stamina)(JNIEnv*, jclass) { return engine()->stamina(); }
+ASH_JNI(jfloat, worldTime)(JNIEnv*, jclass) { return engine()->worldTime(); }
+ASH_JNI(void, setWorldTime)(JNIEnv*, jclass, jfloat hours) { engine()->setWorldTime(hours); }
 ASH_JNI(void, setQuality)(JNIEnv*, jclass, jint level) { engine()->setQuality(level); }
 ASH_JNI(void, setPaused)(JNIEnv*, jclass, jboolean paused) { engine()->setPaused(paused == JNI_TRUE); }
 ASH_JNI(void, setDebugFlags)(JNIEnv*, jclass, jint flags) { engine()->setDebugFlags(flags); }

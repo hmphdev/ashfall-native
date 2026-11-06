@@ -38,6 +38,9 @@ public:
         std::atomic<float> cryGain{0.3f}, cryPan{0.5f};
         std::atomic<int> chimes{0};          // kind 0: an ember taken (bright rising bells); 1: through a waygate
         std::atomic<int> chimeKind{0};
+        // space: a short stereo reverb send, and distance low-pass per source (1 bright .. 0 muffled)
+        std::atomic<float> space{0.14f};
+        std::atomic<float> waterCut{1.f}, fireCut{1.f}, plopCut{1.f}, cryCut{1.f};
     };
 
     Params params;
@@ -78,10 +81,10 @@ private:
     // chimes: a few bell partials per note; kind 0 three rising notes, kind 1 a slow low chord swell
     struct Chime { float t = -1; int kind = 0; float ph[9] = {}; Svf f; } chime_;
     // fish plop: a pitched "bloop" falling in pitch, plus a little splash noise
-    struct Plop { float t = -1, gain = 0, pan = 0.5f, phase = 0, f0 = 600; Svf f; } plops_[2];
+    struct Plop { float t = -1, gain = 0, pan = 0.5f, phase = 0, f0 = 600; float lp = 0, cutLp = 0; Svf f; } plops_[2];
     int plopNext_ = 0;
     // bird cry: hawk = a long falling scream with vibrato; crow = two or three rough caws
-    struct Cry { float t = -1, gain = 0, pan = 0.5f, phase = 0, lp = 0; int kind = 0, notes = 1; Svf f; } cry_;
+    struct Cry { float t = -1, gain = 0, pan = 0.5f, phase = 0, lp = 0, cutLp = 0; int kind = 0, notes = 1; Svf f; } cry_;
     // wind
     float windLp_[2] = {0, 0}, gust_ = 0.5f, gustTarget_ = 0.5f, gustTimer_ = 0;
     Svf windBand_[2];
@@ -102,6 +105,17 @@ private:
     // thunder
     float thunderT_ = -1, thunderGain_ = 1, thunderLp_ = 0, thunderLp2_ = 0, rollPh_ = 0;
     float masterLp_[2] = {0, 0};
+    // a short stereo reverb (4 damped combs + 2 allpasses per channel); one mono send, wet return
+    float sSpace_ = 0;
+    float comb_[2][4][1400] = {};
+    int combIdx_[2][4] = {};
+    float combStore_[2][4] = {};
+    float ap_[2][2][600] = {};
+    int apIdx_[2][2] = {};
+    float reverbSample(float in, int ch);
+    // distance low-pass (water is stereo, fire is summed into two states for a small width)
+    float waterDistLp_[2] = {0, 0}, fireDistLp_[2] = {0, 0};
+    float sWaterCut_ = 1, sFireCut_ = 1, sCryCut_ = 1, sPlopCut_ = 1;
     // footsteps
     Step steps_[3];
     int stepNext_ = 0, stepFoot_ = 0;
