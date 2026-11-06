@@ -67,8 +67,10 @@ void Engine::nearWorker() {
         auto g = gen();
         if (!g) continue;
         auto mb = std::make_unique<MeshBuilder>();
-        buildGrassRing(*g, meshes_, x, z, 12.f,
-                       gid * 7919u + (uint32_t)(x * 13.f) * 31u + (uint32_t)(z * 17.f), *mb);
+        // Seed from the world, never from the player: the ring is a slice of one fixed world grid,
+        // so a cell must hold the same tuft every rebuild. A position-dependent seed re-rolled all
+        // ~2k near tufts on every step, which reads as the whole field flickering.
+        buildGrassRing(*g, meshes_, x, z, 12.f, g->seed(), *mb);
         std::lock_guard<std::mutex> lock(nearMutex_);
         if (nearQuit_) return;
         nearBuild_ = std::move(mb);
@@ -329,7 +331,11 @@ void Engine::stream(bool all) {
         }
         if (ring && glReady_) renderer_.setNearGrass(*ring);
     }
-    if (glReady_ && std::hypot(px - nearAtX_, pz - nearAtZ_) > 3.5f) {
+    // Rebuild every 1.5 m, not every 3.5: each rebuild adds the crescent of cells that was outside
+    // the old disc, and the density taper only makes that crescent sparse where it is thin. At
+    // 3.5 m the band just ahead of the player gained up to 7 tufts/m2 in one frame, which is the
+    // "grass appearing out of thin air" pop. At 1.5 m it peaks near the chunk scatter's own 2/m2.
+    if (glReady_ && std::hypot(px - nearAtX_, pz - nearAtZ_) > 1.5f) {
         nearAtX_ = px;
         nearAtZ_ = pz;
         std::lock_guard<std::mutex> lock(nearMutex_);
