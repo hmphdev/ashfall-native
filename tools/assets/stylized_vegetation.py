@@ -73,8 +73,10 @@ GRASS = [(0.0, (0.08, 0.15, 0.07)), (0.35, (0.18, 0.31, 0.11)), (0.7, (0.38, 0.5
 GRASS_DRY = [(0.0, (0.13, 0.15, 0.07)), (0.4, (0.32, 0.35, 0.14)), (0.75, (0.55, 0.54, 0.25)),
              (1.0, (0.76, 0.70, 0.42))]
 # solid blades: no painted card to carry the midtones, so the ramp starts brighter than the card art
-GRASS_BLADE = [(0.0, (0.13, 0.22, 0.07)), (0.35, (0.20, 0.33, 0.10)), (0.7, (0.31, 0.47, 0.15)),
-               (1.0, (0.44, 0.60, 0.24))]
+# Dark root, bright yellow-green tip: the contrast is what makes a mass of overlapping blades read
+# as individual grass instead of averaging into one flat green sheet.
+GRASS_BLADE = [(0.0, (0.10, 0.18, 0.05)), (0.35, (0.18, 0.31, 0.09)), (0.7, (0.32, 0.50, 0.15)),
+               (1.0, (0.52, 0.72, 0.26))]
 FERN = [(0.0, (0.05, 0.13, 0.08)), (0.35, (0.12, 0.27, 0.13)), (0.7, (0.27, 0.45, 0.19)),
         (1.0, (0.50, 0.64, 0.28))]
 FLOWER = [(0.0, (0.62, 0.52, 0.38)), (0.6, (0.86, 0.78, 0.58)), (1.0, (0.97, 0.92, 0.76))]

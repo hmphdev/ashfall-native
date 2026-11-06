@@ -39,6 +39,15 @@ static float clusterDensity(const ScatterRule& r, float x, float z) {
     return t * t * (3.f - 2.f * t);
 }
 
+// Most of a meadow is ankle-to-knee grass; chest-high waves only where the noise peaks. The tall
+// swathes are what read as "Tsushima", but if every tuft is chest-high the field is a wall and you
+// cannot see anything. Shared by the ring and the scatter so both draw the same swathes.
+static float grassHeightScale(float x, float z) {
+    const float f = fbm(x * 0.045f + 31.f, z * 0.045f + 17.f);
+    const float t = clampf((f - 0.45f) / 0.25f, 0.f, 1.f);
+    return 0.5f + 0.5f * (t * t * (3.f - 2.f * t));
+}
+
 // The rules that make the skyline: placed identically in near and far chunks (far ones use *_far_ meshes).
 bool isSmall(const std::string& f) {
     for (const char* p : {"grass_", "snowgrass_", "fern_", "tallgrass_", "reed_", "beachgrass_", "monstera_", "giantfern_"})
@@ -874,7 +883,7 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         const bool useFar = !far.empty() && (lod > 0 || blade);
         const PakMesh& m = useFar ? *far[(uint32_t)(farU * 1000) % far.size()]
                                   : *fam[pick % fam.size()];
-        float s = lerpf(r.sMin, r.sMax, su);
+        float s = lerpf(r.sMin, r.sMax, su) * (blade ? grassHeightScale(x, z) : 1.f);
         Vec3 tint = lerp(r.tintLo, r.tintHi, tu);
         float y = g.h;
         if (!small) {
@@ -1092,7 +1101,7 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             const Ground gr = g.ground(px, pz);
             if (gr.h < kSeaLevel + 0.3f || gr.river > 0.05f) continue;
             const PakMesh& m = *fam[rng.nextU() % fam.size()];
-            const float s = lerpf(rule->sMin, rule->sMax, rng.next());
+            const float s = lerpf(rule->sMin, rule->sMax, rng.next()) * grassHeightScale(px, pz);
             // colour: patches from world-space noise, a per-tuft spread, and the odd dry tuft
             const float patch = fbm(px * 0.12f + 3.f, pz * 0.12f - 7.f);
             Vec3 tint = lerp(rule->tintLo, rule->tintHi, rng.next() * 0.5f + patch * 0.5f);
