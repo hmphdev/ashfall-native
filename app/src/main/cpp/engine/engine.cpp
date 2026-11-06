@@ -407,6 +407,12 @@ void Engine::onDrawFrame() {
     auto t0 = std::chrono::steady_clock::now();
     stream(!wasReady);
     msStream_ = msStream_ * 0.9f + ms(t0) * 0.1f;
+    if (!wasReady && (flags_.load() & STATE_READY) && !readyLogged_) {
+        readyLogged_ = true;
+        ASH_LOGI("world ready in %.0f ms (last stream %.0f ms, %zu chunks)",
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - born_).count(), ms(t0),
+                 chunks_.size());
+    }
     if (!(flags_.load() & STATE_READY)) {
         haveLast_ = false;  // building the ground under you: don't count it as a frame
         updateAtmosphere(0.f, true);
@@ -873,6 +879,7 @@ void Engine::updateNpc(float dt) {
     forNear(16.f, [&](const World& w) {
         for (size_t i = 0; i < w.people.size(); ++i) {
             const auto& p = w.people[i];
+            if (p.beast) continue;  // animals are never talk targets
             float d = std::hypot(camPos_.x - p.pos.x, camPos_.z - p.pos.z);
             if (d < nearestDist_) { nearestDist_ = d; nearest_ = {&w, (int)i}; }
             if (!activeKey_.empty() && p.key == activeKey_) { active = {&w, (int)i}; activeDist = d; }
@@ -1316,6 +1323,32 @@ FrameParams Engine::frameParams() {
             float dx = camPos_.x - p.pos.x, dz = camPos_.z - p.pos.z;
             float d = std::hypot(dx, dz);
             if (d > 60.f) continue;
+            if (p.beast) {
+                // wildlife: a slow wander, and a startle that leans the visible body away from the camera
+                float wa = t * 0.4f + p.phase;
+                Vec3 drift{std::sin(wa) * 0.8f, 0, std::sin(wa * 0.63f + 1.7f) * 0.8f};
+                float yaw = p.yaw + 0.5f * std::sin(t * 0.15f + p.phase);
+                float hop = 0.f;
+                float ax = p.pos.x - camPos_.x, az = p.pos.z - camPos_.z;
+                float ad = std::hypot(ax, az);
+                if (ad < 7.f && ad > 0.001f) {
+                    float k = 1.f - ad / 7.f;
+                    k *= k;  // eased startle
+                    drift.x += ax / ad * 2.5f * k;
+                    drift.z += az / ad * 2.5f * k;
+                    yaw = std::atan2(ax, az);
+                    hop = std::sin(t * 6.f + p.phase) * 0.06f * k;
+                }
+                // no head weights: the whole body moves; the renderer keeps drawing the static tail
+                FrameParams::PersonPose o;
+                o.chunk = &w;
+                o.index = (int)i;
+                o.body = Mat4::translation(p.pos + drift + Vec3{0, hop, 0}) * Mat4::rotY(yaw);
+                o.head = o.body;
+                o.breath = Mat4::identity();
+                f.people.push_back(o);
+                continue;
+            }
             Vec3& h = heads_[p.key];
             const bool talking = dlg && p.key == activeKey_;
             {

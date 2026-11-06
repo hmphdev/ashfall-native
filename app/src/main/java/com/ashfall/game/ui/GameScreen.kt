@@ -32,6 +32,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -116,6 +117,9 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     var notice by remember { mutableStateOf<String?>(null) }
     var reportStep by remember { mutableStateOf<String?>(null) }
     var hintVisible by remember { mutableStateOf(true) }
+    // the title card; remembered so a quality restart drops you back into the game, not the title
+    var showTitle by rememberSaveable { mutableStateOf(true) }
+    val titleNow by rememberUpdatedState(showTitle)
     var sprintOn by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var aiOpen by remember { mutableStateOf(false) }
@@ -136,6 +140,16 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         val p = NativeEngine.pose()
         save = s.copy(x = p[0], z = p[1], yaw = p[2], clock = clock)
         saves.save(save)
+    }
+
+    fun beginNewStory() {
+        showTitle = false
+        hintVisible = true
+        talk.resetCampaign()
+        val fresh = SaveState.newWorld()
+        saves.save(fresh)
+        save = fresh
+        NativeEngine.setSeed(fresh.seed)
     }
 
     fun liveContext(rumour: String = ""): LiveContext {
@@ -223,8 +237,8 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             arrival = null
         }
     }
-    LaunchedEffect(ready, inSetup) {
-        if (ready && !inSetup) {
+    LaunchedEffect(ready, inSetup, showTitle) {
+        if (ready && !inSetup && !showTitle) {
             delay(10000)
             hintVisible = false
         }
@@ -245,7 +259,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     LaunchedEffect(ready, inSetup) {
         while (ready && !inSetup) {
             delay(2000)
-            if (paused) continue
+            if (paused || titleNow) continue
             val p = NativeEngine.pose()
             val found = Site.parseList(NativeEngine.structuresNear(p[0], p[1], 160f))
             var s = save.withSites(found).copy(playSeconds = save.playSeconds + 2)
@@ -269,7 +283,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             withFrameNanos { now ->
                 val f = NativeEngine.stateFlags()
                 if (f != flags) flags = f
-                val blocked = reportStep != null || talk.campaign == null
+                val blocked = reportStep != null || talk.campaign == null || titleNow
                 val mx = if (blocked) 0f else (stick.x + keyboard.axisX()).coerceIn(-1f, 1f)
                 val my = if (blocked) 0f else (stick.y + keyboard.axisY()).coerceIn(-1f, 1f)
                 NativeEngine.setMove(mx, my)
@@ -297,7 +311,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                         toast = "EMBER OF THE $title" to if (n >= Quest.TOTAL) "All seven! Take them home to Ashfall." else "$n of ${Quest.TOTAL} embers"
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     }
-                    if (talk.campaign != null && f and NativeEngine.FLAG_READY != 0 && !currentPaused &&
+                    if (talk.campaign != null && f and NativeEngine.FLAG_READY != 0 && !currentPaused && !titleNow &&
                         talk.tick(TalkTarget.parse(NativeEngine.nearbyPerson()), liveContext())) {
                         NativeEngine.setDialogueOpen(false)
                         keyboard.typing = false
@@ -328,16 +342,21 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     DisposableEffect(keyboard) {
         keyboard.onAction = { action ->
             when (action) {
-                KeyboardInput.Action.Talk -> if (flags and NativeEngine.FLAG_NEAR_BEACON != 0 && target == null) lightBeacon() else openTalk()
+                KeyboardInput.Action.Talk -> if (!showTitle) {
+                    if (flags and NativeEngine.FLAG_NEAR_BEACON != 0 && target == null) lightBeacon() else openTalk()
+                }
                 KeyboardInput.Action.Close -> when {
                     aiOpen -> aiOpen = false
+                    showTitle -> activity?.moveTaskToBack(true)
                     mapOpen -> mapOpen = false
                     menuOpen -> menuOpen = false
                     talk.open -> closeTalk()
                     talk.campaign != null -> menuOpen = true
                 }
-                KeyboardInput.Action.Menu -> if (talk.campaign != null) menuOpen = !menuOpen
-                is KeyboardInput.Action.Choose -> talk.suggestions.getOrNull(action.index)?.let { talk.say(it, liveContext()) }
+                KeyboardInput.Action.Menu -> if (!showTitle && talk.campaign != null) menuOpen = !menuOpen
+                is KeyboardInput.Action.Choose -> if (!showTitle) {
+                    talk.suggestions.getOrNull(action.index)?.let { talk.say(it, liveContext()) }
+                }
             }
         }
         onDispose { keyboard.onAction = null }
@@ -345,6 +364,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     BackHandler(enabled = true) {
         when {
             aiOpen -> aiOpen = false
+            showTitle -> activity?.moveTaskToBack(true)
             mapOpen -> mapOpen = false
             menuOpen -> menuOpen = false
             chatting -> closeTalk()
@@ -373,7 +393,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize())
 
         // you can always walk (even mid-conversation); looking stays on the right half
-        if (!inSetup && !paused) {
+        if (!inSetup && !paused && !showTitle) {
             Row(Modifier.fillMaxSize()) {
                 MovePad(stick, Modifier.weight(0.42f).fillMaxHeight())
                 LookPad(Modifier.weight(0.58f).fillMaxHeight())
@@ -381,7 +401,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         }
 
         // the soft keyboard pushes the chat card up instead of covering it
-        if (!inSetup) Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).imePadding()) {
+        if (!inSetup && !showTitle) Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).imePadding()) {
             // top left: menu, then the goal
             Column(Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 12.dp)) {
                 BasicText(
@@ -445,11 +465,11 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             )
         }
 
-        Reticle(near = target != null && !chatting, hidden = chatting || inSetup || paused)
-        ArrivalCard(arrival.takeIf { !inSetup && !paused }, null)
-        Toast(toast?.first, toast?.second)
+        Reticle(near = target != null && !chatting, hidden = chatting || inSetup || paused || showTitle)
+        ArrivalCard(arrival.takeIf { !inSetup && !paused && !showTitle }, null)
+        Toast(if (showTitle) null else toast?.first, toast?.second)
 
-        if (inSetup && ready) SetupScreen(
+        if (inSetup && ready && !showTitle) SetupScreen(
             writer = writer,
             aiReady = router.hasProviders(),
             onOpenAi = { aiOpen = true },
@@ -472,13 +492,8 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 fps = { showFps = !showFps; prefs.showFps = showFps },
                 ai = { aiOpen = true },
                 newStory = {
-                    // a new story is a new world
                     menuOpen = false
-                    talk.resetCampaign()
-                    val fresh = SaveState.newWorld()
-                    saves.save(fresh)
-                    save = fresh
-                    NativeEngine.setSeed(fresh.seed)
+                    beginNewStory()
                 },
                 perfReport = {
                     menuOpen = false
@@ -494,13 +509,31 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             ),
         )
         if (mapOpen) MapScreen(save, landmarks, pose[0], pose[1], pose[2], onTravel = ::travel, onClose = { mapOpen = false })
+        AnimatedVisibility(
+            visible = showTitle,
+            enter = fadeIn(tween(0)),
+            exit = fadeOut(tween(450)),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            TitleScreen(
+                campaignTitle = campaign?.title,
+                embers = Quest.count(save.embers),
+                beacon = save.beacon,
+                ready = ready,
+                aiLabel = router.current()?.label ?: "Offline",
+                onContinue = { showTitle = false; hintVisible = true },
+                onBegin = { showTitle = false; hintVisible = true },
+                onNewStory = { beginNewStory() },
+                onAi = { aiOpen = true },
+            )
+        }
         if (aiOpen) AiSettings(
             llmConfig, router,
             onChange = { llmConfig = it; llmStore.save(it) },
             onTyping = { keyboard.typing = it },
             onClose = { aiOpen = false; keyboard.typing = false },
         )
-        LoadingVeil(visible = !ready, subtitle = if (save.hasPose || !inSetup) "THE ROAD GOES ON" else "BUILDING THE WORLD")
+        LoadingVeil(visible = !ready && !showTitle, subtitle = if (save.hasPose || !inSetup) "THE ROAD GOES ON" else "BUILDING THE WORLD")
     }
 }
 

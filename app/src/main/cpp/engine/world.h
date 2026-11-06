@@ -113,6 +113,7 @@ struct World {
         std::string place;  // the structure's name
         std::string kind;   // the structure's kind ("village", "city"...)
         int biome = 0;
+        bool beast = false;  // wildlife: never a talk target, animated as a whole body
     };
     std::vector<Person> people;
 

@@ -110,7 +110,7 @@ fun TalkButton(visible: Boolean, label: String, onClick: () -> Unit, modifier: M
 
 @Composable
 fun LoadingVeil(visible: Boolean, subtitle: String = "BUILDING THE VILLAGE") {
-    AnimatedVisibility(visible = visible, enter = fadeIn(tween(0)), exit = fadeOut(tween(800))) {
+    AnimatedVisibility(visible = visible, enter = fadeIn(tween(400)), exit = fadeOut(tween(800))) {
         Column(
             Modifier.fillMaxSize().background(Ash.Ink),
             verticalArrangement = Arrangement.Center,

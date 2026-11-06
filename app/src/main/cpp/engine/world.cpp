@@ -16,6 +16,11 @@ namespace ash {
 
 namespace {
 bool startsWith(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
+bool isBeastMesh(const std::string& n) {
+    for (const char* b : {"wolf", "deer", "boar", "rabbit", "crow"})
+        if (n == b) return true;
+    return false;
+}
 uint32_t hash4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     uint32_t h = a * 0x9E3779B1u ^ (b + 0x7F4A7C15u) * 0x85EBCA6Bu;
     h ^= h >> 15;
@@ -475,6 +480,12 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
     p.yaw = yaw;
     p.mesh = name;
     p.phase = std::fmod(std::fabs(x * 12.9898f + z * 78.233f), 6.2831f);
+    if (isBeastMesh(name)) {
+        p.beast = true;
+        p.key = "beast:" + std::to_string(cx) + ":" + std::to_string(cz) + ":" + std::to_string(people.size());
+        p.role = "wildlife";
+        p.biome = gen->biomes(x, z).top();
+    }
     headAndChest(*m, p.headPivotY, p.chestPivotY);
     people.push_back(p);
     addCircle(x, z, 0.35f);
@@ -576,11 +587,8 @@ void World::setCastOverride(const std::string& mesh) {
 
 static bool personMesh(const std::string& n) {
     // beasts (beast.py) and the viewmodels/weapons also ship _lod1/_lod2, but they are not townsfolk
-    static const char* kBeasts[] = {"wolf", "deer", "boar", "rabbit", "crow"};
     if (n.rfind("vm_", 0) == 0 || n.rfind("wpn_", 0) == 0 || n.rfind("prop_", 0) == 0) return false;
-    for (const char* b : kBeasts)
-        if (n == b) return false;
-    return true;
+    return !isBeastMesh(n);
 }
 
 std::string World::pickCharacter(const MeshPak& meshes, const std::string& role, uint32_t seed) {
@@ -953,6 +961,36 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
         }
     makeTerrain(c);
     makeWater(c);
+    if (lod == 0) {
+        // wildlife: a few deterministic animals per near chunk, off the water and outside settlements
+        Rng rng(hash4(g.seed(), (uint32_t)cx, (uint32_t)cz, 7));
+        const int want = (rng.next() < 0.35f ? 1 : 0) + (rng.next() < 0.08f ? 1 : 0);
+        for (int i = 0; i < want; ++i) {
+            for (int tries = 0; tries < 8; ++tries) {
+                float x = x0() + 4.f + rng.range(0, kChunk - 8.f);
+                float z = z0() + 4.f + rng.range(0, kChunk - 8.f);
+                if (g.waterDepth(x, z) >= 0.15f) continue;
+                bool inSettlement = false;
+                for (const auto& s : near)
+                    if (std::hypot(x - s.x, z - s.z) < s.radius * 1.15f) { inSettlement = true; break; }
+                if (inSettlement) continue;
+                const std::string& id = biomes()[g.biomes(x, z).top()].id;
+                float r = rng.next();
+                const char* mesh = "rabbit";
+                if (id == "plains" || id == "forest" || id == "cherry" || id == "savanna")
+                    mesh = r < 0.34f ? "deer" : (r < 0.67f ? "rabbit" : "crow");
+                else if (id == "jungle" || id == "swamp")
+                    mesh = r < 0.5f ? "boar" : "rabbit";
+                else if (id == "redwood" || id == "mountains" || id == "snowy_mountains" || id == "snowfields")
+                    mesh = r < 0.2f ? "wolf" : (r < 0.65f ? "deer" : "rabbit");
+                else if (id == "desert" || id == "badlands" || id == "wastes" || id == "beach")
+                    mesh = r < 0.5f ? "crow" : "rabbit";
+                if (!c.meshes.find(mesh)) continue;
+                addCharacter(c, mesh, x, z, rng.range(0, 2 * PI));
+                break;
+            }
+        }
+    }
     const float cell = lod == 0 ? kCell : kChunk;
     sortCells(opaque, opaqueCells, cell);
     sortCells(foliage, foliageCells, cell);

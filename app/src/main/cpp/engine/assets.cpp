@@ -1,5 +1,6 @@
 #include "assets.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -42,6 +43,13 @@ void AssetSource::setAndroidManager(AAssetManager* mgr) { gManager = mgr; }
 void AssetSource::setDirectory(const std::string& dir) { gDirectory = dir; }
 
 bool AssetSource::read(const std::string& name, std::vector<uint8_t>& out) {
+    auto t0 = std::chrono::steady_clock::now();
+    auto log = [&](bool ok) {
+        if (out.size() >= 2'000'000)
+            ASH_LOGI("read %s: %.1f MB in %.0f ms", name.c_str(), out.size() / 1e6,
+                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        return ok;
+    };
 #if defined(__ANDROID__)
     if (gManager) {
         AAsset* a = AAssetManager_open(gManager, name.c_str(), AASSET_MODE_BUFFER);
@@ -49,7 +57,7 @@ bool AssetSource::read(const std::string& name, std::vector<uint8_t>& out) {
         out.resize((size_t)AAsset_getLength(a));
         int n = AAsset_read(a, out.data(), out.size());
         AAsset_close(a);
-        return n == (int)out.size();
+        return log(n == (int)out.size());
     }
 #endif
     std::string path = gDirectory + "/" + name;
@@ -60,11 +68,12 @@ bool AssetSource::read(const std::string& name, std::vector<uint8_t>& out) {
     std::fseek(f, 0, SEEK_SET);
     size_t n = std::fread(out.data(), 1, out.size(), f);
     std::fclose(f);
-    return n == out.size();
+    return log(n == out.size());
 }
 
 bool TexturePak::load(const std::string& file) {
     if (!AssetSource::read(file, blob)) return false;
+    auto t0 = std::chrono::steady_clock::now();
     Reader r{blob.data(), blob.data() + blob.size()};
     char magic[4];
     for (char& c : magic) c = (char)r.get<uint8_t>();
@@ -98,13 +107,15 @@ bool TexturePak::load(const std::string& file) {
         index[L.name] = (int)layers.size();
         layers.push_back(std::move(L));
     }
-    ASH_LOGI("textures: %zu layers of %d px (%.1f MB)", layers.size(), size, blob.size() / 1e6);
+    ASH_LOGI("textures: %zu layers of %d px (%.1f MB, parse %.0f ms)", layers.size(), size, blob.size() / 1e6,
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return r.ok;
 }
 
 bool MeshPak::load(const std::string& file, const TexturePak& tex) {
     std::vector<uint8_t> data;
     if (!AssetSource::read(file, data)) return false;
+    auto t0 = std::chrono::steady_clock::now();
     Reader r{data.data(), data.data() + data.size()};
     char magic[4];
     for (char& c : magic) c = (char)r.get<uint8_t>();
@@ -140,7 +151,8 @@ bool MeshPak::load(const std::string& file, const TexturePak& tex) {
         index[m.name] = (int)meshes.size();
         meshes.push_back(std::move(m));
     }
-    ASH_LOGI("meshes: %zu", meshes.size());
+    ASH_LOGI("meshes: %zu (parse %.0f ms)", meshes.size(),
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return r.ok;
 }
 
@@ -171,6 +183,15 @@ struct Json {
         double v = std::strtod(p, &e);
         if (e == p) ok = false;
         p = e;
+        return v;
+    }
+    // vertexPart is millions of small non-negative ints; strtod dominates rig loading on slow phones.
+    uint32_t small() {
+        ws();
+        uint32_t v = 0;
+        const char* s = p;
+        while (p < end && *p >= '0' && *p <= '9') v = v * 10 + (uint32_t)(*p++ - '0');
+        if (p == s) ok = false;
         return v;
     }
     void skip() {
@@ -208,6 +229,7 @@ struct Json {
 bool MeshPak::loadRigs(const std::string& file) {
     std::vector<uint8_t> data;
     if (!AssetSource::read(file, data)) return false;
+    auto t0 = std::chrono::steady_clock::now();
     Json j{(const char*)data.data(), (const char*)data.data() + data.size()};
     int dropped = 0;
     j.object([&](const std::string& mesh) {
@@ -231,7 +253,7 @@ bool MeshPak::loadRigs(const std::string& file) {
                     rig.parts.push_back(std::move(part));
                 });
             } else if (key == "vertexPart") {
-                j.array([&] { rig.vertexPart.push_back((uint8_t)j.num()); });
+                j.array([&] { rig.vertexPart.push_back((uint8_t)j.small()); });
             } else j.skip();
         });
         const PakMesh* m = find(mesh);
@@ -239,7 +261,8 @@ bool MeshPak::loadRigs(const std::string& file) {
         else dropped++;
     });
     if (!j.ok) { ASH_LOGE("rig.json: parse error at byte %d", (int)(j.p - (const char*)data.data())); rigs.clear(); return false; }
-    ASH_LOGI("rigs: %zu (%d without a matching mesh)", rigs.size(), dropped);
+    ASH_LOGI("rigs: %zu (%d without a matching mesh, parse %.0f ms)", rigs.size(), dropped,
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return true;
 }
 

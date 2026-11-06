@@ -278,6 +278,7 @@ private:
     std::chrono::steady_clock::time_point last_{};
     std::chrono::steady_clock::time_point born_{std::chrono::steady_clock::now()};
     bool firstFrame_ = false;
+    bool readyLogged_ = false;
     bool haveLast_ = false;
     int fpsFrames_ = 0;
     float fpsTime_ = 0;
