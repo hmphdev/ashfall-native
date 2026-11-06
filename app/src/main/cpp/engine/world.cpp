@@ -29,6 +29,16 @@ uint32_t hash4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
     h = (h ^ (d * 0x165667B1u)) * 0x9E3779B1u;
     return h ^ (h >> 16);
 }
+// 0..1 grass density from a rule's cluster noise: 0 in the glades, 1 in the meadows, soft in
+// between. The near ring and the chunk scatter both call this, so their patches line up exactly
+// and the 12 m handover stops reading as "no grass here, a wall of grass there".
+static float clusterDensity(const ScatterRule& r, float x, float z) {
+    if (r.clusterScale <= 0) return 1.f;
+    const float cl = fbm(x * r.clusterScale + 11.f, z * r.clusterScale - 4.f);
+    const float t = clampf((cl - r.clusterBias) / 0.22f, 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
 // The rules that make the skyline: placed identically in near and far chunks (far ones use *_far_ meshes).
 bool isSmall(const std::string& f) {
     for (const char* p : {"grass_", "snowgrass_", "fern_", "tallgrass_", "reed_", "beachgrass_", "monstera_", "giantfern_"})
@@ -842,10 +852,10 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         const uint32_t pick = rng.nextU();
         const float su = rng.next(), tu = rng.next(), rot = rng.next() * PI * 2, t1 = rng.range(-0.2f, 0.2f),
                     t2 = rng.range(-0.2f, 0.2f), farU = rng.next();
-        if (r.clusterScale > 0 && fbm(x * r.clusterScale + 11, z * r.clusterScale - 4) < r.clusterBias) continue;
+        const float dense = clusterDensity(r, x, z);
         const Ground g = gen->ground(x, z);
         float w = g.mix.weight(biome);
-        if (acc >= w) continue;
+        if (acc >= w * dense) continue;
         if (g.h < kSeaLevel + 0.3f || g.river > 0.05f) continue;
         if (r.nearWater > 0 && shoreDistance(x, z) > r.nearWater) continue;
         bool inside = false;
@@ -1070,6 +1080,11 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             // density falls off with radius: the same tuft count reaches further and hands over to the
             // chunk scatter gradually, instead of stopping at a visible ring
             if (rng.next() < (d / radius) * (d / radius)) continue;
+            // Same patchiness as the chunk scatter (see clusterDensity), so the thick and bare
+            // patches line up across the handover. A second, 3 m noise breaks up the near carpet:
+            // the meadow-scale field alone is wider than the whole ring, so up close it reads even.
+            const float dens = clusterDensity(*rule, px, pz) * (0.55f + 0.45f * fbm(px * 0.33f, pz * 0.33f));
+            if (rng.next() > dens) continue;
             bool inside = false;
             for (const auto& st : near)
                 if (std::hypot(px - st.x, pz - st.z) < st.radius) { inside = true; break; }

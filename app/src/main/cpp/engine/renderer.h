@@ -128,7 +128,7 @@ public:
     void removeChunk(const World& w);
     void clearChunks();
     // Dense player-centred grass ring, drawn opaque with the blade batches (see buildGrassRing).
-    void setNearGrass(const MeshBuilder& mb);
+    void setNearGrass(MeshBuilder& mb);
     void resize(int w, int h);
     void setQuality(const Quality& q);
     void render(const FrameParams& f);

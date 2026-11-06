@@ -363,20 +363,14 @@ void Renderer::clearChunks() {
     shadowDirty_ = true;
 }
 
-void Renderer::setNearGrass(const MeshBuilder& mb) {
+void Renderer::setNearGrass(MeshBuilder& mb) {
     freeBatch(nearGrass_);
     nearCells_.clear();
     if (mb.idx.empty()) return;
+    // One disc, but only a wedge of it is on screen: sorting the tufts into 4 m cells lets the
+    // frustum test drop the grass behind the player instead of vertex-shading and binning it.
+    World::sortCells(mb, nearCells_, 4.f);
     nearGrass_ = uploadMesh(mb);
-    World::Cell c;
-    c.count = (uint32_t)mb.idx.size();
-    c.lo = {1e9f, 1e9f, 1e9f};
-    c.hi = {-1e9f, -1e9f, -1e9f};
-    for (const Vertex& v : mb.verts) {
-        c.lo = {std::min(c.lo.x, v.px), std::min(c.lo.y, v.py), std::min(c.lo.z, v.pz)};
-        c.hi = {std::max(c.hi.x, v.px), std::max(c.hi.y, v.py), std::max(c.hi.z, v.pz)};
-    }
-    nearCells_.push_back(c);
 }
 
 void Renderer::freeChunk(ChunkGpu& c) {
