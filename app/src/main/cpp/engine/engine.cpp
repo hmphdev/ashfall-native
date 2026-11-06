@@ -88,7 +88,9 @@ Quality Engine::qualityFor(int level) {
         case QUALITY_HIGH: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 4; q.normalMaps = true; break;
         // BALANCED (measured on SD665, perf report): painted textures barely show normal maps, and the
         // building outline pass cost ~4 ms of a 43 ms frame; characters keep their outlines
-        default: q.shadowSize = 2048; q.anisotropy = 2.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
+        // 2x left horizontal stripes across the meadow in the distance: at a grazing angle the
+        // ground tile is minified ~10:1 along one axis and two taps undersample it.
+        default: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
             q.clutterScale = 1.0f; q.grassFar = 32.f; break;
     }
     return q;
