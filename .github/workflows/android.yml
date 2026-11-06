@@ -21,3 +21,36 @@ jobs:
 
       # JVM-only: LLM routing, .env import, talk logic. No NDK, no APK.
       - run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # ndkVersion and cmake version in app/build.gradle.kts are pinned.
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+
+      - run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ashfall-apks
+          path: |
+            app/build/outputs/apk/**/*.apk
+            app/build/reports/
+          retention-days: 30
