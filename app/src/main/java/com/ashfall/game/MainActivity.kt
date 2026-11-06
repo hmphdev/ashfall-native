@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
         }
 
         NativeEngine.setAssetManager(applicationContext.assets)
+        NativeEngine.preload()  // read the packs while Compose builds the UI
         val prefs = GamePrefs(this)
         // the world: the saved one (seed and where you stood), or a brand new one
         val saves = SaveStore(this)

@@ -212,6 +212,7 @@ bool MeshPak::loadRigs(const std::string& file) {
     int dropped = 0;
     j.object([&](const std::string& mesh) {
         PakRig rig;
+        if (const PakMesh* m = find(mesh)) rig.vertexPart.reserve(m->verts.size());
         j.object([&](const std::string& key) {
             if (key == "parts") {
                 j.array([&] {

@@ -15,6 +15,9 @@ object NativeEngine {
     /** Must be called before the first surface is created: the engine loads its packs through it. */
     @JvmStatic external fun setAssetManager(assets: android.content.res.AssetManager)
 
+    /** Starts reading the packs on a background thread; call after setAssetManager, before setContent. */
+    @JvmStatic external fun preload()
+
     // GL thread
     @JvmStatic external fun onSurfaceCreated(): Boolean
     @JvmStatic external fun onSurfaceChanged(width: Int, height: Int)

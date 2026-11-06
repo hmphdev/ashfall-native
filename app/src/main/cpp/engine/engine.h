@@ -40,6 +40,9 @@ public:
     void onDrawFrame();
 
     // ---- any thread ----
+    // Starts loading the packs (idempotent); the app calls this before the surface exists so the
+    // load overlaps Compose startup instead of the first frame.
+    void preload();
     void setMove(float x, float y);
     void addLook(float dx, float dy);  // radians
     void setDialogueOpen(bool open);
@@ -149,7 +152,7 @@ private:
     mutable std::mutex genMutex_;
     std::atomic<uint32_t> seed_{0}, genId_{0};
     uint32_t builtGen_ = 0;
-    std::thread thread_;
+    std::vector<std::thread> workers_;    // chunk builders (WorldGen is pure, so any thread can build)
     std::thread loader_;                  // loads the packs off the GL thread (startup used to ANR)
     std::atomic<bool> loadStarted_{false};
     std::atomic<bool> assetsReady_{false};
@@ -273,6 +276,8 @@ private:
     Rng rng_{777};
 
     std::chrono::steady_clock::time_point last_{};
+    std::chrono::steady_clock::time_point born_{std::chrono::steady_clock::now()};
+    bool firstFrame_ = false;
     bool haveLast_ = false;
     int fpsFrames_ = 0;
     float fpsTime_ = 0;

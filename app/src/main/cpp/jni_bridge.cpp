@@ -23,6 +23,7 @@ ASH_JNI(void, setAssetManager)(JNIEnv* env, jclass, jobject mgr) {
     ash::AssetSource::setAndroidManager(AAssetManager_fromJava(env, keep));
 }
 ASH_JNI(void, setSeed)(JNIEnv*, jclass, jint seed) { engine()->setSeed((uint32_t)seed); }
+ASH_JNI(void, preload)(JNIEnv*, jclass) { engine()->preload(); }
 ASH_JNI(jint, seed)(JNIEnv*, jclass) { return (jint)engine()->seed(); }
 ASH_JNI(void, restorePose)(JNIEnv*, jclass, jfloat x, jfloat z, jfloat yaw) { engine()->restorePose(x, z, yaw); }
 ASH_JNI(jfloatArray, pose)(JNIEnv* env, jclass) {

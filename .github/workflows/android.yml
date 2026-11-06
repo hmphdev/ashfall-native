@@ -34,6 +34,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Keep one debug key across runs so a new build installs over the old one (adb -r) instead of
+      # needing an uninstall because GitHub's generated debug keystore differs every run.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: ashfall-debug-keystore-v1
+
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools

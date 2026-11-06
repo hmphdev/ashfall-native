@@ -16,12 +16,17 @@ const float kNearLod = 72.f;      // chunks closer than this (box distance) get 
 const float kNearKeep = 90.f;     // ...and keep it until further than this
 }  // namespace
 
-Engine::Engine() : thread_([this] { worker(); }) {}
+Engine::Engine() {
+    // Chunks are independent and WorldGen is a pure function of the seed, so build them in parallel.
+    // The first world used to take ~4 s on one worker; four brings it to about one.
+    unsigned n = std::max(1u, std::min(std::thread::hardware_concurrency(), 4u));
+    for (unsigned i = 0; i < n; ++i) workers_.emplace_back([this] { worker(); });
+}
 
 Engine::~Engine() {
     quit_.store(true);
     jobCv_.notify_all();
-    if (thread_.joinable()) thread_.join();
+    for (auto& t : workers_) if (t.joinable()) t.join();
     if (loader_.joinable()) loader_.join();
 }
 
@@ -227,7 +232,7 @@ void Engine::stream(bool all) {
                             jobs_.end());
                 jobs_.push_back(j);
             }
-            jobCv_.notify_one();
+            jobCv_.notify_all();  // several builders share this queue
         }
     }
     // take finished chunks: a few per frame (uploads cost a few ms each), all of them when asked
@@ -299,19 +304,22 @@ void Engine::forNear(float radius, F&& f) const {
 // ---------------------------------------------------------------- GL thread
 
 bool Engine::onSurfaceCreated() {
-    // The packs are ~165 MB; loading them here blocked the GL thread for ~8 s while GLSurfaceView
-    // held the UI thread in surfaceChanged, so every cold start ANRed. Load them in the background
-    // and do the GL work on the first frame after they are in (finishGlInit).
-    if (!loadStarted_.exchange(true)) {
-        loader_ = std::thread([this] {
-            bool ok = loadAssets();
-            assetsOk_.store(ok);
-            assetsReady_.store(true);
-            jobCv_.notify_all();  // the worker waits for the packs
-        });
-    }
+    preload();
     glReady_ = false;  // a new GL context: init once the packs are in
     return true;
+}
+
+void Engine::preload() {
+    // The packs are ~165 MB; loading them in onSurfaceCreated blocked the GL thread for ~8 s while
+    // GLSurfaceView held the UI thread in surfaceChanged, so every cold start ANRed. Load them in
+    // the background (started before the surface exists) and do the GL work on the first frame.
+    if (loadStarted_.exchange(true)) return;
+    loader_ = std::thread([this] {
+        bool ok = loadAssets();
+        assetsOk_.store(ok);
+        assetsReady_.store(true);
+        jobCv_.notify_all();  // the builders wait for the packs
+    });
 }
 
 bool Engine::finishGlInit() {
@@ -410,6 +418,11 @@ void Engine::onDrawFrame() {
     msUpdate_ = msUpdate_ * 0.9f + ms(t0) * 0.1f;
     t0 = std::chrono::steady_clock::now();
     renderer_.render(frameParams());
+    if (!firstFrame_) {
+        firstFrame_ = true;
+        ASH_LOGI("first frame in %.0f ms",
+                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - born_).count());
+    }
     msRender_ = msRender_ * 0.9f + ms(t0) * 0.1f;
     // CPU time of this frame up to handing it to the driver (the GPU runs asynchronously)
     float cpu = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - now).count();
