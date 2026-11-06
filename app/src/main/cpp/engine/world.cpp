@@ -723,6 +723,10 @@ void World::makeTerrain(BuildContext& c) {
             }
             float big = fbm(x * 0.02 + 40, z * 0.02 - 40);
             tint = tint * lerpf(0.86f, 1.1f, big);
+            // A 3 m ground tile repeats every 3 m, which reads as a lattice over a big field.
+            // A ~9 m brightness swell per vertex breaks the repeat without adding a fetch.
+            float mid = fbm(x * 0.11 + 7, z * 0.11 - 9);
+            tint = tint * lerpf(0.90f, 1.10f, mid);
             // wet, darker ground at the water's edge
             tint = tint * lerpf(0.72f, 1.f, smoothstep(-0.3f, 0.7f, h - kSeaLevel));
             tints[v] = tint;
@@ -1088,7 +1092,10 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             if (d > radius) continue;
             // density falls off with radius: the same tuft count reaches further and hands over to the
             // chunk scatter gradually, instead of stopping at a visible ring
-            if (rng.next() < (d / radius) * (d / radius)) continue;
+            // A *constant* keep, so a cell that exists stays the same cell as you walk: the rim is
+            // faded by scale in the vertex shader instead of by a keep-test whose threshold moves
+            // with the player, which used to switch tufts on at full height out of nowhere.
+            if (rng.next() > 0.6f) continue;
             // Same patchiness as the chunk scatter (see clusterDensity), so the thick and bare
             // patches line up across the handover. A second, 3 m noise breaks up the near carpet:
             // the meadow-scale field alone is wider than the whole ring, so up close it reads even.
@@ -1109,7 +1116,15 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             if (rng.next() < 0.07f) tint = {tint.x * 1.12f, tint.y, tint.z * 0.72f};
             const Mat4 xf = Mat4::translation({px, gr.h - rule->sink * s, pz}) * Mat4::rotY(rng.next() * PI * 2) *
                             Mat4::scale({s, s, s});
+            const size_t v0 = out.verts.size();
             appendMesh(out, m, xf, tint, rule->wind);
+            // blades ignore their UVs: reuse u as the tuft's base height (the vertex shader grows the
+            // tuft down to it at the ring rim) and the unused outline width as a "this is a ring tuft"
+            // flag, so the fade never touches chunk grass.
+            for (size_t i = v0; i < out.verts.size(); ++i) {
+                out.verts[i].u = gr.h - rule->sink * s;
+                out.verts[i].nw = 127;
+            }
         }
     for (auto& v : out.verts) v.a = 120;  // 60 m cull distance (the byte also caps at 510 m)
 }

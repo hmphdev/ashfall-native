@@ -101,6 +101,12 @@ void main() {
             wp.xz += vec2(0.85, 0.53) * (bend * wind * 0.14);
             wp.y -= abs(bend) * wind * 0.025;  // tips dip as they bend
         }
+        if (uPush > 0.5 && aNrm.w > 0.5) {
+            // ring tufts: sink to their base at the 12 m rim instead of switching on. The ring is
+            // rebuilt every 1.5 m, so a tuft that enters at the rim is at zero height and grows in.
+            highp float rim = smoothstep(12.0, 9.0, distance(wp.xz, uCam.xz));
+            wp.y = mix(aUV.x, wp.y, rim);
+        }
         if (uPush > 0.5) {
             // grass parts around the player (never fades): push the upper blade away and down
             highp vec2 away = wp.xz - uCam.xz;
@@ -323,19 +329,18 @@ void main() {
         // Grass shades its own ground: without that the gaps between blades are as bright as the
         // blades, so a dense field still reads as bright dirt with tufts on it.
         albedo *= mix(1.0, 0.78, grassy);
-        // The terrain is a 2 m splat grid, so with nothing finer the meadow reads as flat blocks of
-        // green where the blades thin out. A second, 2.5x-finer sample of the same grass layer puts
-        // blade-scale detail back into the ground itself.
-        if (grassy > 0.0) {
-            float det = texture(uTex, vec3(uvw * 2.5, uTerrainL.x)).g;
-            albedo *= 1.0 + grassy * (det - 0.35) * 0.55;
-        }
         if (grassy > 0.0) {
             highp vec2 gp = vWorld.xz;
             float gw = sin(dot(gp, vec2(0.16, 0.05)) - uTime * 1.1)
                      + 0.55 * sin(dot(gp, vec2(0.07, -0.11)) - uTime * 0.7 + 1.7);
             albedo *= 1.0 + grassy * gw * 0.07;
             nxy += grassy * vec2(gw, gw * 0.6) * 0.25;
+            // Grain on the ground itself, so the meadow does not read as flat blocks where the
+            // blades thin out. It has to be fine (0.11 m): the same sample at 0.4 m showed its own
+            // repeat as a checkerboard across the whole field, because a fixed tile is a fixed
+            // world grid. At this scale it mips away before the repeat is legible.
+            float det = texture(uTex, vec3(uvw * 9.0, uTerrainL.x)).g;
+            albedo *= 1.0 + grassy * (det - 0.35) * 0.30;
         }
         if (uTerrain.x >= 0.0) {
             // glowing cracks in the ash, fading out where other ground takes over
