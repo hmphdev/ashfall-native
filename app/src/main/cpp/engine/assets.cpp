@@ -1,6 +1,7 @@
 #include "assets.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "platform.h"
@@ -141,6 +142,104 @@ bool MeshPak::load(const std::string& file, const TexturePak& tex) {
     }
     ASH_LOGI("meshes: %zu", meshes.size());
     return r.ok;
+}
+
+namespace {
+// Just enough JSON for rig.json: {"<mesh>": {"parts": [{"name", "parent", "pivot", "swing"?...}],
+// "vertexPart": [...], ...}}. Unknown keys are skipped; vertexPart goes straight into bytes (a generic
+// tree would hold a million numbers).
+struct Json {
+    const char *p, *end;
+    bool ok = true;
+    void ws() { while (p < end && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) ++p; }
+    bool eat(char c) { ws(); if (p < end && *p == c) { ++p; return true; } return false; }
+    void need(char c) { if (!eat(c)) ok = false; }
+    std::string str() {
+        std::string s;
+        ws();
+        if (p >= end || *p != '"') { ok = false; return s; }
+        for (++p; p < end && *p != '"'; ++p) {
+            if (*p == '\\' && p + 1 < end) ++p;
+            s += *p;
+        }
+        ++p;
+        return s;
+    }
+    double num() {
+        ws();
+        char* e = nullptr;
+        double v = std::strtod(p, &e);
+        if (e == p) ok = false;
+        p = e;
+        return v;
+    }
+    void skip() {
+        ws();
+        if (p >= end) { ok = false; return; }
+        if (*p == '"') { str(); return; }
+        if (*p == '{' || *p == '[') {
+            char close = *p == '{' ? '}' : ']';
+            ++p;
+            if (eat(close)) return;
+            do {
+                if (close == '}') { str(); need(':'); }
+                skip();
+            } while (ok && eat(','));
+            need(close);
+            return;
+        }
+        while (p < end && *p != ',' && *p != '}' && *p != ']') ++p;  // number, true, false, null
+    }
+    template <class F> void array(F&& each) {
+        need('[');
+        if (eat(']')) return;
+        do each(); while (ok && eat(','));
+        need(']');
+    }
+    template <class F> void object(F&& each) {
+        need('{');
+        if (eat('}')) return;
+        do { std::string k = str(); need(':'); each(k); } while (ok && eat(','));
+        need('}');
+    }
+};
+}  // namespace
+
+bool MeshPak::loadRigs(const std::string& file) {
+    std::vector<uint8_t> data;
+    if (!AssetSource::read(file, data)) return false;
+    Json j{(const char*)data.data(), (const char*)data.data() + data.size()};
+    int dropped = 0;
+    j.object([&](const std::string& mesh) {
+        PakRig rig;
+        j.object([&](const std::string& key) {
+            if (key == "parts") {
+                j.array([&] {
+                    RigPart part;
+                    j.object([&](const std::string& f) {
+                        if (f == "name") part.name = j.str();
+                        else if (f == "parent") part.parent = (int)j.num();
+                        else if (f == "swing") part.swing = (float)j.num();
+                        else if (f == "pivot") {
+                            float v[3] = {};
+                            int n = 0;
+                            j.array([&] { float x = (float)j.num(); if (n < 3) v[n++] = x; });
+                            part.pivot = {v[0], v[1], v[2]};
+                        } else j.skip();
+                    });
+                    rig.parts.push_back(std::move(part));
+                });
+            } else if (key == "vertexPart") {
+                j.array([&] { rig.vertexPart.push_back((uint8_t)j.num()); });
+            } else j.skip();
+        });
+        const PakMesh* m = find(mesh);
+        if (m && m->verts.size() == rig.vertexPart.size()) rigs[mesh] = std::move(rig);
+        else dropped++;
+    });
+    if (!j.ok) { ASH_LOGE("rig.json: parse error at byte %d", (int)(j.p - (const char*)data.data())); rigs.clear(); return false; }
+    ASH_LOGI("rigs: %zu (%d without a matching mesh)", rigs.size(), dropped);
+    return true;
 }
 
 std::vector<const PakMesh*> MeshPak::family(const std::string& prefix) const {

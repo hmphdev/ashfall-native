@@ -65,6 +65,9 @@ object NativeEngine {
     @JvmStatic external fun setDebugFlags(flags: Int)
     /** 0 automatic (each biome's chance of rain or snow), 1 always clear, 2 always rain / snow. */
     @JvmStatic external fun setWeather(mode: Int)
+    /** A person's mood by key (talkTarget()'s first field), shown by the catfolk's tails: 0 neutral, 1 happy,
+     *  2 angry, 3 scared; -1 hands them back to the engine (happy when you come to talk). Key "*" = everyone. */
+    @JvmStatic external fun setMood(personKey: String, mood: Int)
     /** Mutes / unmutes the synthesized soundscape. */
     @JvmStatic external fun setSoundEnabled(on: Boolean)
     /** Current rain / snow intensity, 0..1. */

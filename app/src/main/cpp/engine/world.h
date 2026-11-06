@@ -12,6 +12,7 @@
 #include "assets.h"
 #include "biome.h"
 #include "mesh.h"
+#include "tail.h"
 #include "worldgen.h"
 
 namespace ash {
@@ -100,6 +101,10 @@ struct World {
     struct Person {
         uint32_t first = 0, count = 0;        // index range in `characters`
         uint32_t lodFirst = 0, lodCount = 0;  // the light version used at distance (= full if none)
+        // a living tail (tail.h): its triangles are the last tailIdx / lodTailIdx indices of each range,
+        // left out while the engine draws the simulated one
+        std::shared_ptr<const TailRig> tail;
+        uint32_t tailIdx = 0, lodTailIdx = 0;
         Vec3 pos;
         float yaw = 0, headPivotY = 1.5f, chestPivotY = 1.1f, phase = 0;
         std::string mesh;   // pack mesh name (their look)
@@ -157,6 +162,8 @@ struct World {
     void buildPiece(BuildContext& c, const Piece& p, const Structure& s);
     // Picks a character model for a role (prefers models made for it), stable for a given seed.
     static std::string pickCharacter(const MeshPak& meshes, const std::string& role, uint32_t seed);
+    // Testing (the headless harness): every person picked from then on wears this mesh ("" = the cast).
+    static void setCastOverride(const std::string& mesh);
 
 private:
     void makeTerrain(BuildContext& c);

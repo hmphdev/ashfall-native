@@ -48,11 +48,37 @@ struct PakMesh {
     bool cutout = false;  // any vertex uses a cutout layer: goes in the foliage batch
 };
 
+// One mesh's rig from rig.json (tools/assets/rig.py): rigid parts rotating about pivots, and the part of
+// every vertex in the pack mesh's vertex order. Parts with a `swing` field are loose chains (cloth, tails).
+struct RigPart {
+    std::string name;
+    int parent = -1;
+    Vec3 pivot;
+    float swing = -1;  // < 0: not a chain
+};
+struct PakRig {
+    std::vector<RigPart> parts;
+    std::vector<uint8_t> vertexPart;
+    int find(const std::string& name) const {
+        for (size_t i = 0; i < parts.size(); ++i)
+            if (parts[i].name == name) return (int)i;
+        return -1;
+    }
+};
+
 struct MeshPak {
     std::vector<PakMesh> meshes;
     std::unordered_map<std::string, int> index;
+    std::unordered_map<std::string, PakRig> rigs;  // by mesh name; empty without rig.json
 
     bool load(const std::string& file, const TexturePak& tex);
+    // rig.json; optional (without it nothing animates beyond the idle). Entries whose vertex count doesn't
+    // match their pack mesh are dropped.
+    bool loadRigs(const std::string& file);
+    const PakRig* rig(const std::string& name) const {
+        auto it = rigs.find(name);
+        return it == rigs.end() ? nullptr : &it->second;
+    }
     const PakMesh* find(const std::string& name) const {
         auto it = index.find(name);
         return it == index.end() ? nullptr : &meshes[it->second];
