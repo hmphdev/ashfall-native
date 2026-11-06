@@ -320,6 +320,9 @@ void main() {
         // can count blades. Reuse the blade wind field on the ground itself (same directions and
         // speeds as the vertex stage) so the waves and the blade sway are one movement.
         float grassy = smoothstep(1.10, 1.40, albedo.g / max(albedo.r, 0.02));
+        // Grass shades its own ground: without that the gaps between blades are as bright as the
+        // blades, so a dense field still reads as bright dirt with tufts on it.
+        albedo *= mix(1.0, 0.78, grassy);
         if (grassy > 0.0) {
             highp vec2 gp = vWorld.xz;
             float gw = sin(dot(gp, vec2(0.16, 0.05)) - uTime * 1.1)
