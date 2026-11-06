@@ -61,7 +61,12 @@ jobs:
       # ndkVersion and cmake version in app/build.gradle.kts are pinned.
       - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
 
-      - run: ./gradlew --no-daemon :app:assembleDebug :app:assembleRelease
+      - run: ./gradlew --no-daemon :app:assembleDebug
+
+      # The release APK is only for shipping. It recompiles the native code for every ABI plus R8,
+      # which is over half this job, so branch pushes build debug alone.
+      - if: github.ref == 'refs/heads/main'
+        run: ./gradlew --no-daemon :app:assembleRelease
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -71,7 +76,7 @@ jobs:
           retention-days: 30
 
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: github.ref == 'refs/heads/main'
         with:
           name: ashfall-release
           path: app/build/outputs/apk/release/*.apk
