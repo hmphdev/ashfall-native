@@ -259,6 +259,15 @@ private:
     int width_ = 1, height_ = 1, samples_ = 0;
     bool hasAniso_ = false;
     GLuint target_ = 0;
+
+    // FXAA: the scene renders to this buffer, then one fullscreen pass blends it into target_.
+    // 4x MSAA costs ~40% of the frame with this much thin geometry and blades alias badly at 540p.
+    GLuint sceneFbo_ = 0, sceneTex_ = 0, sceneDepth_ = 0;
+    GLuint fxaaProg_ = 0, fxaaVao_ = 0;
+    GLint fxaaTex_ = -1, fxaaTexel_ = -1;
+    void makeSceneTarget();
+    void drawFxaa();
+    GLuint sceneTarget() const { return sceneFbo_ ? sceneFbo_ : target_; }
 };
 
 }  // namespace ash

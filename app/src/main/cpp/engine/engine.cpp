@@ -329,7 +329,7 @@ void Engine::stream(bool all) {
         }
         if (ring && glReady_) renderer_.setNearGrass(*ring);
     }
-    if (glReady_ && std::hypot(px - nearAtX_, pz - nearAtZ_) > 5.f) {
+    if (glReady_ && std::hypot(px - nearAtX_, pz - nearAtZ_) > 3.5f) {
         nearAtX_ = px;
         nearAtZ_ = pz;
         std::lock_guard<std::mutex> lock(nearMutex_);

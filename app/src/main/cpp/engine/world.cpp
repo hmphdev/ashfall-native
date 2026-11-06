@@ -1053,7 +1053,7 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
     // villages, cities and outposts own their ground (streets included): the ring stays out of them
     std::vector<Structure> near;
     g.structuresNear(x, z, radius + 80.f, near);
-    const float spacing = 0.30f;  // ~11 tufts/m^2; the meshes carry 11-14 blades each
+    const float spacing = 0.26f;  // ~15 tufts/m^2; the meshes carry 11-14 blades each
     // a world-space grid, hashed per cell: walking re-centres the ring without reshuffling the grass
     const int n = (int)std::ceil(radius / spacing) + 1;
     const int gx0 = (int)std::floor(x / spacing), gz0 = (int)std::floor(z / spacing);

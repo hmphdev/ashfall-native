@@ -56,18 +56,17 @@ enum class Weather {
  * Render presets. `maxShortSide` caps the buffer resolution; `engineLevel` picks shadow map
  * size and texture filtering inside the C++ renderer; `msaaSamples` picks the surface MSAA.
  *
- * All presets use 2x MSAA: without it thin roof and ink edges break into black dots at 540p.
- * 4x is the expensive step: measured on a Snapdragon 665 at the fire view on BALANCED, 4x MSAA
- * ran ~15 fps against ~45 fps without it, while removing every effect only recovered ~3 fps.
+ * Anti-aliasing is FXAA in the engine (one fullscreen pass), not surface MSAA: with dense thin
+ * grass 4x MSAA cost ~40% of the frame on Mali (18 fps against 30 without it), and the driver
+ * offered no 2x config at all.
  *
  * BALANCED renders 720p: on a 720p phone that is native, and 720 is the cap on larger screens.
  * BATTERY is the only preset that upscales, and it is opt-in.
  */
 enum class Quality(val label: String, val maxShortSide: Int, val engineLevel: Int, val msaaSamples: Int) {
-    // No-AA makes thin roof/ink edges break into black dots at 540p; 2x is the cheapest cure.
-    BATTERY("BATTERY", 540, 0, 2),
-    BALANCED("BALANCED", 720, 1, 2),  // 720p is native on a 720p screen; the cheap effect tier
-    HIGH("HIGH", 720, 2, 2);  // same native resolution, full effects (4 tap shadows, normal maps, outlines)
+    BATTERY("BATTERY", 540, 0, 0),
+    BALANCED("BALANCED", 720, 1, 0),  // 720p is native on a 720p screen; the cheap effect tier
+    HIGH("HIGH", 720, 2, 0);  // same native resolution, full effects (4 tap shadows, normal maps, outlines)
 
     fun next(): Quality = entries[(ordinal + 1) % entries.size]
 }

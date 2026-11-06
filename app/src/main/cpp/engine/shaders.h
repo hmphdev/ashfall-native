@@ -396,6 +396,44 @@ void main() {
 }
 )";
 
+// Fullscreen triangle from gl_VertexID: no buffers, no attributes.
+inline const char* kFxaaVS = R"(#version 300 es
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+// FXAA 3.11 (console variant). Thin grass blades are exactly the content MSAA was paying for, and
+// this is one cheap pass over an already tonemapped buffer.
+inline const char* kFxaaFS = R"(#version 300 es
+precision highp float;
+uniform sampler2D uScene;
+uniform vec2 uTexel;
+out vec4 oColor;
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+void main() {
+    vec2 uv = gl_FragCoord.xy * uTexel;
+    vec3 m  = texture(uScene, uv).rgb;
+    vec3 nw = texture(uScene, uv + vec2(-1.0, -1.0) * uTexel).rgb;
+    vec3 ne = texture(uScene, uv + vec2( 1.0, -1.0) * uTexel).rgb;
+    vec3 sw = texture(uScene, uv + vec2(-1.0,  1.0) * uTexel).rgb;
+    vec3 se = texture(uScene, uv + vec2( 1.0,  1.0) * uTexel).rgb;
+    float lM = luma(m), lNW = luma(nw), lNE = luma(ne), lSW = luma(sw), lSE = luma(se);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    if (lMax - lMin < max(0.0312, lMax * 0.125)) { oColor = vec4(m, 1.0); return; }
+    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+    float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+    dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.0), vec2(8.0)) * uTexel;
+    vec3 a = 0.5 * (texture(uScene, uv + dir * (1.0 / 3.0 - 0.5)).rgb +
+                    texture(uScene, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+    vec3 b = a * 0.5 + 0.25 * (texture(uScene, uv - dir * 0.5).rgb + texture(uScene, uv + dir * 0.5).rgb);
+    float lB = luma(b);
+    oColor = vec4((lB < lMin || lB > lMax) ? a : b, 1.0);
+}
+)";
+
 inline const char* kShadowVS = R"(#version 300 es
 layout(location = 0) in highp vec3 aPos;
 layout(location = 3) in highp vec2 aUV;

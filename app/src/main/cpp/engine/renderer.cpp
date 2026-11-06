@@ -180,6 +180,12 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     shadowProg_ = linkProgram(shaders::kShadowVS, shaders::kShadowFS);
     shadowCutProg_ = linkProgram(shaders::kShadowVS, shaders::kShadowCutFS);
     skyProg_ = linkProgram(shaders::kSkyVS, std::string(shaders::kSkyFSHead) + shaders::kFinalize + shaders::kSkyFSBody);
+    fxaaProg_ = linkProgram(shaders::kFxaaVS, shaders::kFxaaFS);
+    if (!fxaaProg_) return false;
+    fxaaTex_ = glGetUniformLocation(fxaaProg_, "uScene");
+    fxaaTexel_ = glGetUniformLocation(fxaaProg_, "uTexel");
+    glGenVertexArrays(1, &fxaaVao_);
+    glBindVertexArray(0);
     glowProg_ = linkProgram(shaders::kGlowVS, shaders::kGlowFS);
     particleProg_ = linkProgram(shaders::kParticleVS, shaders::kParticleFS);
     waterProg_ = linkProgram(shaders::kWaterVS, std::string(shaders::kWaterFSHead) + shaders::kFinalize + shaders::kWaterFSBody);
@@ -471,7 +477,7 @@ void Renderer::renderShadows(Vec3 centre) {
         drawShadowCells(c.clutterCut, c.w->clutterCutCells);
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
-    glBindFramebuffer(GL_FRAMEBUFFER, target_);
+    glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget());
     glViewport(0, 0, width_, height_);
 }
 
@@ -650,6 +656,57 @@ void Renderer::resize(int w, int h) {
     width_ = std::max(1, w);
     height_ = std::max(1, h);
     glViewport(0, 0, width_, height_);
+    makeSceneTarget();
+}
+
+void Renderer::makeSceneTarget() {
+    if (!fxaaProg_) return;  // called from resize before init on some paths
+    if (sceneFbo_) {
+        glDeleteFramebuffers(1, &sceneFbo_);
+        glDeleteTextures(1, &sceneTex_);
+        glDeleteRenderbuffers(1, &sceneDepth_);
+    }
+    glGenTextures(1, &sceneTex_);
+    glBindTexture(GL_TEXTURE_2D, sceneTex_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width_, height_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenRenderbuffers(1, &sceneDepth_);
+    glBindRenderbuffer(GL_RENDERBUFFER, sceneDepth_);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width_, height_);
+    glGenFramebuffers(1, &sceneFbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneTex_, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, sceneDepth_);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        ASH_LOGE("FXAA target incomplete, drawing straight to the surface");
+        glDeleteFramebuffers(1, &sceneFbo_);
+        glDeleteTextures(1, &sceneTex_);
+        glDeleteRenderbuffers(1, &sceneDepth_);
+        sceneFbo_ = sceneTex_ = sceneDepth_ = 0;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, target_);
+}
+
+void Renderer::drawFxaa() {
+    glBindFramebuffer(GL_FRAMEBUFFER, target_);
+    glViewport(0, 0, width_, height_);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    glUseProgram(fxaaProg_);
+    litCur_ = -1;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, sceneTex_);
+    glUniform1i(fxaaTex_, 0);
+    glUniform2f(fxaaTexel_, 1.f / (float)width_, 1.f / (float)height_);
+    glBindVertexArray(fxaaVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    glEnable(GL_DEPTH_TEST);
+    glEnable(GL_CULL_FACE);
 }
 
 void Renderer::drawLit(const Batch& b, const Mat4& model, int mode, GLsizei first, GLsizei count) {
@@ -801,7 +858,7 @@ void Renderer::render(const FrameParams& f) {
     }
     std::sort(order_.begin(), order_.end(), [](const ChunkGpu* a, const ChunkGpu* b) { return a->dist < b->dist; });
 
-    glBindFramebuffer(GL_FRAMEBUFFER, target_);
+    glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget());
     glViewport(0, 0, width_, height_);
     glDepthMask(GL_TRUE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -1083,13 +1140,11 @@ void Renderer::render(const FrameParams& f) {
     glBindVertexArray(0);
 
     // depth/stencil never need to leave the tile memory
-    if (target_ == 0) {
-        const GLenum discard[2] = {GL_DEPTH, GL_STENCIL};
-        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, discard);
-    } else {
+    {
         const GLenum discard[1] = {GL_DEPTH_STENCIL_ATTACHMENT};
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, discard);
     }
+    drawFxaa();
 }
 
 }  // namespace ash
