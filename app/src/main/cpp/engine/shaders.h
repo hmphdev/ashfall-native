@@ -323,6 +323,13 @@ void main() {
         // Grass shades its own ground: without that the gaps between blades are as bright as the
         // blades, so a dense field still reads as bright dirt with tufts on it.
         albedo *= mix(1.0, 0.78, grassy);
+        // The terrain is a 2 m splat grid, so with nothing finer the meadow reads as flat blocks of
+        // green where the blades thin out. A second, 2.5x-finer sample of the same grass layer puts
+        // blade-scale detail back into the ground itself.
+        if (grassy > 0.0) {
+            float det = texture(uTex, vec3(uvw * 2.5, uTerrainL.x)).g;
+            albedo *= 1.0 + grassy * (det - 0.35) * 0.55;
+        }
         if (grassy > 0.0) {
             highp vec2 gp = vWorld.xz;
             float gw = sin(dot(gp, vec2(0.16, 0.05)) - uTime * 1.1)
