@@ -177,13 +177,14 @@ struct World {
     static std::string pickCharacter(const MeshPak& meshes, const std::string& role, uint32_t seed);
     // Testing (the headless harness): every person picked from then on wears this mesh ("" = the cast).
     static void setCastOverride(const std::string& mesh);
+    // Splits a batch's triangles into square cells so the renderer can frustum-cull them.
+    static void sortCells(MeshBuilder& mb, std::vector<Cell>& cells, float cell);
 
 private:
     void makeTerrain(BuildContext& c);
     void makeWater(BuildContext& c);
     void buildStructures(BuildContext& c);
     void scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIndex, const std::vector<Structure>& near);
-    static void sortCells(MeshBuilder& mb, std::vector<Cell>& cells, float cell);
     MeshBuilder* cutoutTarget_ = &foliage;  // where place() sends cutout triangles
     MeshBuilder* opaqueTarget_ = &opaque;   // ...and opaque ones
     static void headAndChest(const PakMesh& m, float& head, float& chest);
