@@ -45,7 +45,7 @@ static float clusterDensity(const ScatterRule& r, float x, float z) {
 static float grassHeightScale(float x, float z) {
     const float f = fbm(x * 0.045f + 31.f, z * 0.045f + 17.f);
     const float t = clampf((f - 0.45f) / 0.25f, 0.f, 1.f);
-    return 0.5f + 0.5f * (t * t * (3.f - 2.f * t));
+    return 0.62f + 0.38f * (t * t * (3.f - 2.f * t));
 }
 
 // The rules that make the skyline: placed identically in near and far chunks (far ones use *_far_ meshes).
@@ -883,8 +883,7 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         const bool useFar = !far.empty() && (lod > 0 || blade);
         const PakMesh& m = useFar ? *far[(uint32_t)(farU * 1000) % far.size()]
                                   : *fam[pick % fam.size()];
-        float s = lerpf(r.sMin, r.sMax, su);
-        const float hs = blade ? grassHeightScale(x, z) : 1.f;
+        float s = lerpf(r.sMin, r.sMax, su) * (blade ? grassHeightScale(x, z) : 1.f);
         Vec3 tint = lerp(r.tintLo, r.tintHi, tu);
         float y = g.h;
         if (!small) {
@@ -903,14 +902,14 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         if (!small && !clut && r.collide > 0) scatterKeep_.push_back({x, z, footprint(m) * s * 0.5f});
         if (lod > 0) {
             if (far.empty()) continue;
-            place(m, Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot) * Mat4::scale({s, s * hs, s}), c.L, tint, r.wind);
+            place(m, Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot) * Mat4::scale({s, s, s}), c.L, tint, r.wind);
             continue;
         }
         Mat4 xf = Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot);
         if (r.tilt) xf = xf * Mat4::rotX(t1) * Mat4::rotZ(t2);
         const size_t g0 = grass.verts.size(), c0 = clutter.verts.size(), k0 = clutterCut.verts.size(),
                      b0 = blades.verts.size();
-        place(m, xf * Mat4::scale({s, s * hs, s}), c.L, tint, r.wind);
+        place(m, xf * Mat4::scale({s, s, s}), c.L, tint, r.wind);
         if (blade) {
             // blades reach further than a card clump: their silhouette is thin, so they never bleed
             // much fill; the per-instance cull still thins them with distance.
@@ -1102,17 +1101,14 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             const Ground gr = g.ground(px, pz);
             if (gr.h < kSeaLevel + 0.3f || gr.river > 0.05f) continue;
             const PakMesh& m = *fam[rng.nextU() % fam.size()];
-            const float s = lerpf(rule->sMin, rule->sMax, rng.next());
-            const float hs = grassHeightScale(px, pz);
+            const float s = lerpf(rule->sMin, rule->sMax, rng.next()) * grassHeightScale(px, pz);
             // colour: patches from world-space noise, a per-tuft spread, and the odd dry tuft
             const float patch = fbm(px * 0.12f + 3.f, pz * 0.12f - 7.f);
             Vec3 tint = lerp(rule->tintLo, rule->tintHi, rng.next() * 0.5f + patch * 0.5f);
             tint *= 0.80f + 0.30f * rng.next();
             if (rng.next() < 0.07f) tint = {tint.x * 1.12f, tint.y, tint.z * 0.72f};
-            // height only: a uniform scale would also thin the blades, and thin + short is what read
-            // as sparse. Short grass is still wide grass.
             const Mat4 xf = Mat4::translation({px, gr.h - rule->sink * s, pz}) * Mat4::rotY(rng.next() * PI * 2) *
-                            Mat4::scale({s, s * hs, s});
+                            Mat4::scale({s, s, s});
             appendMesh(out, m, xf, tint, rule->wind);
         }
     for (auto& v : out.verts) v.a = 120;  // 60 m cull distance (the byte also caps at 510 m)
