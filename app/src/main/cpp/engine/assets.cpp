@@ -71,8 +71,39 @@ bool AssetSource::read(const std::string& name, std::vector<uint8_t>& out) {
     return log(n == out.size());
 }
 
+AssetMap::~AssetMap() {
+#if defined(__ANDROID__)
+    if (handle) AAsset_close((AAsset*)handle);
+#endif
+}
+
+bool AssetMap::open(const std::string& name) {
+    auto t0 = std::chrono::steady_clock::now();
+#if defined(__ANDROID__)
+    if (gManager) {
+        AAsset* a = AAssetManager_open(gManager, name.c_str(), AASSET_MODE_BUFFER);
+        if (!a) { ASH_LOGE("asset %s not found", name.c_str()); return false; }
+        const void* buf = AAsset_getBuffer(a);  // null when the entry is compressed
+        if (buf) {
+            p = (const uint8_t*)buf;
+            n = (size_t)AAsset_getLength(a);
+            handle = a;  // the pointer stays valid until the asset is closed
+            if (n >= 1'000'000)
+                ASH_LOGI("map %s: %.1f MB in %.1f ms", name.c_str(), n / 1e6,
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+            return true;
+        }
+        AAsset_close(a);
+    }
+#endif
+    if (!AssetSource::read(name, owned)) return false;
+    p = owned.data();
+    n = owned.size();
+    return true;
+}
+
 bool TexturePak::load(const std::string& file) {
-    if (!AssetSource::read(file, blob)) return false;
+    if (!blob.open(file)) return false;
     auto t0 = std::chrono::steady_clock::now();
     Reader r{blob.data(), blob.data() + blob.size()};
     char magic[4];
@@ -113,10 +144,10 @@ bool TexturePak::load(const std::string& file) {
 }
 
 bool MeshPak::load(const std::string& file, const TexturePak& tex) {
-    std::vector<uint8_t> data;
-    if (!AssetSource::read(file, data)) return false;
+    AssetMap map;
+    if (!map.open(file)) return false;
     auto t0 = std::chrono::steady_clock::now();
-    Reader r{data.data(), data.data() + data.size()};
+    Reader r{map.data(), map.data() + map.size()};
     char magic[4];
     for (char& c : magic) c = (char)r.get<uint8_t>();
     if (std::memcmp(magic, "ASHM", 4) != 0 || r.get<uint32_t>() != 1) { ASH_LOGE("bad mesh pak"); return false; }
@@ -227,10 +258,10 @@ struct Json {
 }  // namespace
 
 bool MeshPak::loadRigs(const std::string& file) {
-    std::vector<uint8_t> data;
-    if (!AssetSource::read(file, data)) return false;
+    AssetMap map;
+    if (!map.open(file)) return false;
     auto t0 = std::chrono::steady_clock::now();
-    Json j{(const char*)data.data(), (const char*)data.data() + data.size()};
+    Json j{(const char*)map.data(), (const char*)map.data() + map.size()};
     int dropped = 0;
     j.object([&](const std::string& mesh) {
         PakRig rig;
@@ -260,7 +291,7 @@ bool MeshPak::loadRigs(const std::string& file) {
         if (m && m->verts.size() == rig.vertexPart.size()) rigs[mesh] = std::move(rig);
         else dropped++;
     });
-    if (!j.ok) { ASH_LOGE("rig.json: parse error at byte %d", (int)(j.p - (const char*)data.data())); rigs.clear(); return false; }
+    if (!j.ok) { ASH_LOGE("rig.json: parse error at byte %d", (int)(j.p - (const char*)map.data())); rigs.clear(); return false; }
     ASH_LOGI("rigs: %zu (%d without a matching mesh, parse %.0f ms)", rigs.size(), dropped,
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return true;
@@ -277,9 +308,9 @@ std::vector<const PakMesh*> MeshPak::family(const std::string& prefix) const {
 }
 
 bool SkyData::load(const std::string& file) {
-    std::vector<uint8_t> data;
-    if (!AssetSource::read(file, data)) return false;
-    Reader r{data.data(), data.data() + data.size()};
+    AssetMap map;
+    if (!map.open(file)) return false;
+    Reader r{map.data(), map.data() + map.size()};
     char magic[4];
     for (char& c : magic) c = (char)r.get<uint8_t>();
     if (std::memcmp(magic, "ASHS", 4) != 0 || r.get<uint32_t>() != 1) { ASH_LOGE("bad sky %s", file.c_str()); return false; }

@@ -20,6 +20,25 @@ public:
     static bool read(const std::string& name, std::vector<uint8_t>& out);
 };
 
+// A whole asset, mapped straight out of the APK when it is stored uncompressed (AAsset_getBuffer)
+// and read into `owned` when it is not. Android's AAsset_read copies, and for the 106 MB texture
+// pack it ran at ~30 MB/s on a phone whose storage reads at ~260 MB/s, so startup used the map.
+struct AssetMap {
+    AssetMap() = default;
+    ~AssetMap();
+    AssetMap(const AssetMap&) = delete;
+    AssetMap& operator=(const AssetMap&) = delete;
+    bool open(const std::string& name);
+    const uint8_t* data() const { return p; }
+    size_t size() const { return n; }
+
+private:
+    const uint8_t* p = nullptr;
+    size_t n = 0;
+    std::vector<uint8_t> owned;  // fallback when the asset cannot be mapped
+    void* handle = nullptr;      // AAsset*, closed with the map
+};
+
 struct TextureLayerData {
     std::string name;
     bool cutout = false;
@@ -29,7 +48,7 @@ struct TextureLayerData {
 
 struct TexturePak {
     int size = 0, levels = 0;
-    std::vector<uint8_t> blob;
+    AssetMap blob;
     std::vector<TextureLayerData> layers;
     std::unordered_map<std::string, int> index;  // layer name -> array slice
 

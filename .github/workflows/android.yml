@@ -41,6 +41,16 @@ jobs:
           path: ~/.android/debug.keystore
           key: ashfall-debug-keystore-v1
 
+      # actions/cache only saves what exists at job end and AGP may put the debug key elsewhere,
+      # so create the standard debug keystore up front. The post-step then caches it.
+      - name: Restore or create the debug keystore
+        run: |
+          mkdir -p "$HOME/.android"
+          [ -f "$HOME/.android/debug.keystore" ] || keytool -genkeypair \
+            -keystore "$HOME/.android/debug.keystore" -storepass android -keypass android \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
       - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
