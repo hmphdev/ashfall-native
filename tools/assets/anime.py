@@ -18,6 +18,7 @@ import struct
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+import rig
 from common import LAYER_SIZE, Layer, Mesh, fetch
 
 BASE_URL = ("https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/"
@@ -379,9 +380,10 @@ def _subtree_weights(v, bone_names):
 
 
 def _set_body_ref(out, pieces):
-    """pieces: [(posed points, upper-body weights)] of the base body."""
+    """pieces: [(posed points, upper-body weights, rig parts)] of the base body."""
     from scipy.spatial import cKDTree
-    out.body_ref = (cKDTree(np.concatenate([p for p, _ in pieces])), np.concatenate([w for _, w in pieces]))
+    out.body_ref = (cKDTree(np.concatenate([p for p, _, _ in pieces])), np.concatenate([w for _, w, _ in pieces]),
+                    np.concatenate([k for _, _, k in pieces]))
 
 
 class _Out:
@@ -389,7 +391,26 @@ class _Out:
 
     def __init__(self, name):
         self.name, self.mesh, self.layers, self.items = name, Mesh(name), {}, []
-        self.body_ref = None  # (points, upper-body weights) of the base body, for generated pieces
+        self.body_ref = None  # (points, upper-body weights, rig parts) of the base body, for generated pieces
+        self.vpart = []  # rig part per vertex, one array per mesh part (rig.py)
+        self.pivots = None  # rig pivots in generator space
+        self.xparts = []  # extra rig parts (cloth chains, soft chest): (name, parent index, pivot, fields)
+        self.extra = []  # hidden rig geometry emitted after the LOD split (each has an "emit" callable)
+
+    def add_part(self, name, parent, pivot, **fields):
+        """A rig part beyond rig.PARTS (pivot in generator space); returns its index. fields go into
+        rig.json as they are (swing, soft)."""
+        parent = rig.PART[parent] if isinstance(parent, str) else parent
+        self.xparts.append((name, parent, np.asarray(pivot, float), fields))
+        return len(rig.PARTS) + len(self.xparts) - 1
+
+    def chain(self, name, parent, pivots, **fields):
+        """A line of parts: name_0 (child of parent) -> name_1 -> ...; returns their indices."""
+        ids = []
+        for k, p in enumerate(pivots):
+            ids.append(self.add_part(f"{name}_{k}" if not isinstance(name, list) else name[k],
+                                     parent if k == 0 else ids[-1], p, **fields))
+        return ids
 
     def layer(self, lname, img):
         if lname not in self.layers:
@@ -397,9 +418,11 @@ class _Out:
             self.layers[lname] = Layer(lname, a, np.ones((LAYER_SIZE, LAYER_SIZE), np.float32))
         return lname
 
-    def emit(self, P, N, UV, I, lname, img, color, head_w, outline, face=False, preview=None, body_w=None):
+    def emit(self, P, N, UV, I, lname, img, color, head_w, outline, face=False, preview=None, body_w=None,
+             part=None):
         """color: hex string or per-vertex (n, 3) sRGB array. preview: an already-coloured image for
-        the preview renderer (the engine gets the neutral layer + vertex colour instead)."""
+        the preview renderer (the engine gets the neutral layer + vertex colour instead). part: rig part
+        per vertex (default: the part of the nearest body vertex)."""
         self.layer(lname, img)
         # wind every triangle to face along its normals: back-face culling and the inverted-hull
         # outline both depend on it (the base mesh already is; generated pieces may not be)
@@ -411,21 +434,199 @@ class _Out:
         col = np.asarray(color, float) if np.ndim(color) == 2 else np.tile(np.asarray(hex2(color)), (len(P), 1))
         if body_w is None:  # generated pieces follow the body part they sit on
             body_w = self.body_ref[1][self.body_ref[0].query(P)[1]] if self.body_ref else np.zeros(len(P))
+        if part is None:
+            if self.body_ref:
+                part = self.body_ref[2][self.body_ref[0].query(P)[1]]
+            else:  # nothing to copy from yet: the nearest joint
+                part = np.linalg.norm(P[:, None] - self.pivots[None], axis=2).argmin(1)
+        part = np.broadcast_to(np.asarray(part, np.uint8), (len(P),)).copy()
         self.mesh.add(P, N, UV, I, lname, color=col, rough=1.0, wind=np.clip(head_w, 0, 1),
                       metal=np.clip(body_w, 0, 1), outline=1.0 if outline else 0.0)
+        self.vpart.append(part)
         self.items.append(dict(P=P, N=N, UV=UV, I=I, img=img if preview is None else preview,
-                               C=col if preview is None else np.ones_like(col), outline=outline, face=face))
+                               C=col if preview is None else np.ones_like(col), outline=outline, face=face,
+                               part=part))
 
     def finish(self, height):
         """Scale about the feet, feet on the ground."""
         lo = min(p[0]["p"][:, 1].min() for p in self.mesh.parts)
+        self.mesh.lod_parts = len(self.mesh.parts)
+        for e in self.extra:  # generator space, like everything emitted so far
+            e["emit"]()
         for v_, _ in self.mesh.parts:
             v_["p"][:, 1] -= lo
             v_["p"] *= height
         for it in self.items:
             it["P"] = (it["P"] - [0, lo, 0]) * height
-        print(f"  character {self.name}: {self.mesh.tris()} tris, {len(self.layers)} layers")
+        # rig: pivots scaled like the vertices, then joint caps (kept out of the distant LOD)
+        piv = (np.concatenate([self.pivots, [p for _, _, p, _ in self.xparts]]) if self.xparts else self.pivots)
+        piv = (piv - [0, lo, 0]) * height
+        caps = rig.add_joint_caps(self, piv)
+        self.mesh.rig = dict(parts=[(n, p) for (n, _, _), p in zip(rig.PARTS, rig.PARENT)]
+                             + [(n, p) for n, p, _, _ in self.xparts], pivots=piv,
+                             vertexPart=self.vpart, caps=caps, fields={n: f for n, _, _, f in self.xparts if f})
+        print(f"  character {self.name}: {self.mesh.tris()} tris, {len(self.layers)} layers, caps {caps}")
         return self.mesh, self.layers, self.items
+
+
+# ---------------------------------------------------------------- shared garments (both base bodies)
+
+def _ring_strip(rings, outward, closed=True):
+    """Quads between consecutive rings of points (each ring: (k, 3)); normals from `outward` (k, 3)
+    per ring or one array for all."""
+    P = np.concatenate(rings)
+    N = np.concatenate([outward] * len(rings)) if np.ndim(outward) == 2 and len(outward) == len(rings[0]) else outward
+    k = len(rings[0])
+    I = []
+    for i in range(len(rings) - 1):
+        for j in range(k if closed else k - 1):
+            a, b = i * k + j, i * k + (j + 1) % k
+            I += [a, b, a + k, b, b + k, a + k]
+    return P, np.asarray(N, float), np.zeros((len(P), 2)) + 0.5, np.array(I)
+
+
+def garments(out, v, G, r, face_c):
+    """Optional recipe garments for silhouettes (both bases; nothing here touches existing recipes):
+    hood=colour, mask=colour, helmet=(colour, "kettle" | "crest", crest colour), mantle=colour,
+    tabard=(colour, accent, hem y). Head pieces carry the head weight (they turn with the head) and sit
+    on the head part; the tabard below the hips is two cloth chains (front, back). face_c: the centre the
+    builder shades the face around (the mask is placed from it: hair makes the head's bounds unreliable)."""
+    keys = ("hood", "mask", "helmet", "mantle", "tabard")
+    if not any(r.get(k) for k in keys):
+        return
+    head_id = rig.PART["head"]
+    white = rig.white()
+    head_pts = np.concatenate([it["P"][it["part"] == head_id] for it in out.items])
+    neck = G[v.bones["neck"]][:3, 3]
+    head_pts = head_pts[head_pts[:, 1] > neck[1] + 0.02]
+    lo, hi = head_pts.min(0), head_pts.max(0)
+    hc, hr = (lo + hi) / 2, (hi - lo) / 2
+    sh = abs(G[v.bones["leftUpperArm"]][0, 3])  # shoulder joint half width
+    sh_y = G[v.bones["leftUpperArm"]][1, 3]
+    hips = G[v.bones["hips"]][:3, 3]
+
+    def put(P, N, I, color, part, head_w=0.0, outline=True):
+        UV = np.zeros((len(P), 2)) + 0.5
+        out.emit(np.asarray(P, float), np.asarray(N, float), UV, np.asarray(I), "anime_white", white, color,
+                 np.full(len(P), head_w), outline, part=part)
+
+    def shell(c, rad, keep, seg=20):
+        """Ellipsoid triangles whose centroid direction passes keep(n) (n: unit directions, (m, 3))."""
+        P, N, _, I = ellipsoid(c, rad, seg, 0)
+        tri = I.reshape(-1, 3)
+        n = N[tri].mean(1)
+        n /= np.linalg.norm(n, axis=1, keepdims=True)
+        tri = tri[keep(n)]
+        used = np.unique(tri)
+        remap = np.zeros(len(P), np.int64)
+        remap[used] = np.arange(len(used))
+        return P[used], N[used], remap[tri].reshape(-1)
+
+    if r.get("helmet"):
+        col, style = r["helmet"][0], r["helmet"][1]
+        c = hc + [0, 0.004, 0]
+        rad = hr * 1.07 + 0.006
+        P, N, I = shell(c, rad, lambda n: n[:, 1] > (0.02 if style == "kettle" else -0.08))
+        put(P, N, I, col, head_id, 1.0)
+        if style == "kettle":  # a wide brim at the dome's rim
+            y = c[1] + rad[1] * 0.06
+            ang = np.linspace(0, 2 * math.pi, 33)[:-1]
+            ring = lambda s, dy: np.stack([c[0] + np.sin(ang) * (rad[0] * s), np.full(len(ang), y + dy),
+                                           c[2] + np.cos(ang) * (rad[2] * s)], 1)
+            out_n = np.stack([np.sin(ang), np.zeros(len(ang)), np.cos(ang)], 1)
+            for dy, ny in ((0.004, 1.0), (-0.004, -1.0)):  # top and underside of the brim
+                P, N, UV, I = _ring_strip([ring(0.95, dy), ring(1.55, dy - 0.03)], out_n * 0.3 + [0, ny, 0])
+                put(P, N, I, col, head_id, 1.0, outline=False)  # two thin skins: a hull would show between
+        else:  # a crest running front to back over the top
+            t = np.linspace(-0.45 * math.pi, 1.2 * math.pi, 12)
+            pts = [c + [0, math.sin(a) * rad[1] * 1.12, math.cos(a) * rad[2] * 1.1] for a in t if math.sin(a) > -0.2]
+            P, N, _, I = tube(pts, [0.016] * len(pts), 6)
+            put(P, N, I, r["helmet"][2], head_id, 1.0)
+    if r.get("hood"):
+        c = hc + [0, 0.005, -0.012]
+        rad = hr * 1.12 + 0.012
+        # open for the face (front, between brow and chin) and the neck
+        face = lambda n: (n[:, 2] > 0.32) & (n[:, 1] > -0.62) & (n[:, 1] < 0.5)
+        P, N, I = shell(c, rad, lambda n: ~face(n) & (n[:, 1] > -0.8))
+        put(P, N, I, r["hood"], head_id, 1.0)
+        # capelet from inside the hood's rim down over the shoulders (torso, so the hood can turn over it)
+        ang = np.linspace(0, 2 * math.pi, 29)[:-1]
+        rings = []
+        for t in np.linspace(0, 1, 5):
+            y = c[1] - rad[1] * 0.62 - (c[1] - rad[1] * 0.62 - (sh_y - 0.06)) * t
+            rx = rad[0] * 0.85 + (sh + 0.075 - rad[0] * 0.85) * t ** 0.8
+            rz = rad[2] * 0.8 + (0.135 - rad[2] * 0.8) * t ** 0.8
+            rings.append(np.stack([c[0] + np.sin(ang) * rx, np.full(len(ang), y), neck[2] + np.cos(ang) * rz], 1))
+        out_n = np.stack([np.sin(ang), np.full(len(ang), 0.5), np.cos(ang)], 1)
+        P, N, UV, I = _ring_strip(rings, out_n)
+        put(P, N, I, r["hood"], rig.PART["torso"])
+    if r.get("mask"):
+        # a bandana over nose and mouth, following the head's contour (+6 mm), dipping to the chin in front
+        A = 40
+        ang = np.linspace(0, 2 * math.pi, A + 1)[:-1]
+        c = np.asarray(face_c, float)
+        y_top, y_bot = c[1] - 0.022, c[1] - 0.072
+        band = head_pts[(head_pts[:, 1] > y_bot - 0.02) & (head_pts[:, 1] < y_top + 0.01)]
+        band = band[np.hypot(band[:, 0] - c[0], band[:, 2] - c[2]) < 0.095]  # the face, not the hair around it
+        d = band[:, [0, 2]] - c[[0, 2]]
+        a = np.arctan2(d[:, 0], d[:, 1]) % (2 * math.pi)
+        rr = np.zeros(A)
+        b = (a / (2 * math.pi) * A).astype(int) % A
+        np.maximum.at(rr, b, np.hypot(d[:, 0], d[:, 1]))
+        rr = np.maximum.reduce([np.roll(rr, k) for k in (-1, 0, 1)]) + 0.006
+        dirs = np.stack([np.sin(ang), np.zeros(A), np.cos(ang)], 1)
+        front = np.clip(np.cos(ang), 0, 1)
+        top = c + dirs * rr[:, None]
+        top[:, 1] = y_top
+        bot = c + dirs * (rr + 0.006)[:, None]
+        bot[:, 1] = y_bot - 0.025 * front
+        P, N, UV, I = _ring_strip([top, bot], dirs + [0, 0.05, 0])
+        put(P, N, I, r["mask"], head_id, 1.0)
+    if r.get("mantle"):
+        # a fur ring over the shoulders, fuller at the back
+        ang = np.linspace(0, 2 * math.pi, 25)
+        pts = [[math.sin(a) * (sh + 0.035), sh_y + 0.035 + 0.01 * math.cos(a), neck[2] - 0.01 + math.cos(a) * 0.11]
+               for a in ang]
+        rad = [0.042 + 0.02 * max(-math.cos(a), 0) for a in ang]
+        P, N, _, I = tube(pts, rad, 10)
+        put(P, N, I, r["mantle"], rig.PART["torso"])
+    if r.get("tabard"):
+        col, accent, hem = r["tabard"]
+        pts = out.body_ref[0].data
+        w = 0.105
+        top = neck[1] - 0.05
+        ys = np.linspace(top, hem, 18)
+        zf, zb, f_run, b_run = [], [], -1e9, 1e9
+        for y in ys:
+            near = pts[(np.abs(pts[:, 1] - y) < 0.02) & (np.abs(pts[:, 0]) < w + 0.02)]
+            if len(near):
+                f_run, b_run = max(f_run, near[:, 2].max()), min(b_run, near[:, 2].min())
+            zf.append(f_run + 0.012)
+            zb.append(b_run - 0.012)
+        mid = (hips[1] + hem) / 2
+        ids = {}
+        for side, zs, s in (("front", zf, 1), ("back", zb, -1)):
+            k = int(np.argmin(np.abs(ys - hips[1])))
+            km = int(np.argmin(np.abs(ys - mid)))
+            ids[side] = out.chain(f"cloth_tabard_{side}", "hips", [[0, ys[k], zs[k]], [0, ys[km], zs[km]]], swing=0.6)
+            # above the hips the panel follows the body under it (nearest body vertex, like any garment);
+            # below, the two chain segments
+            row_chain = np.where(ys > hips[1], -1, np.where(ys > mid, ids[side][0], ids[side][1]))
+            for xs, c, dz in ((np.linspace(-w, w, 7), col, 0.0), (np.array([-0.022, 0.022]), accent, 0.003)):
+                rings = [np.stack([xs, np.full(len(xs), y), np.full(len(xs), z + s * dz)], 1) for y, z in zip(ys, zs)]
+                P, N, UV, I = _ring_strip(rings, np.tile([0, 0, s], (len(xs), 1)), closed=False)
+                part = np.repeat(row_chain, len(xs))
+                body = out.body_ref[2][out.body_ref[0].query(P)[1]]
+                put(P, N, I, c, np.where(part < 0, body, part), outline=dz == 0)
+            # a chest band of the accent colour across the front (the faction's mark)
+            if side == "front":
+                yb = ys[(ys < top - 0.05) & (ys > top - 0.12)]
+                if len(yb) >= 2:
+                    xs = np.linspace(-w, w, 7)
+                    rings = [np.stack([xs, np.full(len(xs), y), np.full(len(xs), zf[list(ys).index(y)] + 0.003)], 1)
+                             for y in yb]
+                    P, N, UV, I = _ring_strip(rings, np.tile([0, 0, 1.0], (len(xs), 1)), closed=False)
+                    put(P, N, I, accent, out.body_ref[2][out.body_ref[0].query(P)[1]], outline=False)
 
 
 # ---------------------------------------------------------------- the generator
@@ -454,6 +655,9 @@ class Generator:
                 pr["weights"] = body["weights"][nn]
         for pr, w in _subtree_weights(v, ("upperChest", "chest")):
             pr["body_w"] = w
+        nparts = rig.node_parts(v)
+        for pr in v.prims:
+            pr["part"] = rig.prim_parts(v, pr, nparts)
         head_nodes = set(v.subtree(v.bones["head"]))
         self.head_joint = {}
         for pr in v.prims:
@@ -477,8 +681,11 @@ class Generator:
                ("rightLowerArm", _rot([0, 1, 0], 18 + r.get("elbow", 0))),
                ("spine", _rot([1, 0, 0], r.get("lean", 0))),
                ("head", _rot([1, 0, 0], r.get("tilt", 0)) @ _rot([0, 1, 0], r.get("turn", 0)) @ np.diag([hs, hs, hs, 1]))]
+        # optional extra rotations applied first, in the base's T-pose (the viewmodel curls fingers this way)
+        ops = [(b, _rot(axis, deg)) for b, axis, deg in r.get("pre_ops", ())] + ops
         G = v.pose(ops)
         morph = r.get("morph", {})
+        torso = rig.PART["torso"]
 
         # textures
         T = {}
@@ -500,13 +707,15 @@ class Generator:
         cloth = tint(tops_white, "#ffffff")  # shared neutral cloth: colour comes from the vertices
 
         out = _Out(name)
+        out.pivots = rig.pivots(v, G)
 
-        def emit(P, N, UV, I, img, key, head_w, outline, smooth_face=False, color="#ffffff", body_w=None):
+        def emit(P, N, UV, I, img, key, head_w, outline, smooth_face=False, color="#ffffff", body_w=None, part=None):
             if isinstance(key, int):
                 lname, limg, color = target(key, img)
-                out.emit(P, N, UV, I, lname, limg, color, head_w, outline, smooth_face, preview=img, body_w=body_w)
+                out.emit(P, N, UV, I, lname, limg, color, head_w, outline, smooth_face, preview=img, body_w=body_w,
+                         part=part)
             else:
-                out.emit(P, N, UV, I, key, img, color, head_w, outline, smooth_face, body_w=body_w)
+                out.emit(P, N, UV, I, key, img, color, head_w, outline, smooth_face, body_w=body_w, part=part)
 
         # Texture sharing: tinted pieces use one neutral (greyscale) base layer shared by every character
         # and take their colour from the vertices; only faces, irises and blood-damaged pieces are unique.
@@ -557,12 +766,20 @@ class Generator:
                 if hem is not None:
                     hc = G[v.bones["hips"]][:3, 3]
                     inside = np.hypot(P[:, 0] - hc[0], P[:, 2] - hc[2]) < 0.15
-                    hidden |= (P[:, 1] > hem + 0.04) & (P[:, 1] < hip_y) & inside
+                    in_skirt = (P[:, 1] > hem + 0.04) & (P[:, 1] < hip_y) & inside & ~hidden
+                    hidden |= in_skirt
+                    # rig: the legs dropped inside the skirt come back as hidden joint geometry, so a
+                    # stride does not leave the shoes floating under the hem (added after the LOD split)
+                    tri = idx.reshape(-1, 3)
+                    legs = tri[hidden[tri].all(1) & in_skirt[tri].any(1)]
+                    if len(legs):
+                        out.extra.append(dict(P=P, N=N, uv=uv, idx=legs.reshape(-1), img=img, key=pr["tex"],
+                                              head_w=pr["head_w"], body_w=pr["body_w"], part=pr["part"]))
                 tri = idx.reshape(-1, 3)
                 idx = tri[~hidden[tri].all(1)].reshape(-1)
             emit(P, N, uv, idx, img, pr["tex"], pr["head_w"], not pr["mat"].startswith(NO_OUTLINE), face,
-                 body_w=pr["body_w"])
-            ref.append((P, pr["body_w"]))
+                 body_w=pr["body_w"], part=pr["part"])
+            ref.append((P, pr["body_w"], pr["part"]))
         _set_body_ref(out, ref)
 
         hair_img = T[15]
@@ -575,7 +792,11 @@ class Generator:
                    for t in np.linspace(0, 1, 14)]
             rad = [0.045 * hs * (1 - 0.7 * t) * (1 + 0.3 * math.sin(t * math.pi)) for t in np.linspace(0, 1, 14)]
             P, N, UV, I = tube(pts, rad, 12)
-            emit(P, N, UV * [1, 0.5], I, hair_img, 15, np.ones(len(P)), True)
+            part = None
+            if L >= 0.25:  # long ponytails swing: a 3-part chain from the head (short ones stay rigid)
+                ids = out.chain("cloth_hair", "head", [pts[0], pts[5], pts[10]], swing=0.8)
+                part = np.repeat([ids[0]] * 5 + [ids[1]] * 5 + [ids[2]] * 4, 13)
+            emit(P, N, UV * [1, 0.5], I, hair_img, 15, np.ones(len(P)), True, part=part)
             P, N, UV, I = ellipsoid(root + np.array([0, 0, 0.005]), [0.03, 0.02, 0.03], 8, 0)
             emit(P, N, UV, I, flat("#ffffff"), "anime_white", np.ones(len(P)), True, color=r.get("tie", "#7a2d2d"))
         if r.get("bun"):
@@ -586,17 +807,32 @@ class Generator:
             hem, width, color = r["skirt"]
             hipy = G[v.bones["hips"]][1, 3]
             P, N, UV, I = skirt(hipy + 0.07, hem, 0.15, width, G[v.bones["hips"]][2, 3])
-            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=color)
+            # cloth: 8 vertical strips of 2 bands that the engine springs about the waist and the knee line.
+            # The skirt is one connected surface, so neighbouring strips stretch rather than part, and the
+            # waist ring stays on the hips (it never pulls away from the body).
+            rings, A, S, mid = 10, 40, 8, 5
+            ring, k = np.divmod(np.arange(len(P)), A + 1)
+            strip = np.minimum((k % A) * S // A, S - 1)
+            part = np.full(len(P), rig.PART["hips"])
+            for st in range(S):
+                kc = int(round((st + 0.5) * A / S))
+                ia, ib = out.chain([f"cloth_skirt_{st}_a", f"cloth_skirt_{st}_b"], "hips",
+                                   [P[kc], P[mid * (A + 1) + kc]], swing=0.8)
+                part[(strip == st) & (ring > 0) & (ring < mid)] = ia
+                part[(strip == st) & (ring >= mid)] = ib
+            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=color, part=part)
         if r.get("scarf"):
             nk = G[v.bones["neck"]][:3, 3]
             for k, (dy, rr) in enumerate(((-0.018, 0.016), (0.006, 0.014))):
                 pts = [nk + np.array([math.sin(a) * (0.066 - 0.004 * k), dy + 0.01 * math.cos(a + k),
                                       math.cos(a) * (0.062 - 0.004 * k) + 0.008]) for a in np.linspace(0, 2 * math.pi, 29)]
                 P, N, UV, I = tube(pts, [rr] * len(pts), 8)
-                emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"])
+                emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"], part=torso)
             tail = [nk + np.array([0.035 + 0.004 * t, -0.03 - 0.055 * t, 0.075 + 0.006 * t]) for t in range(6)]
             P, N, UV, I = tube(tail, list(np.linspace(0.015, 0.012, 6)), 8)
-            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"])
+            ids = out.chain("cloth_scarf", "torso", [tail[0], tail[2], tail[4]], swing=1.0)
+            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"],
+                 part=np.repeat([ids[0]] * 2 + [ids[1]] * 2 + [ids[2]] * 2, 9))
         if r.get("cloak"):
             # a hooded cloak: a cone from the shoulders, open at the front, down to the knees
             nk = G[v.bones["neck"]][:3, 3]
@@ -620,8 +856,27 @@ class Generator:
                 img, key, c = splatter(tint(tops_white, col), r["blood"], 11), f"{name}_cloak", "#ffffff"
             else:
                 img, key, c = cloth, "anime_cloth", col
-            emit(np.array(P), np.array(N, float), np.array(UV), np.array(I), img, key, np.zeros(len(P)), True, color=c)
+            P = np.array(P)
+            ring, k = np.divmod(np.arange(len(P)), A + 1)
+            part = np.full(len(P), torso)
+            for j, (k0, k1) in enumerate(((0, 12), (12, 25), (25, A + 1))):  # left, back, right panels
+                kc = (k0 + min(k1, A)) // 2
+                i0, i1 = out.chain(f"cloth_coat_{j}", "torso", [P[4 * (A + 1) + kc], P[7 * (A + 1) + kc]], swing=0.6)
+                part[(k >= k0) & (k < k1) & (ring >= 4) & (ring < 7)] = i0
+                part[(k >= k0) & (k < k1) & (ring >= 7)] = i1
+            emit(P, np.array(N, float), np.array(UV), np.array(I), img, key, np.zeros(len(P)), True, color=c,
+                 part=part)
 
+        garments(out, v, G, r, head_c)
+        import catfolk  # here, not at the top: catfolk builds on this module
+        catfolk.add(out, r, head_c, ("anime_t15", tint(im[15], "#ffffff")), ("anime_t15", "anime_t5"))
+        for e in out.extra:
+            used = np.unique(e["idx"])
+            remap = np.zeros(len(e["P"]), np.int64)
+            remap[used] = np.arange(len(used))
+            e["emit"] = lambda e=e, used=used, remap=remap: emit(
+                e["P"][used], e["N"][used], e["uv"][used], remap[e["idx"]], e["img"], e["key"], e["head_w"][used], True,
+                body_w=e["body_w"][used], part=e["part"][used])
         return out.finish(r.get("height", 1.0))
 
 
@@ -746,9 +1001,9 @@ def jaw_target(pos, cheek_y, gonion_y, chin_y, gonion_w=0.86, chin_w=0.012, chin
     return d
 
 
-def recolour_iris(img, color, highlight=True):
+def recolour_iris(img, color, highlight=True, slit=False):
     """Seed-san's faceparts: the two big iris ovals take a new colour (shading kept); optionally drop the
-    painted highlights for a flat, tired stare."""
+    painted highlights for a flat, tired stare. slit: a cat's vertical pupil instead of the painted round one."""
     a = np.asarray(img, np.float32) / 255
     H, W = a.shape[:2]
     yy, xx = np.mgrid[0:H, 0:W] / np.array([H, W])[:, None, None]
@@ -760,6 +1015,13 @@ def recolour_iris(img, color, highlight=True):
     new = np.clip(c * (0.25 + 1.3 * l), 0, 1)
     if not highlight:
         new = np.minimum(new, c * 0.9)
+    if slit:  # a soft-edged vertical slit down each iris, lens-shaped (widest at the iris centre)
+        k = np.zeros((H, W))
+        for cx in (0.255, 0.745):
+            dy = (yy - 0.45) / 0.2
+            half = 0.028 * np.sqrt(np.clip(1 - dy ** 2, 0, 1))
+            k = np.maximum(k, np.clip(1.5 - np.abs(xx - cx) / np.maximum(half, 1e-4), 0, 1) * (np.abs(dy) < 1))
+        new = new * (1 - k[..., None]) + (c * 0.07) * k[..., None]
     out = np.where(inside[..., None], new, a)
     return Image.fromarray((out * 255).astype(np.uint8))
 
@@ -779,6 +1041,9 @@ class SeedGenerator:
             pr["head_w"] = (pr["weights"] * hj[pr["joints"]]).sum(1) / np.maximum(pr["weights"].sum(1), 1e-8)
         for pr, w in _subtree_weights(v, ("upperChest", "chest")):
             pr["body_w"] = w
+        nparts = rig.node_parts(v)
+        for pr in v.prims:
+            pr["part"] = rig.prim_parts(v, pr, nparts)
         self.prims = [pr for pr in v.prims if pr["mat"] in self.KEEP.get(pr["mesh"], ())]
         for pr in self.prims:
             if pr["mesh"] == "head":
@@ -799,6 +1064,7 @@ class SeedGenerator:
         morph = dict(r.get("morph", {}), jaw=r.get("jaw", 0.0))
         im = v.images
         out = _Out(name)
+        out.pivots = rig.pivots(v, G)
         hand_nodes = set(v.subtree(v.bones["leftHand"])) | set(v.subtree(v.bones["rightHand"]))
         hem_y, ankle_y = r.get("trouser_hem", 0.3), 0.085
         skin, legs, shoes = np.array(hex2(r["skin"])), np.array(hex2(r["bottom"])), np.array(hex2(r["shoes"]))
@@ -820,10 +1086,11 @@ class SeedGenerator:
             mat, uv, idx = pr["mat"], pr["uv"], pr["idx"]
             if pr["mesh"] == "hair":
                 out.emit(P, N, uv, idx, "seed_hair", tint(im[0], "#ffffff"), r["hair"], pr["head_w"], True,
-                         preview=tint(im[0], r["hair"]), body_w=pr["body_w"])
+                         preview=tint(im[0], r["hair"]), body_w=pr["body_w"], part=pr["part"])
             elif mat == "eye":
-                eyes = recolour_iris(im[7], r["eyes"], r.get("highlight", True))
-                out.emit(P, N, uv, idx, f"{name}_eyes", eyes, "#ffffff", pr["head_w"], False, body_w=pr["body_w"])
+                eyes = recolour_iris(im[7], r["eyes"], r.get("highlight", True), slit=r.get("iris") == "slit")
+                out.emit(P, N, uv, idx, f"{name}_eyes", eyes, "#ffffff", pr["head_w"], False, body_w=pr["body_w"],
+                         part=pr["part"])
             elif mat == "huku_bake":
                 # the straps hanging off the shorts go (anything weighted to the rope bones)
                 rope_j = {k for k, j in enumerate(pr["skin_joints"]) if "rope" in v.nodes[j].get("name", "")}
@@ -831,7 +1098,15 @@ class SeedGenerator:
                 lab = _islands(idx, len(P))
                 tri = idx.reshape(-1, 3)
                 idx = tri[~np.isin(lab[tri[:, 0]], np.unique(lab[hang]))].reshape(-1)
-                out.emit(P, N, uv, idx, f"{name}_clothes", blazer_texture(im[2], pr, r), "#ffffff", pr["head_w"], True, body_w=pr["body_w"])
+                if r.get("tabard"):  # the tunic's flaps behind a tabard's lower panels would push through it
+                    hy = G[v.bones["hips"]][1, 3]
+                    skin = cKDTree(np.concatenate([v.skin(q, G, morph)[0] for q in self.prims if q["mat"] == "body_bake"]))
+                    loose = skin.query(P)[0] > 0.015  # the flaps hang off the body; the shorts hug it and stay
+                    under = (np.abs(P[:, 0]) < 0.1) & (P[:, 1] < hy) & (P[:, 1] > r["tabard"][2] - 0.02) & loose
+                    tri = idx.reshape(-1, 3)
+                    idx = tri[~under[tri].all(1)].reshape(-1)
+                out.emit(P, N, uv, idx, f"{name}_clothes", blazer_texture(im[2], pr, r), "#ffffff", pr["head_w"], True,
+                         body_w=pr["body_w"], part=pr["part"])
                 front.append(P[np.abs(P[:, 0]) < 0.03])
             else:
                 col = np.tile(skin, (len(P), 1))
@@ -867,8 +1142,8 @@ class SeedGenerator:
                     tri = idx.reshape(-1, 3)
                     idx = tri[~hidden[tri].all(1)].reshape(-1)
                 out.emit(P, N, uv, idx, "seed_skin", skin_img, col, pr["head_w"], True, face=pr["mesh"] == "head",
-                     body_w=pr["body_w"])
-            ref.append((P, pr["body_w"]))
+                     body_w=pr["body_w"], part=pr["part"])
+            ref.append((P, pr["body_w"], pr["part"]))
         _set_body_ref(out, ref)
         if r.get("tie"):  # a ribbon down the chest from the collar, meeting the tie painted on the blazer
             F = np.concatenate(front)
@@ -880,13 +1155,18 @@ class SeedGenerator:
             N = np.tile([0, 0.1, 1.0], (len(P), 1))
             UV = np.array([[0.5 + x * 0.1, k / 8] for k in range(len(ys)) for x in (-1, 1)])
             I = np.array([[2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2] for k in range(len(ys) - 1)]).ravel()
-            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r["tie"], np.zeros(len(P)), True)
+            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r["tie"], np.zeros(len(P)), True,
+                     part=rig.PART["torso"])
             # shirt collar: a ring around the neck base
             nk = G[v.bones["neck"]][:3, 3]
             pts = [nk + np.array([math.sin(a) * 0.056, -0.012 + 0.012 * math.cos(a), math.cos(a) * 0.055 + 0.008])
                    for a in np.linspace(0, 2 * math.pi, 25)]
             P, N, UV, I = tube(pts, [0.009] * len(pts), 6)
-            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r.get("shirt", "#f3f0ea"), np.zeros(len(P)), True)
+            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r.get("shirt", "#f3f0ea"), np.zeros(len(P)), True,
+                     part=rig.PART["torso"])
+        garments(out, v, G, r, head_c)
+        import catfolk
+        catfolk.add(out, r, head_c, ("seed_hair", tint(im[0], "#ffffff")), ("seed_hair",))
         return out.finish(r.get("height", 1.0))
 
 
@@ -974,4 +1254,68 @@ RECIPES = {
                  bottom="#4a4036", shoes="#5a4a3a", hair_back=False, hair_cut=0.08, height=0.9, head=1.08, arm_down=60, elbow=20,
                  tilt=6, turn=12, morph={"Fcl_MTH_Fun": 0.6, "Fcl_EYE_Fun": 0.3},
                  face=dict(blush=0.4, freckles=True, scar=True, seed=14)),
+    # ---- enemies: silhouettes first (hoods, masks, tabards, helmets read at 20 m), faces second ----
+    # bandit, hooded scout: dark leather hood and capelet over a ragged cloak, masked, scarred, grimy
+    "bandit_1": dict(skin="#d9b092", eyes=("#8a6a3a", "#3a2a10"), brow="#2a2018", hair="#2a2018", top="#5a4030",
+                     bottom="#3a3028", shoes="#2a201a", hair_back=False, hair_cut=0.07, height=0.98, head=0.96,
+                     arm_down=70, lean=5, tilt=-6, hood="#3e3226", mask="#2a2420", cloak=("#3d3328", 0.6), blood=0.35,
+                     morph={"Fcl_BRW_Angry": 0.7, "Fcl_EYE_Angry": 0.5}, face=dict(scar=True, blood=0.4, seed=21)),
+    # bandit bruiser: the biggest of them, fur mantle on the shoulders, red bandana, scowl
+    "bandit_2": dict(base="seed", skin="#c08a66", eyes="#5a3a1a", hair="#2a1c16", top="#6a4a30", bottom="#3a3228",
+                     shoes="#2a201a", trim="#4a3420", shirt="#5a4a3a", height=1.08, head=0.95, jaw=0.9, arm_down=64,
+                     elbow=10, lean=4, mantle="#6a5a48", mask="#7a2a20", highlight=False,
+                     morph={"Fcl_BRW_Angry": 0.6, "Fcl_MTH_Angry": 0.3}),
+    # bandit runner: short and wiry, long ponytail, dirty scarf, war-paint smudges, bloodied
+    "bandit_3": dict(skin="#b88a68", eyes=("#c8a040", "#5a3a10"), brow="#1c1814", hair="#3a2a1e", top="#4a4a38",
+                     bottom="#3a3a30", shoes="#2a2620", hair_back=False, hair_cut=0.08, ponytail=0.34, tie="#6a2a20",
+                     scarf="#6a5a3a", height=0.92, head=1.02, arm_down=58, elbow=24, lean=8, turn=-10, blood=0.7,
+                     morph={"Fcl_MTH_Fun": 0.4, "Fcl_EYE_Angry": 0.4},
+                     face=dict(paint="#3a3028", scar=True, blood=0.5, seed=23)),
+    # bandit deserter: hooded, a stolen tabard gone brown with grime, no colours left on it
+    "bandit_4": dict(base="seed", skin="#d6a888", eyes="#6a6a5a", hair="#5a4a38", top="#4a4236", bottom="#33302a",
+                     shoes="#2a221c", trim="#5a5040", shirt="#6a6050", height=1.0, head=0.98, arm_down=72, lean=6,
+                     tilt=-8, hood="#3a3a30", tabard=("#5a4a36", "#3e3426", 0.42), highlight=False,
+                     morph={"eye_zitome": 0.5, "Fcl_BRW_Angry": 0.3}),
+    # city soldier: steel and gold, white tabard with a gold stripe, kettle helmet, upright
+    "soldier_1": dict(base="seed", skin="#e2b898", eyes="#4a6a8a", hair="#5a4030", top="#7a828c", bottom="#3a3c42",
+                      shoes="#2a2624", trim="#d6a845", shirt="#d9d4c8", height=1.03, head=0.97, arm_down=78, lean=-2,
+                      tabard=("#e4e2da", "#d6a845", 0.40), helmet=("#9aa0a8", "kettle"),
+                      morph={"Fcl_BRW_Angry": 0.2}),
+    # rival faction soldier: black and dark red, red tabard with a black stripe, crested dome helmet
+    "soldier_2": dict(base="seed", skin="#d2a07c", eyes="#6a2a2a", hair="#1a1618", top="#1e1a1e", bottom="#26222a",
+                      shoes="#141214", trim="#7a1e22", shirt="#3a3034", height=1.04, head=0.96, jaw=0.5, arm_down=80,
+                      tabard=("#6a1418", "#141214", 0.38), helmet=("#2a2628", "crest", "#9a1e22"), highlight=False,
+                      morph={"Fcl_BRW_Angry": 0.45, "Fcl_EYE_Angry": 0.3}),
+    # ash cultist: pale, ash-grey hooded robe to the ground with an ember-red stole and ember face paint
+    "cultist_1": dict(skin="#f2e6e0", eyes=("#e0602a", "#7a1a0a"), brow="#c8c0b8", hair="#d8d2cc", top="#6a625c",
+                      bottom="#4a4440", shoes="#2a2624", hair_back=False, hair_cut=0.08, height=1.0, head=0.95,
+                      skirt=(0.03, 0.30, "#5a5450"), scarf="#c2401e", hood="#4a4440", arm_down=72, elbow=38,
+                      tilt=-10, morph={"Fcl_EYE_Natural": 0.6, "Fcl_MTH_Close": 0.0},
+                      face=dict(paint="#c2401e", seed=31)),
+    # ---- catfolk (catfolk.py): the human face and body of the cast, cat eyes, ears and tail ----
+    # playful catgirl: ginger hair, cream ears and tail with orange tabby rings, amber slits, coral top and a
+    # short flared skirt, winking
+    "mika": dict(skin="#f8dcc6", eyes=("#f4b23e", "#a0521a"), brow="#b86a3a", hair="#e39256", top="#e2684a",
+                 bottom="#3a4664", shoes="#6a3a2a", hair_back=False, hair_cut=0.11, skirt=(0.6, 0.27, "#f0e2c4"),
+                 tie="#3a4664", height=0.94, head=1.05, arm_down=58, elbow=26, tilt=7, turn=-12,
+                 iris="slit", ears=True, tail=0.6, fur="#f2dcb4", tabby="#d9843e", fur_tip="#b8642c",
+                 ear_inner="#e7a29a", morph={"Fcl_BRW_Joy": 0.6, "Fcl_MTH_Fun": 0.5, "Fcl_EYE_Joy_R": 0.9}, face=dict(blush=0.8, freckles=True, seed=41)),
+    # cold-weather catgirl: long white-silver hair, white fur mantle, ice-blue coat and long navy skirt,
+    # silver-tipped ears and tail, pale blue slits, composed
+    "yuki": dict(skin="#fbebe4", eyes=("#cde8f8", "#5a88b8"), brow="#c8ced8", hair="#eef1f6", top="#5a7ca6",
+                 bottom="#e6e4de", shoes="#4a3a36", hair_back=True, skirt=(0.12, 0.31, "#2e4468"), mantle="#f4f0ea",
+                 height=1.01, head=0.97, arm_down=66, elbow=34, tilt=-3, turn=8,
+                 iris="slit", ears=True, tail=0.55, fur="#eceff4", fur_tip="#a8b2c2", ear_inner="#dcbcc8",
+                 morph={"Fcl_EYE_Natural": 0.5, "Fcl_MTH_Fun": 0.1}, face=dict(blush=0.35, seed=43)),
+    # quiet catboy: charcoal hair, ears and tail, teal slits, near-black coat with teal piping, half-lidded
+    "ren": dict(base="seed", skin="#efd3c0", eyes="#36b4aa", hair="#38383e", top="#2a2d33", bottom="#23252a",
+                shoes="#1a1a1c", tie="#2f8a84", trim="#5fbab2", shirt="#d6d8da", height=1.03, head=0.98, arm_down=78,
+                tilt=-4, turn=-6, highlight=False, iris="slit", ears=True, tail=0.62, fur="#3a3a40",
+                fur_tip="#222226", ear_inner="#8a6c72", morph={"eye_zitome": 0.35}),
+    # travelling catboy: brown tabby ears and tail, green slits, dusty olive coat under a long sand-coloured
+    # travel surcoat, easy smile
+    "sora": dict(base="seed", skin="#e2b48e", eyes="#5ea84a", hair="#7a5232", top="#6e6444", bottom="#4a3e30",
+                 shoes="#3a2a1c", tie="#a04a2a", trim="#c8a060", shirt="#e2d6bc", height=0.99, head=1.0, arm_down=68,
+                 elbow=12, turn=8, tabard=("#a8946a", "#94805a", 0.36), iris="slit", ears=True, tail=0.55, fur="#8a6040",
+                 tabby="#4a3020", fur_tip="#33241a", ear_inner="#c08878", morph={"Fcl_ALL_Joy": 0.35}),
 }

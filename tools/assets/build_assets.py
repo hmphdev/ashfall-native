@@ -4,10 +4,15 @@
   textures.pak   every texture layer (ETC2 RGBA8 sRGB albedo+roughness/opacity, EAC RG11 normal), mipped
   meshes.pak     every mesh in the engine's 32-byte vertex layout, textures referenced by layer name
   sky_<name>.sky equirect skies (ETC2 sRGB) with measured sun direction and sky colours
+  rig.json       rigid-part rigs of the characters (parts, pivots, one part byte per vertex; see rig.py)
 
 Sources: procedural painting (surfaces, vegetation, skies), Poly Haven (CC0 props) and two VRM sample
 bodies for the anime characters (VRM Public License 1.0; Seed-san model by VirtualCast, Inc.). Downloads are cached in tools/assets/.cache.
-Characters are recipes in anime.py; preview them with preview_characters.py.
+Characters are recipes in anime.py; preview them with preview_characters.py (rigs: preview_rig.py).
+First-person viewmodels (vm_sword, vm_axe, vm_spear, vm_club, vm_bow + vm_bow_arrow) come from viewmodel.py; preview them with preview_viewmodel.py.
+Hand-held weapons and shields (wpn_*) come from weapons.py; preview them with preview_weapons.py.
+Living-world props (prop_*) come from props.py (preview_props.py); wildlife (deer, boar, rabbit, crow) and
+the wolf from beast.py. Characters, beasts and viewmodels get <name>_lod1 / _lod2 from lod.py.
 
 Biomes pick from this library at runtime and load only the layers they reference, so adding a biome
 means adding entries here (if it needs new assets) plus a biome definition in the engine.
@@ -17,6 +22,7 @@ means adding entries here (if it needs new assets) plus a biome definition in th
                                                       # tools/assets/.cache/preview, never to the app
 """
 import argparse
+import json
 import os
 import sys
 import time
@@ -32,8 +38,14 @@ import stylized_vegetation  # noqa: E402
 import biome_surfaces  # noqa: E402
 import biome_vegetation  # noqa: E402
 import textures as T  # noqa: E402
+import beast  # noqa: E402
+import lod  # noqa: E402
+import props  # noqa: E402
+import rig  # noqa: E402
+import viewmodel  # noqa: E402
+import weapons  # noqa: E402
 from common import ROOT, write_mesh_pak, write_texture_pak  # noqa: E402
-from models import _decimate, import_model  # noqa: E402
+from models import import_model  # noqa: E402
 
 OUT = os.path.normpath(os.path.join(ROOT, "..", "..", "app", "src", "main", "assets"))
 
@@ -63,37 +75,6 @@ SKIES = {"dusk": "dusk", "ember": "ember", "day": "day", "arid": "arid", "cold":
          "tropic": "tropic", "blossom": "blossom", "murk": "murk"}  # sky name -> stylized_sky style
 
 BARK = ("bark_pine", "bark_oak", "bark_charred", "bark_redwood", "cactus", "bark_palm", "bark_cherry", "mesa_rock")
-
-
-def lod_mesh(mesh, name, ratio=0.25, keep_below=1200):
-    """A lighter copy of a character for distance: every part above `keep_below` triangles is
-    decimated (UV seams respected); the rest (eyes, brows, small pieces) is kept as is. Colour,
-    head and body weights, outline width and the authored normals (smooth anime face shading)
-    are copied from the nearest original vertex."""
-    import numpy as np
-    from scipy.spatial import cKDTree
-    from common import Mesh
-    out = Mesh(name)
-    out.layers = list(mesh.layers)
-    for v, idx in mesh.parts:
-        faces = idx.reshape(-1, 3).astype(np.int64)
-        if len(faces) <= keep_below:
-            out.parts.append((v.copy(), idx.copy()))
-            continue
-        pos = v["p"].astype(np.float64)
-        p, f, wuv = _decimate(pos, faces, v["uv"].astype(np.float64), max(keep_below // 2, int(len(faces) * ratio)))
-        # one output vertex per (position, uv) corner
-        corner_p, corner_uv = p[f.reshape(-1)], wuv.reshape(-1, 2)
-        key = np.concatenate([np.round(corner_p * 1e5), np.round(corner_uv * 8192)], 1)
-        uniq, inv = np.unique(key, axis=0, return_inverse=True)
-        first = np.zeros(len(uniq), np.int64)
-        first[inv.reshape(-1)[::-1]] = np.arange(len(inv.reshape(-1)))[::-1]
-        P, UV = corner_p[first], corner_uv[first]
-        src = cKDTree(np.concatenate([pos, v["uv"] * 0.05], 1)).query(np.concatenate([P, UV * 0.05], 1))[1]
-        nv = v[src].copy()
-        nv["p"], nv["uv"] = P, UV
-        out.parts.append((nv, inv.reshape(-1).astype(np.uint32)))
-    return out
 
 
 def build(only=None):
@@ -132,19 +113,60 @@ def build(only=None):
 
     print("characters")
     gen = None
+    rigs = {}
     for name, recipe in anime.RECIPES.items():
         if want(name):
             gen = gen or anime.Generator()
             mesh, char_layers, _ = gen.build(name, recipe)
             meshes.append(mesh)
-            lod = lod_mesh(mesh, f"{name}_lod1")
-            print(f"  {lod.name}: {lod.tris()} tris")
-            meshes.append(lod)
+            rigs[name] = rig.entry(mesh)
+            # distance LODs (lod.py), rigged like the full mesh, no joint caps
+            for m in lod.lods(mesh):
+                meshes.append(m)
+                rigs[m.name] = rig.entry(m)
             layers.update(char_layers)
+
+    print("beasts")
+    for name, make in beast.BEASTS.items():
+        if want(name):
+            mesh, _ = make()
+            meshes.append(mesh)
+            rigs[name] = rig.entry(mesh)
+            for m in lod.lods(mesh):
+                meshes.append(m)
+                rigs[m.name] = rig.entry(m)
+            if "anime_white" not in layers:
+                o = anime._Out("tmp")
+                o.layer("anime_white", anime.flat("#ffffff"))
+                layers.update(o.layers)
+
+    print("weapons")
+    for m in weapons.build([n for n in weapons.WEAPONS if want(n)]):
+        meshes.append(m)
+        if "anime_white" not in layers:
+            o = anime._Out("tmp")
+            o.layer("anime_white", anime.flat("#ffffff"))
+            layers.update(o.layers)
+
+    print("props")
+    for m in props.build([n for n in props.PROPS if want(n)]):  # props.py: flat colour, no rig
+        meshes.append(m)
+
+    print("viewmodels")
+    vm_names = [n for n in viewmodel.WEAPONS if want(n)]
+    if vm_names:
+        gen = gen or anime.Generator()
+        vm_meshes, vm_layers = viewmodel.build(gen, vm_names)
+        for m in vm_meshes:
+            meshes += [m] + (lod.lods(m) if m.tris() >= lod.MIN_TRIS else [])  # no rig: one rigid piece
+        for k, l in vm_layers.items():
+            layers.setdefault(k, l)
 
     # only ship layers some mesh or biome can use (all of them, today), in a stable order
     write_texture_pak(os.path.join(out, "textures.pak"), list(layers.values()))
     write_mesh_pak(os.path.join(out, "meshes.pak"), meshes)
+    with open(os.path.join(out, "rig.json"), "w") as f:
+        json.dump(rigs, f, separators=(",", ":"))
     print("skies")
     for name, style in SKIES.items():
         if only and not any(o in name or o == "sky" for o in only):
