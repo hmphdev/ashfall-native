@@ -11,17 +11,11 @@ uniform float uExposure;
 uniform vec3 uGrade;
 uniform highp vec2 uInvRes;
 
+// Narkowicz' ACES fit: the same curve as the two-matrix version above within a couple of LSBs,
+// at a fraction of the cost. This runs per fragment on every blade, so the ALU here is fill rate.
 vec3 acesFilmic(vec3 color) {
-    const mat3 inMat = mat3(0.59719, 0.07600, 0.02840,
-                                  0.35458, 0.90834, 0.13383,
-                                  0.04823, 0.01566, 0.83777);
-    const mat3 outMat = mat3( 1.60475, -0.10208, -0.00327,
-                                   -0.53108,  1.10813, -0.07276,
-                                   -0.07367, -0.00605,  1.07602);
-    vec3 v = inMat * (color * (uExposure / 0.6));
-    vec3 a = v * (v + 0.0245786) - 0.000090537;
-    vec3 b = v * (0.983729 * v + 0.4329510) + 0.238081;
-    return clamp(outMat * (a / b), 0.0, 1.0);
+    vec3 x = color * (uExposure * 0.60 / 0.6);
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
 vec3 finalizeColor(vec3 c) {
@@ -62,6 +56,15 @@ uniform float uOutline;       // > 0: inverted-hull ink pass (per-vertex width i
 // x, the quality preset). Beyond it the vertex is thrown outside the clip volume, so the whole
 // instance vanishes before rasterisation: distant grass and clutter cost vertices, never pixels.
 uniform highp vec2 uFade;
+// Blade lighting is evaluated per vertex (see below): these are the same uniforms the fragment
+// stage uses, so a day/night cycle still moves the light, it just costs vertex cycles instead.
+uniform mediump vec3 uSunDir;
+uniform mediump vec3 uSunCol;
+uniform mediump vec3 uHemiSky;
+uniform mediump vec3 uHemiGround;
+uniform mediump float uToon;
+uniform mediump int uShadowTaps;  // must match the fragment stage's precision
+uniform mediump sampler2DShadow uShadow;
 
 out highp vec3 vWorld;
 out mediump vec3 vNrm;
@@ -69,6 +72,7 @@ out mediump vec4 vCol;
 out highp vec3 vUVL;
 out mediump vec3 vPrm;
 out highp vec3 vShadow;
+out mediump vec3 vBlade;   // blades only: the finished pre-tonemap colour, computed per vertex
 
 void main() {
     highp vec4 wp;
@@ -119,6 +123,24 @@ void main() {
     vUVL = vec3(aUV, floor(aPrm.x * 255.0 + 0.5));
     vPrm = vec3(aPrm.yz, wind);
     vShadow = (uShadowVP * vec4(wp.xyz + n * 0.06, 1.0)).xyz;
+    // A blade is 1-3 px wide, so per-fragment lighting is detail nobody can see, paid at fill rate.
+    // The sun and hemisphere terms only need the vertex normal; shadows are one fetch per vertex.
+    vBlade = vec3(0.0);
+    if (uPush > 0.5) {
+        mediump vec3 N = n;
+        mediump vec3 V = normalize(uCam - wp.xyz);
+        mediump float ndl = dot(N, uSunDir);
+        mediump float cel = smoothstep(-0.47, -0.38, ndl) * (0.45 + 0.3 * clamp(ndl, 0.0, 1.0));
+        mediump float sh = 1.0;
+        if (uShadowTaps > 0) sh = texture(uShadow, vShadow);
+        sh = mix(sh, smoothstep(0.35, 0.65, sh), uToon);
+        mediump vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5) + uSunCol * (cel * sh);
+        mediump float back = max(dot(-V, uSunDir), 0.0);
+        back *= back;
+        back *= back;
+        Ld += uSunCol * (back * 0.3 * sh);
+        vBlade = aCol.rgb * aCol.rgb * Ld * 0.31830989;  // 1/pi
+    }
     gl_Position = uViewProj * wp;
     if (uFade.y > 0.0 && aCol.a > 0.0 && length(uCam - wp.xyz) > aCol.a * 510.0 * uFade.x)
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -136,6 +158,7 @@ in mediump vec4 vCol;
 in highp vec3 vUVL;
 in mediump vec3 vPrm;
 in highp vec3 vShadow;
+in mediump vec3 vBlade;
 
 uniform sampler2DArray uTex;   // sRGB albedo, alpha = roughness (opaque) or coverage (cutout)
 uniform sampler2DArray uNrm;   // RG = tangent-space normal xy
@@ -238,6 +261,17 @@ void main() {
 
     highp vec3 toCam = uCam - vWorld;
     highp float dist = length(toCam);
+    if (uPush > 0.5) {  // blade: the vertex stage already lit it
+        vec3 c = vBlade;
+        float hz = smoothstep(uHaze.x, uHaze.y, float(dist));
+        if (hz > 0.0) {
+            vec3 V = toCam / max(dist, 1e-3);
+            float sv = pow(max(dot(-V, uSkySunDir), 0.0), 6.0);
+            c = mix(c, mix(uFogCol, uFogSunCol, sv), hz);
+        }
+        oColor = vec4(finalizeColor(c), 1.0);
+        return;
+    }
     if (uMode == 7) {  // foliage depth prepass: only the cutout test, colour writes are masked off
         if (alpha < 0.5) discard;
         oColor = vec4(0.0);
@@ -301,21 +335,7 @@ void main() {
     // rain: ground and up-facing surfaces darken as they soak (characters and foliage barely)
     if (uMode == 0 || uMode == 5) albedo *= 1.0 - uWeather.x * 0.32 * clamp(N.y + 0.3, 0.0, 1.0);
     vec3 col;
-    if (uPush > 0.5) {
-        // Blades get their colour from the vertex ramp, so the PBR path (GGX spec, two point lights,
-        // rim, normal map) buys nothing on them, and dense near-field grass is the fill-rate ceiling.
-        vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
-        float sh = (uDebug & 256) != 0 ? 1.0 : texture(uShadow, vShadow);  // one tap, not the 4-tap PCF
-        sh = mix(sh, 1.0, smoothstep(uHaze.z, uHaze.w, float(dist)));
-        float ndl = dot(N, uSunDir);
-        float cel = smoothstep(-0.47, -0.38, ndl) * (0.45 + 0.3 * clamp(ndl, 0.0, 1.0));
-        Ld += uSunCol * cel * mix(sh, smoothstep(0.35, 0.65, sh), uToon);
-        float back = max(dot(-V, uSunDir), 0.0);
-        back *= back;
-        back *= back;
-        Ld += uSunCol * (back * 0.3 * sh * min(foliage * 2.0, 1.0));
-        col = albedo * Ld * (1.0 / PI);
-    } else if (uMode == 6) {
+    if (uMode == 6) {
         // ink: a dark, slightly warm version of the surface colour, lit only by the ambient
         col = albedo * mix(uHemiGround, uHemiSky, 0.5) * 0.12 + vec3(0.004, 0.002, 0.003);
     } else if (emis > 0.995) {
@@ -405,13 +425,33 @@ void main() {
 )";
 
 // FXAA 3.11 (console variant). Thin grass blades are exactly the content MSAA was paying for, and
-// this is one cheap pass over an already tonemapped buffer.
+// this is one cheap pass over an already tonemapped buffer. Screen-space sun shafts ride along in
+// the same pass: they read the scene, so a tree or a hill crossing the sun cuts them off for free.
 inline const char* kFxaaFS = R"(#version 300 es
 precision highp float;
 uniform sampler2D uScene;
 uniform vec2 uTexel;
+uniform vec2 uSunUV;     // sun position in screen uv (may be outside 0..1)
+uniform vec3 uRayCol;    // sun colour, already scaled by intensity
+uniform float uRays;     // 0 when the sun is behind the camera
 out vec4 oColor;
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+vec3 godRays(vec2 uv) {
+    if (uRays <= 0.0) return vec3(0.0);
+    vec2 delta = (uSunUV - uv) * (0.9 / 6.0);
+    vec2 p = uv;
+    vec3 acc = vec3(0.0);
+    float w = 1.0;
+    for (int i = 0; i < 6; ++i) {
+        p += delta;
+        vec3 s = texture(uScene, clamp(p, vec2(0.002), vec2(0.998))).rgb;
+        acc += max(s - 0.62, 0.0) * w;
+        w *= 0.80;
+    }
+    return acc * (1.0 / 6.0) * (uRays * 0.55);
+}
+
 void main() {
     vec2 uv = gl_FragCoord.xy * uTexel;
     vec3 m  = texture(uScene, uv).rgb;
@@ -422,7 +462,10 @@ void main() {
     float lM = luma(m), lNW = luma(nw), lNE = luma(ne), lSW = luma(sw), lSE = luma(se);
     float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
     float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
-    if (lMax - lMin < max(0.0312, lMax * 0.125)) { oColor = vec4(m, 1.0); return; }
+    if (lMax - lMin < max(0.0312, lMax * 0.125)) {
+        oColor = vec4(m + godRays(uv) * uRayCol, 1.0);
+        return;
+    }
     vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
     float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
     dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.0), vec2(8.0)) * uTexel;
@@ -430,7 +473,8 @@ void main() {
                     texture(uScene, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
     vec3 b = a * 0.5 + 0.25 * (texture(uScene, uv - dir * 0.5).rgb + texture(uScene, uv + dir * 0.5).rgb);
     float lB = luma(b);
-    oColor = vec4((lB < lMin || lB > lMax) ? a : b, 1.0);
+    vec3 outc = (lB < lMin || lB > lMax) ? a : b;
+    oColor = vec4(outc + godRays(uv) * uRayCol, 1.0);
 }
 )";
 

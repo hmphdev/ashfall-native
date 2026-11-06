@@ -184,6 +184,9 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     if (!fxaaProg_) return false;
     fxaaTex_ = glGetUniformLocation(fxaaProg_, "uScene");
     fxaaTexel_ = glGetUniformLocation(fxaaProg_, "uTexel");
+    fxaaSun_ = glGetUniformLocation(fxaaProg_, "uSunUV");
+    fxaaRayCol_ = glGetUniformLocation(fxaaProg_, "uRayCol");
+    fxaaRays_ = glGetUniformLocation(fxaaProg_, "uRays");
     glGenVertexArrays(1, &fxaaVao_);
     glBindVertexArray(0);
     glowProg_ = linkProgram(shaders::kGlowVS, shaders::kGlowFS);
@@ -702,6 +705,26 @@ void Renderer::drawFxaa() {
     glBindTexture(GL_TEXTURE_2D, sceneTex_);
     glUniform1i(fxaaTex_, 0);
     glUniform2f(fxaaTexel_, 1.f / (float)width_, 1.f / (float)height_);
+    // fake sun shafts: project the sun to the screen and let the post pass rake the bright pixels
+    // towards it. It reads the scene, so occluders cut the shafts without any extra work.
+    float sunU = 0.5f, sunV = 0.5f, rays = 0.f;
+    if (frame_) {
+        const Mat4 vp = frame_->proj * frame_->view;
+        const Vec3 p = frame_->camPos + sunDir_ * 500.f;
+        const float x = vp.m[0] * p.x + vp.m[4] * p.y + vp.m[8] * p.z + vp.m[12];
+        const float y = vp.m[1] * p.x + vp.m[5] * p.y + vp.m[9] * p.z + vp.m[13];
+        const float w = vp.m[3] * p.x + vp.m[7] * p.y + vp.m[11] * p.z + vp.m[15];
+        if (w > 0.f) {
+            sunU = 0.5f * x / w + 0.5f;
+            sunV = 0.5f * y / w + 0.5f;
+            const float outside = std::max({-sunU, sunU - 1.f, -sunV, sunV - 1.f, 0.f});
+            const float vis = 1.f - std::min(1.f, outside * 2.5f);
+            rays = vis * std::min(1.f, std::max({sunCol_.x, sunCol_.y, sunCol_.z}) * 1.6f);
+        }
+    }
+    glUniform2f(fxaaSun_, sunU, sunV);
+    glUniform3f(fxaaRayCol_, sunCol_.x * 0.30f, sunCol_.y * 0.30f, sunCol_.z * 0.30f);
+    glUniform1f(fxaaRays_, rays);
     glBindVertexArray(fxaaVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
