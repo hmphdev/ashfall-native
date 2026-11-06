@@ -1,5 +1,7 @@
 #include "mesh.h"
 
+#include <algorithm>
+
 #include <unordered_map>
 
 namespace ash {
@@ -44,8 +46,25 @@ void Geo::transform(const Mat4& m) {
                        nm[2] * v.x + nm[5] * v.y + nm[8] * v.z});
 }
 
+namespace {
+thread_local GeoDetail tlDetail = GEO_FULL;
+// fewer sides for round things in GEO_SIMPLE, but never below a shape that still reads as round
+int simpler(int segs, int floor) {
+    if (tlDetail != GEO_SIMPLE || segs <= floor) return segs;
+    return std::max(floor, (segs + 1) / 2);
+}
+}  // namespace
+
+GeoDetail geoDetail() { return tlDetail; }
+GeoDetailScope::GeoDetailScope(GeoDetail d) : prev(tlDetail) { tlDetail = d; }
+GeoDetailScope::~GeoDetailScope() { tlDetail = prev; }
+
 Geo geoRoundedBox(float w, float h, float d, float radius, int bandSegs) {
     Geo g;
+    // A bevel this small shades the same as a single chamfer (the corner normals still round it off),
+    // at a third of the triangles: 108 instead of 300 per box. Far away it isn't seen at all.
+    if (radius < 0.06f) bandSegs = 1;
+    if (tlDetail == GEO_SIMPLE) radius = 0.f;
     float half[3] = {w * 0.5f, h * 0.5f, d * 0.5f};
     float r = std::min(radius, std::min(half[0], std::min(half[1], half[2])) * 0.999f);
     if (r < 1e-4f) r = 0.f;
@@ -108,6 +127,8 @@ Geo geoBox(float w, float h, float d) { return geoRoundedBox(w, h, d, 0.f); }
 
 Geo geoCylinder(float rTop, float rBot, float h, int radial, bool open, int heightSegs) {
     Geo g;
+    radial = simpler(radial, 6);
+    if (tlDetail == GEO_SIMPLE) heightSegs = 1;
     float slope = (rBot - rTop) / h;
     for (int y = 0; y <= heightSegs; ++y) {
         float v = (float)y / heightSegs;
@@ -147,6 +168,8 @@ Geo geoCylinder(float rTop, float rBot, float h, int radial, bool open, int heig
 
 Geo geoSphere(float r, int wSeg, int hSeg, float phiStart, float phiLen, float thetaStart, float thetaLen) {
     Geo g;
+    wSeg = simpler(wSeg, 6);
+    hSeg = simpler(hSeg, 4);
     float thetaEnd = std::min(thetaStart + thetaLen, PI);
     for (int iy = 0; iy <= hSeg; ++iy) {
         float v = (float)iy / hSeg;
@@ -168,6 +191,8 @@ Geo geoSphere(float r, int wSeg, int hSeg, float phiStart, float phiLen, float t
 }
 
 Geo geoCapsule(float r, float len, int capSegs, int radial) {
+    capSegs = simpler(capSegs, 2);
+    radial = simpler(radial, 6);
     struct Ring { float radius, y, nr, ny; };
     std::vector<Ring> rings;
     for (int k = 0; k <= capSegs; ++k) {
@@ -240,6 +265,8 @@ Geo geoIcosphere(float radius, int detail) {
 
 Geo geoTorus(float R, float tube, int radialSegs, int tubularSegs) {
     Geo g;
+    radialSegs = simpler(radialSegs, 4);
+    tubularSegs = simpler(tubularSegs, 8);
     for (int j = 0; j <= radialSegs; ++j)
         for (int i = 0; i <= tubularSegs; ++i) {
             float u = (float)i / tubularSegs * PI * 2, v = (float)j / radialSegs * PI * 2;
@@ -259,6 +286,7 @@ Geo geoTorus(float R, float tube, int radialSegs, int tubularSegs) {
 
 Geo geoLathe(const std::vector<Vec2>& pts, int segs) {
     Geo g;
+    segs = simpler(segs, 6);
     size_t n = pts.size();
     for (int i = 0; i <= segs; ++i) {
         float ph = (float)i / segs * PI * 2;
@@ -281,6 +309,7 @@ Geo geoLathe(const std::vector<Vec2>& pts, int segs) {
 
 Geo geoDisc(float r, int segs) {
     Geo g;
+    segs = simpler(segs, 6);
     uint32_t c = g.addVertex({0, 0, 0}, {0, 1, 0}, {0.5f, 0.5f});
     for (int i = 0; i <= segs; ++i) {
         float a = (float)i / segs * PI * 2;
@@ -292,6 +321,16 @@ Geo geoDisc(float r, int segs) {
 }
 
 void MeshBuilder::add(const Geo& g, const Mat4& xf, const Material& mat) {
+    if (tlDetail == GEO_SIMPLE && !g.p.empty()) {
+        // a part this small (a hinge, a sill, a nail head) is a pixel or two from mid distance
+        Vec3 lo = xf.point(g.p[0]), hi = lo;
+        for (const Vec3& q : g.p) {
+            Vec3 w = xf.point(q);
+            lo = {std::min(lo.x, w.x), std::min(lo.y, w.y), std::min(lo.z, w.z)};
+            hi = {std::max(hi.x, w.x), std::max(hi.y, w.y), std::max(hi.z, w.z)};
+        }
+        if (std::max({hi.x - lo.x, hi.y - lo.y, hi.z - lo.z}) < kTinyPart) return;
+    }
     float nm[9];
     xf.normalMatrix(nm);
     uint32_t base = (uint32_t)verts.size();

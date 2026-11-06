@@ -56,6 +56,7 @@ uniform highp mat4 uBreath;   // skinned characters: local-space breathing, weig
 uniform highp mat4 uShadowVP;
 uniform highp float uTime;
 uniform highp vec3 uCam;
+uniform highp float uPush;     // > 0.5: blade draw (part around the camera, vertex-colour albedo)
 uniform float uOutline;       // > 0: inverted-hull ink pass (per-vertex width in the normal's w)
 // Clutter LOD: y > 0 enables it; each instance's cull distance is its vertex alpha * 510 m (scaled by
 // x, the quality preset). Beyond it the vertex is thrown outside the clip volume, so the whole
@@ -83,10 +84,27 @@ void main() {
         wp = uModel * vec4(aPos, 1.0);
         n = normalize(uNrmMat * aNrm.xyz);
         if (wind > 0.0) {
-            highp float ph = wp.x * 0.35 + wp.z * 0.27;
-            highp float gust = 0.55 + 0.45 * sin(uTime * 0.37 + wp.x * 0.045 + wp.z * 0.03);
-            wp.x += wind * gust * (sin(uTime * 1.7 + ph) * 0.07 + sin(uTime * 3.3 + ph * 1.9) * 0.02);
-            wp.z += wind * gust * (cos(uTime * 1.3 + ph * 1.3) * 0.045);
+            // One world-space wind field for everything that moves: a low-frequency travelling gust
+            // front plus two cross waves. Every wind-weighted mesh samples the same field, so a gust
+            // rolls through grass, leaves and reeds together instead of each thing moving on its own.
+            highp vec2 p = wp.xz;
+            highp float gust = 0.55 + 0.45 * sin(dot(p, vec2(0.031, 0.012)) - uTime * 0.33);
+            highp float wave = sin(dot(p, vec2(0.16, 0.05)) - uTime * 1.1)
+                             + 0.55 * sin(dot(p, vec2(0.07, -0.11)) - uTime * 0.7 + 1.7);
+            // per-blade phase from a position hash: blades in one tuft don't move as a single sheet
+            highp float bh = fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+            highp float bend = (wave * 0.7 + 0.3 * sin(uTime * 2.1 + bh * 6.2832)) * gust;
+            wp.xz += vec2(0.85, 0.53) * (bend * wind * 0.14);
+            wp.y -= abs(bend) * wind * 0.025;  // tips dip as they bend
+        }
+        if (uPush > 0.5) {
+            // grass parts around the player (never fades): push the upper blade away and down
+            highp vec2 away = wp.xz - uCam.xz;
+            highp float pd = length(away);
+            highp float k = max(1.0 - pd * 0.55, 0.0);
+            k *= k;
+            wp.xz += (away / max(pd, 0.05)) * (k * wind * 0.5);
+            wp.y -= k * wind * 0.32;
         }
     }
     if (uOutline > 0.0) {
@@ -123,6 +141,7 @@ uniform sampler2DArray uTex;   // sRGB albedo, alpha = roughness (opaque) or cov
 uniform sampler2DArray uNrm;   // RG = tangent-space normal xy
 uniform sampler2DShadow uShadow;
 uniform highp vec3 uCam;
+uniform highp float uPush;     // > 0.5: blade draw, albedo is the vertex ramp (no texture)
 uniform vec3 uSunDir;
 uniform vec3 uSunCol;
 uniform vec3 uHemiSky;
@@ -146,7 +165,7 @@ uniform int uMode;
 #endif
 uniform float uToon; // 0 = smooth (PBR-ish) lighting, 1 = anime cel lighting
 uniform float uFxAlpha;
-uniform int uDebug;
+uniform highp int uDebug;   // highp: the probe bits go past 16 bits, where mediump ints are not guaranteed
 uniform int uShadowTaps;
 uniform int uNormalMap;
 // Terrain: up to four ground layers per chunk. Weights per vertex: layer 0 in colour alpha, 1 in the
@@ -165,6 +184,7 @@ inline const char* kLitFSBody = R"(
 const float PI = 3.14159265;
 
 float shadowAt(highp vec3 s) {
+    if (uShadowTaps < 1) return 1.0;  // far chunk: the haze has already faded shadows to nothing
     if (s.x <= 0.0 || s.x >= 1.0 || s.y <= 0.0 || s.y >= 1.0 || s.z >= 1.0) return 1.0;
     if ((uDebug & 128) != 0 || uShadowTaps < 2) return texture(uShadow, s);
     highp float o = uShadowTexel * 0.85;
@@ -207,7 +227,7 @@ vec3 perturb(vec3 N, vec2 nxy, highp vec2 uv) {
 }
 
 void main() {
-    vec4 tex = texture(uTex, vUVL);
+    vec4 tex = uPush > 0.5 ? vec4(1.0) : texture(uTex, vUVL);
     float alpha = tex.a;
     if (uMode == 2 && alpha < 0.5) discard;
     if (uMode == 3) alpha = vCol.a;
@@ -311,7 +331,7 @@ void main() {
             float back = max(dot(-V, uSunDir), 0.0);
             back *= back;
             back *= back;
-            Ld += uSunCol * (back * 0.9 * sh * min(foliage * 2.0, 1.0));
+            Ld += uSunCol * (back * (uPush > 0.5 ? 0.3 : 0.9) * sh * min(foliage * 2.0, 1.0));
         }
         for (int i = 0; i < 2; ++i) {
             highp vec3 dl = uPLPos[i].xyz - vWorld;
@@ -347,7 +367,8 @@ void main() {
         else col = mix(col, mix(uFogCol, uFogSunCol, sv), hz);
     }
 
-    vec3 outc = finalizeColor(col);
+    // probe: skip vignette, grade, ACES and dither to read their share off the fps chip
+    vec3 outc = (uDebug & 0x40000) != 0 ? sqrt(max(col, 0.0)) : finalizeColor(col);
     if (uMode == 1) {
         float a = (alpha - 0.5) / max(fwidth(alpha), 1e-3) + 0.5;
         oColor = vec4(outc, clamp(a, 0.0, 1.0));

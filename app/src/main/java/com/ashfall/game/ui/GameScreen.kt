@@ -53,7 +53,6 @@ import com.ashfall.game.KeyboardInput
 import com.ashfall.game.NativeEngine
 import com.ashfall.game.PerfProbe
 import com.ashfall.game.PerfReport
-import com.ashfall.game.Quality
 import com.ashfall.game.llm.LlmRouter
 import com.ashfall.game.llm.LlmStore
 import com.ashfall.game.talk.CampaignStore
@@ -270,15 +269,11 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     }
 
     // Per-frame bridge: push movement and sprint, pull engine state. Slower things 4x a second.
-    val currentQuality by rememberUpdatedState(quality)
-    val currentProbe by rememberUpdatedState(probe)
     val currentPaused by rememberUpdatedState(paused)
     LaunchedEffect(Unit) {
         var lastStats = 0L
         var lastTalk = 0L
         var idleSince = 0L
-        var slowSamples = 0
-        var readySince = 0L
         while (true) {
             withFrameNanos { now ->
                 val f = NativeEngine.stateFlags()
@@ -319,20 +314,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 }
                 if (now - lastStats > 500_000_000L) {
                     lastStats = now
-                    val measured = NativeEngine.fps()
-                    fps = measured.roundToInt()
-                    if (f and NativeEngine.FLAG_READY != 0 && readySince == 0L) readySince = now
-                    // one-time automatic step down if a weak GPU can't hold ~40 fps on BALANCED
-                    val warmedUp = readySince != 0L && now - readySince > 6_000_000_000L
-                    if (warmedUp && currentQuality == Quality.BALANCED && !prefs.autoQualityApplied &&
-                        currentProbe == PerfProbe.OFF && !currentPaused) {
-                        slowSamples = if (measured in 1f..40f) slowSamples + 1 else 0
-                        if (slowSamples >= 6) {
-                            prefs.autoQualityApplied = true
-                            quality = Quality.BATTERY
-                            notice = "Quality lowered for smoother play"
-                        }
-                    }
+                    fps = NativeEngine.fps().roundToInt()
                 }
             }
         }

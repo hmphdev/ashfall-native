@@ -162,6 +162,12 @@ int main(int argc, char** argv) {
     const ash::Vec3 spawn = gen.spawn(&yaw0);
     std::printf("seed %u: spawn at %.0f, %.0f (%s)\n", seed, spawn.x, spawn.z, gen.spawnVillage().name.c_str());
 
+    // the packs load on a worker thread; pump frames until the renderer is live and the ground exists
+    for (int i = 0; i < 400 && !(engine.stateFlags() & ash::STATE_READY); ++i) {
+        engine.onDrawFrame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+
     std::vector<Shot> shots = {
         {"spawn", 0, 0, 0, -0.02f, 0.4f},
         {"village", 0, -16, 0.3f, -0.05f, 0.4f},
@@ -332,6 +338,11 @@ int main(int argc, char** argv) {
         engine.teleport(bx + s.x, bz + s.z);
         engine.face(s.yaw, s.pitch);
         engine.simulate((int)(s.seconds * 60), 1.f / 60.f);
+        // the dense grass ring is built on its own thread; give it a moment and stream again so it lands
+        for (int i = 0; i < 30; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            engine.simulate(0, 0.f);
+        }
         double build = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
         // warm up shader compiles and first-use driver allocations, then time steady-state frames
         for (int i = 0; i < 3; ++i) engine.renderNow();

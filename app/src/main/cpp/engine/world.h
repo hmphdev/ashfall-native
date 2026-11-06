@@ -49,12 +49,20 @@ struct BuildContext {
 
 struct Piece;
 
+// Dense solid-blade grass in a small ring around the player: the per-chunk scatter is capped by
+// memory, this is what makes the near field read as a carpet. Built on a worker thread.
+void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, float radius, uint32_t seed,
+                    MeshBuilder& out);
+
 // The fire effect meshes (glowing ember, three flame cones), drawn by the renderer at the nearest fires.
 void buildFireFx(int flatLayer, MeshBuilder& ember, MeshBuilder flames[3]);
 
 struct World {
     // ---- identity
     int cx = 0, cz = 0, lod = 0;
+    // What the engine asked for (CHUNK_*). CHUNK_MID builds like CHUNK_FULL (lod 0) except that its
+    // structures are made with GEO_SIMPLE primitives.
+    int detail = 0;
     const WorldGen* gen = nullptr;
     float x0() const { return cx * kChunk; }
     float z0() const { return cz * kChunk; }
@@ -62,7 +70,9 @@ struct World {
 
     MeshBuilder opaque;    // houses, props, trunks, rocks: one draw call
     MeshBuilder foliage;   // cutout cards: leaves, needles (no culling, alpha test / A2C)
-    MeshBuilder grass;     // small cutout scatter (grass, ferns)
+    MeshBuilder grass;     // small cutout scatter (ferns, card grass)
+    MeshBuilder blades;    // solid thin-blade grass: opaque, no alpha test (see renderer)
+
     // Clutter: scattered rocks, logs, stumps, scrub (opaque) and bushes (cutout). Every clutter and
     // grass instance carries its own cull distance in its vertex colour alpha (metres / 2); the vertex
     // shader collapses it beyond that, so distant clutter costs no pixels (see kLitVS, uFade).
@@ -70,7 +80,7 @@ struct World {
     // Static batches are sorted into 16 m cells (by triangle centroid) with conservative bounds, so the
     // renderer frustum-culls each cell and draws visible neighbours as one contiguous range.
     struct Cell { uint32_t first = 0, count = 0; Vec3 lo, hi; };
-    std::vector<Cell> opaqueCells, foliageCells, terrainCells, grassCells, clutterCells, clutterCutCells;
+    std::vector<Cell> opaqueCells, foliageCells, terrainCells, grassCells, bladeCells, clutterCells, clutterCutCells;
     static constexpr float kCell = 16.f;
     // Ground: splat-blended across up to four texture layers per chunk. Vertex weights for the first
     // three ride in colour alpha, roughness and emissive (the fourth is what's left); the layers and their
@@ -101,6 +111,7 @@ struct World {
     struct Person {
         uint32_t first = 0, count = 0;        // index range in `characters`
         uint32_t lodFirst = 0, lodCount = 0;  // the light version used at distance (= full if none)
+        uint32_t lod2First = 0, lod2Count = 0;  // the lightest, further out (= the light one if none)
         // a living tail (tail.h): its triangles are the last tailIdx / lodTailIdx indices of each range,
         // left out while the engine draws the simulated one
         std::shared_ptr<const TailRig> tail;
@@ -122,7 +133,8 @@ struct World {
     int emberIndex = -1;  // the biome whose ember it is
     Vec3 emberPos;
 
-    void build(const WorldGen& g, int cx, int cz, int lod, const TexturePak& tex, const MeshPak& meshes);
+    enum ChunkDetail : int { CHUNK_FULL = 0, CHUNK_FAR = 1, CHUNK_MID = 2 };
+    void build(const WorldGen& g, int cx, int cz, int detail, const TexturePak& tex, const MeshPak& meshes);
     // Ground height. A chunk asks the generator; the engine's probe (enableHeightCache) answers from a
     // cache of the 2 m grid the near terrain mesh is built on, interpolated over the same triangles, so
     // the hundreds of per-frame questions (feet, particles, birds, rain) cost a table lookup and agree

@@ -74,23 +74,25 @@ Python 3 needs numpy, scipy, Pillow, trimesh, pymeshlab, etcpak and (for preview
 
 | Technique | Why |
 |---|---|
-| Render resolution capped by preset (540p / 720p / 1080p short side) via `SurfaceHolder.setFixedSize` | The display hardware scales it up for free. This is the biggest win on a mid-range GPU. |
-| One forward pass straight into the window surface; 4x MSAA on HIGH only | MSAA resolves on-tile on Adreno but isn't free: on a Snapdragon 665 at the fire view (BALANCED) 4x MSAA ran ~15 fps against ~45 fps without it, while removing every effect only recovered ~3 fps. Below HIGH, grass falls back to alpha test. There's no HDR render target and no post-processing chain. |
+| Render resolution capped by preset (720p short side on BALANCED and HIGH, 540p only on BATTERY) via `SurfaceHolder.setFixedSize` | The display hardware scales it up for free. This is the biggest win on a mid-range GPU. At 720p on a 720p phone the buffer is native, so the textures stay sharp. |
+| One forward pass straight into the window surface; 2x MSAA on every preset | MSAA resolves on-tile on Adreno but isn't free: on a Snapdragon 665 at the fire view (BALANCED) 4x MSAA ran ~15 fps against ~45 fps without it, while removing every effect only recovered ~3 fps. 2x is the ceiling here; without it thin roof and ink edges break into black dots at 540p. There's no HDR render target and no post-processing chain. |
 | Tone mapping (ACES), fog, vignette, grading and dither done in the material shaders | Replaces the web demo's bloom, grade and output passes, which cost 3 full-screen passes there. |
 | Fake bloom: additive halos plus ground light pools | Glow on the windows, fire and lantern for a few hundred pixels instead of a blur chain. |
-| All static scenery in **one draw call** (one vertex format, every texture in a 2D array) | About 10 draw calls per frame in total. |
-| Shadow map rendered **once** per biome (the sun is static); 1 hardware-PCF tap on BATTERY and BALANCED, 4 on HIGH | Zero per-frame shadow render cost; cheap lookups. |
+| Static scenery in one batch per kind and chunk (one vertex format, every texture in a 2D array), drawn as runs of visible 16 m cells | About 100 draw calls per frame; cheap on this GPU. Triangles are what cost (see the next row). |
+| Three chunk detail levels: full within 40 m, **simple houses** (plain boxes, half the sides on round parts, no parts under 12 cm) to 80 m, landmarks only beyond | Full houses were ~9400 triangles each (rounded boxes at 300 triangles apiece, even for 2 cm bevels) and a town view reached ~1.1M triangles. Now ~4200 near (small bevels are a single chamfer) and ~1100 at mid distance: the city view is ~450k. |
+| Characters: full mesh within 6 m, `_lod1` to 18 m, `_lod2` to 60 m; ink outlines within 18 m | Full characters are ~35k triangles, `_lod1` ~12k, `_lod2` ~3.7k. The outline pass draws each one again, so it stops where the line would be sub-pixel. |
+| Shadow map redrawn only when you've walked ~14 m from its centre or the sun has turned; casters culled per 16 m cell to the map's footprint, characters as `_lod2`; 1 hardware-PCF tap on BATTERY and BALANCED, 4 on HIGH | A redraw is ~80-160k triangles in one frame (it was ~400k, and chunk loads and LOD swaps triggered extra ones). |
 | Sky drawn last, at the far plane | Only uncovered pixels pay for it. The clouds are painted into the texture. |
 | Compressed textures uploaded as-is (ETC2/EAC, pre-built mips) | A quarter of the bandwidth of RGBA8 and nothing to decode at load. |
 | Normal maps without stored tangents (screen-space derivative frame), skipped beyond 45 m and on BATTERY | No extra vertex data; distant pixels skip the extra normal-map fetch. |
 | Specular only on smooth materials | Matte surfaces (most of the world) skip GGX entirely. |
-| Ink outlines as an inverted-hull pass: characters always, buildings and props on BALANCED and HIGH | One extra draw of the opaque batch, mostly rejected by early-Z. |
-| Foliage cards use alpha-to-coverage with MSAA (HIGH) and alpha test otherwise; cutout casters are alpha-tested in the shadow map | Leaves and needles cast holey shadows. |
+| Ink outlines as an inverted-hull pass: characters always, buildings and props on HIGH | One extra draw of the opaque batch, mostly rejected by early-Z. |
+| Foliage cards use alpha-to-coverage with MSAA; cutout casters are alpha-tested in the shadow map | Leaves and needles cast holey shadows. |
 | `mediump` everywhere except positions and shadow coordinates | Adreno runs fp16 at twice the rate. |
 | Depth/stencil invalidated at the end of each frame; 32-byte packed vertices; 16-bit indices where possible | Saves memory bandwidth. |
 | Automatic one-time drop to the BATTERY preset if BALANCED can't hold about 40 fps | Weak or hot devices stay playable. |
 
-Turn the fps counter on in the menu, then tap the fps chip in the top-right corner to cycle the presets: **BATTERY → BALANCED → HIGH**. Switching to or from HIGH restarts the activity, because the MSAA sample count is fixed when the GL surface is created.
+Turn the fps counter on in the menu, then tap the fps chip in the top-right corner to cycle the presets: **BATTERY → BALANCED → HIGH**. All three now use 2x MSAA; changing the MSAA probe restarts the activity, because the sample count is fixed when the GL surface is created.
 
 Long-press the fps chip to cycle the perf probes. Each one removes a single cost (particles, halos and pools, point lights, the path decal, flames, specular, shadow taps) or overrides MSAA (off, 2x, 4x) or the render resolution (630p, 540p), so its share of the frame can be read straight off the fps counter on the device.
 

@@ -518,7 +518,7 @@ void village(Layout& L) {
     for (const Run& r : runs) houses += L.lineHouses(r.ax, r.az, r.bx, r.bz, 1.7f, r.wx, r.wz, 0.22f, 0.12f, 1.3f, 0.f, 1.0f);
 
     // yard things beside the houses, and someone out front of a few
-    const char* props[] = {"barrel", "crate", "bucket", "basket"};
+    const char* props[] = {"prop_barrel", "crate", "bucket", "basket"};  // prop_barrel: the wooden one (props.py); "barrel" is a blue steel oil drum
     std::vector<int> idx;
     for (size_t i = 0; i < L.out.size(); ++i)
         if (L.out[i].type == Piece::HOUSE) idx.push_back((int)i);
@@ -809,7 +809,7 @@ void city(Layout& L) {
         const float cx = ox + sx * (pxh - 4.5f), cz = oz + sz * (pzh - 3.2f);
         Piece& st = L.add(Piece::STALL, cx, cz, sz > 0 ? PI : 0.f);
         st.color = kAwnings[rng.nextU() % 6];
-        L.prop(rng.next() < 0.5f ? "crate" : "barrel", cx + sx * 2.1f, cz + sz * 0.2f, rng.range(0, 6), 0.f, 0.8f);
+        L.prop(rng.next() < 0.5f ? "crate" : "prop_barrel", cx + sx * 2.1f, cz + sz * 0.2f, rng.range(0, 6), 0.f, 0.8f);
         if (i == 0 || i == 3) L.person(cx, cz + (sz > 0 ? -1.3f : 1.3f), sz > 0 ? 0.f : PI, "merchant");
         L.lamp(ox + sx * (pxh - 0.8f), oz + sz * (pzh - 0.8f));
         L.banner(ox + sx * (pxh - 0.5f), oz - sz * (pzh - 1.5f), (i & 1) ? -PI / 2 : PI / 2, hue, 4.6f);
@@ -872,7 +872,7 @@ void city(Layout& L) {
     }
     // yards: things beside houses
     {
-        const char* props[] = {"barrel", "crate", "bucket", "basket"};
+        const char* props[] = {"prop_barrel", "crate", "bucket", "basket"};
         std::vector<int> idx;
         for (size_t i = 0; i < L.out.size(); ++i)
             if (L.out[i].type == Piece::HOUSE && L.out[i].style != 3) idx.push_back((int)i);
@@ -1009,9 +1009,9 @@ void outpost(Layout& L) {
     L.prop("log", 2.2f, 4.4f, 0.4f, 0.75f, 0.4f);
     L.prop("log", -2.0f, 5.6f, 2.4f, 0.75f, 0.4f);
     L.add(Piece::WOODPILE, 9.5f, -6.5f, 0.f);
-    L.prop("barrel", -9.5f, -7.f, 1.f, 0.f, 0.8f);
+    L.prop("prop_barrel", -9.5f, -7.f, 1.f, 0.f, 0.8f);
     L.prop("crate", -8.6f, -8.2f, 0.3f, 0.f, 0.8f);
-    L.prop("barrel", -10.f, -5.6f, 2.f, 0.f, 0.8f);
+    L.prop("prop_barrel", -10.f, -5.6f, 2.f, 0.f, 0.8f);
     // a training dummy and a weapon rack
     L.block("wood", 7.5f, -2.f, 0.f, 0.3f, 1.7f, 0.3f, 0x8a6a4a);
     L.block("wood", 7.5f, -2.f, 0.f, 1.2f, 0.18f, 0.18f, 0x8a6a4a, 1.2f);
@@ -1170,7 +1170,7 @@ void oasis(Layout& L) {
         st.color = kAwnings[rng.nextU() % 6];
     }
     L.prop("crate", 6.5f, -7.f, 0.4f, 0.f, 0.8f);
-    L.prop("barrel", 7.4f, -7.6f, 1.4f, 0.f, 0.8f);
+    L.prop("prop_barrel", 7.4f, -7.6f, 1.4f, 0.f, 0.8f);
     L.prop("basket", -6.5f, 7.5f, 2.2f, 0.f, 0.8f);
     L.person(2.f, pr + 2.2f, 0.8f, "merchant");
     L.person(-pr - 2.f, 1.f, -2.f, "traveller");

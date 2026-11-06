@@ -50,11 +50,18 @@ enum DebugFlags : int {
     DBG_NO_SORT = 32768,     // cells in storage order instead of near-to-far rings
     DBG_NO_PREPASS = 65536,  // foliage without its depth prepass (every stacked card fully shaded)
     DBG_NO_WATER = 131072,   // skip lakes and rivers
+    DBG_NO_TONEMAP = 262144, // lit shader: skip vignette, grade and ACES (straight sqrt encode)
 };
 
-constexpr float kCharacterLodDistance = 8.f;  // metres: beyond, characters draw their _lod1 mesh
-constexpr float kGrassFar = 30.f;             // metres: the farthest any grass or fern clump reaches (thins out from 12 m)
-constexpr float kClutterFar = 65.f;           // metres: the farthest any clutter instance reaches
+// The full characters are ~35k triangles: worth it face to face (talking happens within ~4 m), not
+// across a square, where five or six of them were most of a town frame.
+constexpr float kCharacterLodDistance = 6.f;  // metres: beyond, characters draw their _lod1 mesh (~12k tris)
+constexpr float kCharacterLod2Distance = 18.f;// ...and beyond this their _lod2 (~3.7k tris, static tail)
+constexpr float kCharacterInkDistance = 18.f; // metres: beyond, no ink outline (a sub-pixel line there)
+// Which version of a character to draw at this distance: 0 full, 1 _lod1, 2 _lod2.
+inline int characterLevel(float d) { return d > kCharacterLod2Distance ? 2 : d > kCharacterLodDistance ? 1 : 0; }
+constexpr float kGrassFar = 48.f;             // metres: the farthest any grass or fern clump reaches (thins out from 16 m)
+constexpr float kClutterFar = 72.f;           // metres: the farthest any clutter instance reaches
 
 // The light and air of where you are: the engine blends every biome's settings by how much of each is
 // around the camera, so walking from the plains into the wastes slowly turns the sky red.
@@ -71,7 +78,9 @@ struct Atmosphere {
     Vec3 grade{1, 1, 1};
     float toon = 1;
     Vec3 waterShallow{0.30f, 0.62f, 0.60f}, waterDeep{0.05f, 0.20f, 0.32f};
-    float hazeStart = 110, hazeEnd = 185;  // metres: distance haze, hiding where the world stops
+    // The world is streamed in 9 x 9 chunks, so it is guaranteed to exist out to 256 m. Haze has to
+    // end inside that or you see the ground stop; it starts late enough that the midground is clear.
+    float hazeStart = 190, hazeEnd = 245;  // metres: distance haze, hiding where the world stops
 };
 
 struct FrameParams {
@@ -88,7 +97,11 @@ struct FrameParams {
     std::vector<FireFx> fires;
     // people to draw: which chunk, which of its people, and their pose
     // tail: their living tail is in tailVerts (so the batch's static one is left out)
-    struct PersonPose { const World* chunk = nullptr; int index = 0; Mat4 body, head, breath; bool tail = false; };
+    struct PersonPose {
+        const World* chunk = nullptr; int index = 0; Mat4 body, head, breath; bool tail = false;
+        int level = 0;      // characterLevel() of its distance, picked once so engine and renderer agree
+        float dist = 0;     // metres from the camera
+    };
     std::vector<PersonPose> people;
     // the living tails of the people above, skinned this frame (world space, character vertices)
     const std::vector<Vertex>* tailVerts = nullptr;
@@ -108,9 +121,13 @@ public:
     // Uploads every sky (indexed by Atmosphere::skyA / skyB).
     void setSkies(const std::vector<SkyData>& skies);
     // Uploads a built chunk; the World must stay alive (and unchanged) until removeChunk.
-    void addChunk(const World& w);
+    // replacing: the same chunk at another detail level took the place of one just removed. Its shadow
+    // casters are near enough the same, so that doesn't redraw the shadow map.
+    void addChunk(const World& w, bool replacing = false);
     void removeChunk(const World& w);
     void clearChunks();
+    // Dense player-centred grass ring, drawn opaque with the blade batches (see buildGrassRing).
+    void setNearGrass(const MeshBuilder& mb);
     void resize(int w, int h);
     void setQuality(const Quality& q);
     void render(const FrameParams& f);
@@ -128,30 +145,37 @@ private:
     };
     struct LitProgram {
         GLuint id = 0;
-        GLint viewProj, model, model2, nrmMat, nrmMat2, skin, breath, fade, shadowVP, time, cam, sunDir, sunCol, hemiSky,
+        GLint viewProj, model, model2, nrmMat, nrmMat2, skin, breath, fade, push, shadowVP, time, cam, sunDir, sunCol, hemiSky,
             hemiGround, plPos, plCol, fogCol, fogSunCol, skySunDir, shadowTexel, mode, fxAlpha,
             exposure, grade, invRes, tex, nrm, shadow, debug, shadowTaps, normalMap, terrain, terrainL, terrainT, haze,
             glowCol, toon, outline, weather;
     };
     struct ChunkGpu {
         const World* w = nullptr;
-        Batch opaque, foliage, grass, clutter, clutterCut, terrain, water, decals, characters, halos, pools;
+        Batch opaque, foliage, grass, blades, clutter, clutterCut, terrain, water, decals, characters, halos, pools;
         float dist = 0;  // to the camera this frame (near-to-far order)
     };
 
+    Batch nearGrass_;                  // player-centred dense grass ring
+    std::vector<World::Cell> nearCells_;
     static constexpr int kLitModes = 9;
     LitProgram litVar_[kLitModes];
     int litCur_ = -1;
     unsigned frameNo_ = 0, litStamp_[kLitModes] = {};
     const FrameParams* frame_ = nullptr;
-    float toonV_ = 1.f, outlineV_ = 0.f, fadeV_[2] = {0.f, 0.f}, fxAlphaV_ = 1.f;
+    float toonV_ = 1.f, outlineV_ = 0.f, fadeV_[2] = {0.f, 0.f}, fxAlphaV_ = 1.f, pushV_ = 0.f;
     int skinV_ = 0;
     void useLit(int mode);
     void frameUniforms();
     void otherProgram(GLuint p) { glUseProgram(p); litCur_ = -1; }
     void setToon(float v) { toonV_ = v; if (litCur_ >= 0) glUniform1f(lit_.toon, v); }
     void setOutline(float v) { outlineV_ = v; if (litCur_ >= 0) glUniform1f(lit_.outline, v); }
+    // Ink is authored in screen pixels: uOutline is a world width per metre of depth, so it has to be
+    // rescaled by the render height and the current fov. A fixed 0.0011 gave ~1 px at 1080p but
+    // ~0.55 px at 600p, where the line breaks into dots.
+    float inkWidth(float pixels, const FrameParams& f) const { return pixels * 2.f / (height_ * f.proj.m[5]); }
     void setFade(float a, float b) { fadeV_[0] = a; fadeV_[1] = b; if (litCur_ >= 0) glUniform2f(lit_.fade, a, b); }
+    void setPush(float v) { pushV_ = v; if (litCur_ >= 0) glUniform1f(lit_.push, v); }
     void setSkin(int v) { skinV_ = v; if (litCur_ >= 0) glUniform1i(lit_.skin, v); }
     void setFxAlpha(float v) { fxAlphaV_ = v; if (litCur_ >= 0) glUniform1f(lit_.fxAlpha, v); }
 
@@ -163,10 +187,15 @@ private:
     void renderShadows(Vec3 centre);
     void drawLit(const Batch& b, const Mat4& model, int mode, GLsizei first = 0, GLsizei count = -1);
     void drawShadowCaster(GLint modelLoc, const Batch& b, const Mat4& model, GLsizei first = 0, GLsizei count = -1);
+    // a static batch into the shadow map: only the cells whose bounds land on the map
+    void drawShadowCells(const Batch& b, const std::vector<World::Cell>& cells);
+    bool onShadowMap(Vec3 lo, Vec3 hi) const;
+    GLint activeShadowModel_ = -1;  // the model uniform of the shadow program in use
     void drawCharacters(const FrameParams& f, bool outline);
     // Draws the cells of a static batch that intersect the view frustum (and, if maxDist > 0, lie
     // within maxDist of the camera); visible neighbours merge into one draw call.
-    void drawCells(const Batch& b, const std::vector<World::Cell>& cells, int mode, float maxDist = 0);
+    void drawCells(const Batch& b, const std::vector<World::Cell>& cells, int mode, float maxDist = 0,
+                   bool shadowed = true);
     bool visible(Vec3 lo, Vec3 hi) const;
     void lighting(const Atmosphere& a);
 public:

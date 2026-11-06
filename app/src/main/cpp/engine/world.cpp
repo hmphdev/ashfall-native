@@ -31,7 +31,7 @@ uint32_t hash4(uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
 }
 // The rules that make the skyline: placed identically in near and far chunks (far ones use *_far_ meshes).
 bool isSmall(const std::string& f) {
-    for (const char* p : {"grass_", "fern_", "tallgrass_", "reed_", "beachgrass_", "monstera_", "giantfern_"})
+    for (const char* p : {"grass_", "snowgrass_", "fern_", "tallgrass_", "reed_", "beachgrass_", "monstera_", "giantfern_"})
         if (startsWith(f, p)) return true;
     return false;
 }
@@ -462,6 +462,13 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
         p.lodCount = (uint32_t)characters.idx.size() - p.lodFirst;
         p.lodTailIdx = lodRig ? moveTailLast(characters.idx, p.lodFirst, p.lodCount, base, *lodRig) : 0;
     }
+    // the lightest version keeps its tail in the mesh: nobody simulates a tail that far out
+    p.lod2First = p.lodFirst, p.lod2Count = p.lodCount;
+    if (const PakMesh* lod2 = c.meshes.find((std::string(name) + "_lod2").c_str())) {
+        p.lod2First = (uint32_t)characters.idx.size();
+        appendMesh(characters, *lod2, Mat4::identity());
+        p.lod2Count = (uint32_t)characters.idx.size() - p.lod2First;
+    }
     if (rig && p.tailIdx) {
         // one tail rig per model, shared by every chunk (chunks are built on the worker thread)
         static std::mutex mu;
@@ -810,9 +817,11 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
     // placed the same way in far chunks, which draw their cheap *_far_ versions.
     const std::string& f = r.family;
     const bool small = isSmall(f), clut = !small && isClutter(f);
+    // solid thin-blade grass: opaque, two-sided, no cutout (cheap on a fill-bound GPU)
+    const bool blade = startsWith(f, "grass_") || startsWith(f, "snowgrass_");
     if (lod > 0 && (small || clut)) return;
-    cutoutTarget_ = small ? &grass : clut ? &clutterCut : &foliage;
-    opaqueTarget_ = (small || clut) ? &clutter : &opaque;
+    cutoutTarget_ = blade ? &blades : small ? &grass : clut ? &clutterCut : &foliage;
+    opaqueTarget_ = blade ? &blades : (small || clut) ? &clutter : &opaque;
     struct Restore { World& w; ~Restore() { w.cutoutTarget_ = &w.foliage; w.opaqueTarget_ = &w.opaque; } } restore{*this};
     auto fam = c.meshes.family(f);
     if (fam.empty()) return;
@@ -876,10 +885,25 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         }
         Mat4 xf = Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot);
         if (r.tilt) xf = xf * Mat4::rotX(t1) * Mat4::rotZ(t2);
-        const size_t g0 = grass.verts.size(), c0 = clutter.verts.size(), k0 = clutterCut.verts.size();
+        const size_t g0 = grass.verts.size(), c0 = clutter.verts.size(), k0 = clutterCut.verts.size(),
+                     b0 = blades.verts.size();
         place(m, xf * Mat4::scale({s, s, s}), c.L, tint, r.wind);
+        if (blade) {
+            // blades reach further than a card clump: their silhouette is thin, so they never bleed
+            // much fill; the per-instance cull still thins them with distance.
+            float farD = lerpf(22.f, 44.f, std::sqrt(farU));
+            uint8_t a = (uint8_t)std::lround(clampf(farD * 0.5f, 1.f, 255.f));
+            for (size_t v = b0; v < blades.verts.size(); ++v) blades.verts[v].a = a;
+        }
         if (small || clut) {
-            float farD = small ? lerpf(12.f, 30.f, std::sqrt(farU)) : lerpf(35.f, 50.f, farU) + 10.f * std::min(s, 1.5f);
+            // Tall seed-head grass and reeds carry the silhouette farthest; ferns next; short grass last.
+            const bool tall = startsWith(f, "tallgrass_") || startsWith(f, "reed_") || startsWith(f, "beachgrass_");
+            const bool fern = startsWith(f, "fern_") || startsWith(f, "monstera_") || startsWith(f, "giantfern_");
+            float farD = small
+                ? (tall ? lerpf(30.f, 55.f, std::sqrt(farU))
+                        : fern ? lerpf(22.f, 45.f, std::sqrt(farU))
+                               : lerpf(16.f, 38.f, std::sqrt(farU)))
+                : lerpf(40.f, 65.f, farU) + 10.f * std::min(s, 1.5f);
             uint8_t a = (uint8_t)std::lround(clampf(farD * 0.5f, 1.f, 255.f));
             for (size_t v = g0; v < grass.verts.size(); ++v) grass.verts[v].a = a;
             for (size_t v = c0; v < clutter.verts.size(); ++v) clutter.verts[v].a = a;
@@ -923,7 +947,8 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
     gen = &g;
     cx = chunkX;
     cz = chunkZ;
-    lod = detail;
+    this->detail = detail;
+    lod = detail == CHUNK_FAR ? 1 : 0;
     BuildContext c{tex, meshes, {}, Rng(hash4(g.seed(), (uint32_t)cx, (uint32_t)cz, 1))};
     auto L = [&](const char* n) {
         int i = tex.find(n);
@@ -938,7 +963,10 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
     c.L.leather = std::max(0, tex.find("leather"));
     for (const auto& l : tex.layers) c.L.cutout.push_back(l.cutout);
 
-    buildStructures(c);  // structures first: they claim space and colliders
+    {
+        GeoDetailScope scope(detail == CHUNK_MID ? GEO_SIMPLE : GEO_FULL);
+        buildStructures(c);  // structures first: they claim space and colliders
+    }
     // which biomes reach into this chunk
     std::vector<int> present;
     for (int j = 0; j <= 4; ++j)
@@ -996,9 +1024,10 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
     sortCells(foliage, foliageCells, cell);
     sortCells(terrain, terrainCells, cell);
     sortCells(grass, grassCells, cell);
+    sortCells(blades, bladeCells, cell);
     sortCells(clutter, clutterCells, cell);
     sortCells(clutterCut, clutterCutCells, cell);
-    for (const auto* cells : {&opaqueCells, &foliageCells, &terrainCells, &grassCells, &clutterCells, &clutterCutCells})
+    for (const auto* cells : {&opaqueCells, &foliageCells, &terrainCells, &grassCells, &bladeCells, &clutterCells, &clutterCutCells})
         for (const auto& cl : *cells) {
             lo = {std::min(lo.x, cl.lo.x), std::min(lo.y, cl.lo.y), std::min(lo.z, cl.lo.z)};
             hi = {std::max(hi.x, cl.hi.x), std::max(hi.y, cl.hi.y), std::max(hi.z, cl.hi.z)};
@@ -1009,4 +1038,46 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
     }
 }
 
+// Dense carpet around the player: a jittered grid of tufts, built on a worker (the per-chunk scatter
+// cannot go this dense without tens of MB per chunk). ~150 blades/m^2 inside the ring, then the normal
+// chunk grass and the ground take over at the edge.
+void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, float radius, uint32_t seed,
+                    MeshBuilder& out) {
+    const int b = g.biomes(x, z).top();
+    const ScatterRule* rule = nullptr;
+    for (const auto& r : biomes()[b].scatter)
+        if (startsWith(r.family, "grass_") || startsWith(r.family, "snowgrass_")) { rule = &r; break; }
+    if (!rule) return;
+    auto fam = meshes.family(rule->family);
+    if (fam.empty()) return;
+    // villages, cities and outposts own their ground (streets included): the ring stays out of them
+    std::vector<Structure> near;
+    g.structuresNear(x, z, radius + 80.f, near);
+    const float spacing = 0.30f;  // ~11 tufts/m^2; the meshes carry 11-14 blades each
+    // a world-space grid, hashed per cell: walking re-centres the ring without reshuffling the grass
+    const int n = (int)std::ceil(radius / spacing) + 1;
+    const int gx0 = (int)std::floor(x / spacing), gz0 = (int)std::floor(z / spacing);
+    for (int iz = gz0 - n; iz <= gz0 + n; ++iz)
+        for (int ix = gx0 - n; ix <= gx0 + n; ++ix) {
+            Rng rng(hash4(seed, (uint32_t)ix, (uint32_t)iz, 0x6a09e667u));
+            const float px = (ix + rng.range(-0.5f, 0.5f)) * spacing;
+            const float pz = (iz + rng.range(-0.5f, 0.5f)) * spacing;
+            if (std::hypot(px - x, pz - z) > radius) continue;
+            bool inside = false;
+            for (const auto& st : near)
+                if (std::hypot(px - st.x, pz - st.z) < st.radius) { inside = true; break; }
+            if (inside) continue;
+            const Ground gr = g.ground(px, pz);
+            if (gr.h < kSeaLevel + 0.3f || gr.river > 0.05f) continue;
+            const PakMesh& m = *fam[rng.nextU() % fam.size()];
+            const float s = lerpf(rule->sMin, rule->sMax, rng.next());
+            const Vec3 tint = lerp(rule->tintLo, rule->tintHi, rng.next());
+            const Mat4 xf = Mat4::translation({px, gr.h - rule->sink * s, pz}) * Mat4::rotY(rng.next() * PI * 2) *
+                            Mat4::scale({s, s, s});
+            appendMesh(out, m, xf, tint, rule->wind);
+        }
+    for (auto& v : out.verts) v.a = 120;  // 60 m cull distance (the byte also caps at 510 m)
+}
+
 }  // namespace ash
+

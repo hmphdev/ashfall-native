@@ -14,10 +14,6 @@ class GamePrefs(context: Context) {
         get() = Quality.entries.getOrElse(prefs.getInt(KEY_QUALITY, Quality.BALANCED.ordinal)) { Quality.BALANCED }
         set(value) = prefs.edit().putInt(KEY_QUALITY, value.ordinal).apply()
 
-    var autoQualityApplied: Boolean
-        get() = prefs.getBoolean(KEY_AUTO, false)
-        set(value) = prefs.edit().putBoolean(KEY_AUTO, value).apply()
-
     /**
      * MSAA sample count the GL surface is created with (0 = off). The EGL config is fixed per
      * surface, so changing it means recreating the activity; written synchronously for that reason.
@@ -40,7 +36,6 @@ class GamePrefs(context: Context) {
         const val KEY_SAMPLES = "surface_msaa_samples"
         const val KEY_FPS = "show_fps"
         const val KEY_QUALITY = "quality"
-        const val KEY_AUTO = "auto_quality_applied"
     }
 }
 
@@ -61,13 +56,18 @@ enum class Weather {
  * Render presets. `maxShortSide` caps the buffer resolution; `engineLevel` picks shadow map
  * size and texture filtering inside the C++ renderer; `msaaSamples` picks the surface MSAA.
  *
- * MSAA is off below HIGH: measured on a Snapdragon 665 at the fire view on BALANCED, 4x MSAA
+ * All presets use 2x MSAA: without it thin roof and ink edges break into black dots at 540p.
+ * 4x is the expensive step: measured on a Snapdragon 665 at the fire view on BALANCED, 4x MSAA
  * ran ~15 fps against ~45 fps without it, while removing every effect only recovered ~3 fps.
+ *
+ * BALANCED renders 720p: on a 720p phone that is native, and 720 is the cap on larger screens.
+ * BATTERY is the only preset that upscales, and it is opt-in.
  */
 enum class Quality(val label: String, val maxShortSide: Int, val engineLevel: Int, val msaaSamples: Int) {
-    BATTERY("BATTERY", 540, 0, 0),
-    BALANCED("BALANCED", 600, 1, 0),  // 540p measured 43 -> 30 ms on an SD665; flat toon art upscales cleanly
-    HIGH("HIGH", 720, 2, 2);  // 1080p + 4x MSAA ran ~18 fps on an SD665; 720p + 2x + soft shadows instead
+    // No-AA makes thin roof/ink edges break into black dots at 540p; 2x is the cheapest cure.
+    BATTERY("BATTERY", 540, 0, 2),
+    BALANCED("BALANCED", 720, 1, 2),  // 720p is native on a 720p screen; the cheap effect tier
+    HIGH("HIGH", 720, 2, 2);  // same native resolution, full effects (4 tap shadows, normal maps, outlines)
 
     fun next(): Quality = entries[(ordinal + 1) % entries.size]
 }
@@ -100,6 +100,7 @@ enum class PerfProbe(val label: String, val flags: Int, val samples: Int? = null
     NO_SORT("unsorted", 32768),
     NO_PREPASS("−foliage prepass", 65536),
     NO_WATER("−water", 131072),
+    NO_TONEMAP("−tonemap", 262144),
     RES_630("630p", 0, shortSide = 630),
     RES_540("540p", 0, shortSide = 540),
     MSAA_OFF("MSAA off", 0, 0),

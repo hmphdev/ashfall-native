@@ -72,6 +72,9 @@ GRASS = [(0.0, (0.08, 0.15, 0.07)), (0.35, (0.18, 0.31, 0.11)), (0.7, (0.38, 0.5
          (1.0, (0.58, 0.65, 0.31))]
 GRASS_DRY = [(0.0, (0.13, 0.15, 0.07)), (0.4, (0.32, 0.35, 0.14)), (0.75, (0.55, 0.54, 0.25)),
              (1.0, (0.76, 0.70, 0.42))]
+# solid blades: no painted card to carry the midtones, so the ramp starts brighter than the card art
+GRASS_BLADE = [(0.0, (0.13, 0.22, 0.07)), (0.35, (0.20, 0.33, 0.10)), (0.7, (0.31, 0.47, 0.15)),
+               (1.0, (0.44, 0.60, 0.24))]
 FERN = [(0.0, (0.05, 0.13, 0.08)), (0.35, (0.12, 0.27, 0.13)), (0.7, (0.27, 0.45, 0.19)),
         (1.0, (0.50, 0.64, 0.28))]
 FLOWER = [(0.0, (0.62, 0.52, 0.38)), (0.6, (0.86, 0.78, 0.58)), (1.0, (0.97, 0.92, 0.76))]
@@ -823,6 +826,39 @@ def cactus_plant(name, seed, height=3.6, lod=0):
 
 # ================================================================ ground cover
 
+def blade_tuft(name, height, seed, blades=8, spread=0.10, lean=0.38, ramp=GRASS_BLADE, snow=0.0):
+    """A tuft of thin solid blades (1 triangle each, no alpha, no texture): root dark -> tip light in
+    vertex colours, wind weight rising to the tip. Cheaper for a fill-bound GPU than alpha cards."""
+    rng = np.random.default_rng(seed)
+    m = Mesh(name)
+    pos, nrm, uv, idx, col, wind = [], [], [], [], [], []
+    for k in range(blades):
+        a = rng.uniform(0, 2 * math.pi)
+        r = spread * math.sqrt(rng.uniform(0, 1))
+        bx, bz = math.cos(a) * r, math.sin(a) * r
+        h = height * rng.uniform(0.72, 1.08)
+        face = a + rng.uniform(-0.7, 0.7)
+        side = np.array([-math.sin(face), 0, math.cos(face)])
+        out = np.array([math.cos(face), 0, math.sin(face)])
+        hw = max(h * rng.uniform(0.016, 0.026), 0.005)
+        tip = np.array([bx, h, bz]) + out * (h * lean * rng.uniform(0.5, 1.1))
+        base_i = len(pos)
+        pos += [np.array([bx, 0, bz]) - side * hw, np.array([bx, 0, bz]) + side * hw, tip]
+        nrm += [np.array([out[0] * 0.18, 1.0, out[2] * 0.18])] * 3
+        uv += [(0.0, 0.0)] * 3
+        idx += [base_i, base_i + 1, base_i + 2]
+        b = rng.uniform(0.86, 1.12)
+        cr = _ramp(np.array([0.28]), ramp)[0] * b
+        ct = _ramp(np.array([0.98]), ramp)[0] * b
+        if snow > 0:
+            ct = ct * (1 - snow) + np.array([0.94, 0.96, 1.0]) * snow
+        col += [cr, cr, ct]
+        wind += [0.0, 0.0, 1.0]
+    m.add(np.array(pos), np.array(nrm), np.array(uv), np.array(idx), "flat", color=np.array(col),
+          wind=np.array(wind))
+    return m
+
+
 def grass_clump(name, rect, height, seed, planes=3, segs=1, layer="anime_grass"):
     """Crossed tapered-blade cards. 6 tris for planes=3/segs=1, up to 24."""
     rng = np.random.default_rng(seed)
@@ -922,9 +958,13 @@ def build_vegetation():
         meshes.append(cactus_plant(f"cactus_{i}", 1000 + i, height=h))
     for i, h in enumerate((1.4, 1.8, 1.1)):
         meshes.append(deadtree(f"scrub_{i}", 1100 + i, height=h, bark="bark_oak"))
-    grass_cfg = [(0.5, 3, 1), (0.55, 3, 1), (0.7, 3, 2), (0.6, 3, 2), (0.7, 4, 2)]
-    for i, (h, planes, segs) in enumerate(grass_cfg):
-        meshes.append(grass_clump(f"grass_{i}", GRASS_RECTS[i], h, 700 + i, planes=planes, segs=segs))
+    # ground cover: solid thin-blade tufts (1 triangle per blade, no alpha). Thin and cheap per pixel;
+    # the per-biome scatter rules set the density and the height by scale.
+    grass_cfg = [(0.62, 13, 0.11), (0.70, 12, 0.13), (0.55, 14, 0.10), (0.78, 11, 0.12), (0.66, 12, 0.14)]
+    for i, (h, n, sp) in enumerate(grass_cfg):
+        meshes.append(blade_tuft(f"grass_{i}", h, 700 + i, blades=n, spread=sp))
+    for i, h in enumerate((0.5, 0.6, 0.42)):
+        meshes.append(blade_tuft(f"snowgrass_{i}", h, 750 + i, blades=10, spread=0.09, snow=0.65))
     for i in range(2):
         meshes.append(fern(f"fern_{i}", FERN_RECTS, 800 + i, size=0.85 + 0.2 * i))
     return meshes, layers

@@ -154,6 +154,16 @@ private:
     uint32_t builtGen_ = 0;
     std::vector<std::thread> workers_;    // chunk builders (WorldGen is pure, so any thread can build)
     std::thread loader_;                  // loads the packs off the GL thread (startup used to ANR)
+    // Dense near-field grass ring (buildGrassRing): requested from the GL thread, built on its own thread.
+    std::thread nearThread_;
+    std::mutex nearMutex_;
+    std::condition_variable nearCv_;
+    bool nearQuit_ = false, nearRequest_ = false;
+    float nearReqX_ = 0, nearReqZ_ = 0, nearAtX_ = 1e9f, nearAtZ_ = 1e9f;
+    uint32_t nearReqGen_ = 0;
+    std::unique_ptr<MeshBuilder> nearBuild_;
+    uint32_t nearBuildGen_ = 0;
+    void nearWorker();
     std::atomic<bool> loadStarted_{false};
     std::atomic<bool> assetsReady_{false};
     std::atomic<bool> assetsOk_{false};
@@ -228,6 +238,8 @@ private:
     std::string talkName_, nearbyName_, place_;
     float placeTimer_ = 0;
     std::unordered_map<std::string, Vec3> heads_;  // per person key: smoothed head yaw (x), pitch (y), body turn (z)
+    struct Walker { float along = 0, dirX = 0, dirZ = 1, amp = 2, step = 0; int sign = 1; bool init = false; };
+    std::unordered_map<std::string, Walker> walkers_;  // per person key: patrol offset, frozen as you come close
     std::unordered_map<std::string, TailSim> tails_;  // per person key: their tail's rope
     std::vector<Vertex> tailVerts_;                   // this frame's skinned tails (world space)
     std::vector<uint32_t> tailIdx_;

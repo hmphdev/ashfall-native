@@ -11,9 +11,25 @@ namespace {
 const float kEye = 1.68f;
 const float kWalkSpeed = 2.75f;
 const float kSprintSpeed = 5.9f;
-const int kRing = 3;              // chunks kept loaded around you in each direction (7 x 7)
-const float kNearLod = 72.f;      // chunks closer than this (box distance) get full detail
-const float kNearKeep = 90.f;     // ...and keep it until further than this
+const int kRing = 4;              // chunks kept loaded around you in each direction (9 x 9)
+// Box distances for chunk detail. Within kFullLod everything is built in full. Out to kNearLod the
+// chunk keeps all its houses, people and clutter, but the houses are made of simple primitives
+// (World::CHUNK_MID): full-detail houses were ~9400 triangles each, the bulk of a 1M-triangle town
+// frame on an Adreno 610. Beyond that only landmarks and far scenery are built. Each level is kept a
+// little past its edge so walking along a boundary doesn't rebuild chunks back and forth.
+const float kFullLod = 40.f;
+const float kFullKeep = 52.f;
+const float kNearLod = 80.f;
+const float kNearKeep = 100.f;
+
+// Roles that look right pacing a street or yard while you are too far away to talk to them.
+bool streetWalker(const std::string& role) {
+    static const char* kRoles[] = {"watchman", "guard", "scout", "child", "street kid",
+                                   "apprentice", "merchant", "farmer", "traveller", "wandering bard"};
+    for (const char* r : kRoles)
+        if (role.find(r) != std::string::npos) return true;
+    return false;
+}
 }  // namespace
 
 Engine::Engine() {
@@ -21,25 +37,57 @@ Engine::Engine() {
     // The first world used to take ~4 s on one worker; four brings it to about one.
     unsigned n = std::max(1u, std::min(std::thread::hardware_concurrency(), 4u));
     for (unsigned i = 0; i < n; ++i) workers_.emplace_back([this] { worker(); });
+    nearThread_ = std::thread([this] { nearWorker(); });
 }
 
 Engine::~Engine() {
     quit_.store(true);
+    {
+        std::lock_guard<std::mutex> lock(nearMutex_);
+        nearQuit_ = true;
+    }
+    nearCv_.notify_all();
     jobCv_.notify_all();
     for (auto& t : workers_) if (t.joinable()) t.join();
+    if (nearThread_.joinable()) nearThread_.join();
     if (loader_.joinable()) loader_.join();
+}
+
+void Engine::nearWorker() {
+    for (;;) {
+        float x, z;
+        uint32_t gid;
+        {
+            std::unique_lock<std::mutex> lock(nearMutex_);
+            nearCv_.wait(lock, [&] { return nearQuit_ || nearRequest_; });
+            if (nearQuit_) return;
+            nearRequest_ = false;
+            x = nearReqX_; z = nearReqZ_; gid = nearReqGen_;
+        }
+        auto g = gen();
+        if (!g) continue;
+        auto mb = std::make_unique<MeshBuilder>();
+        buildGrassRing(*g, meshes_, x, z, 8.f,
+                       gid * 7919u + (uint32_t)(x * 13.f) * 31u + (uint32_t)(z * 17.f), *mb);
+        std::lock_guard<std::mutex> lock(nearMutex_);
+        if (nearQuit_) return;
+        nearBuild_ = std::move(mb);
+        nearBuildGen_ = gid;
+    }
 }
 
 Quality Engine::qualityFor(int level) {
     Quality q;
     switch (level) {
-        case QUALITY_LOW: q.shadowSize = 1024; q.anisotropy = 1.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
-            q.clutterScale = 0.7f; break;
+        // 1x anisotropy smears the ground at grazing angles; 2x is the cheapest fix and still low-end.
+        // 0.7 pulled grass in to ~20 m, which read as an empty midground; 0.9 keeps it low-end but visible.
+        case QUALITY_LOW: q.shadowSize = 1024; q.anisotropy = 2.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
+            q.clutterScale = 0.9f; break;
         case QUALITY_HIGH: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 4; q.normalMaps = true; break;
         // BALANCED (measured on SD665, perf report): painted textures barely show normal maps, and the
         // building outline pass cost ~4 ms of a 43 ms frame; characters keep their outlines
         default: q.shadowSize = 2048; q.anisotropy = 2.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
-            q.clutterScale = 0.85f; break;
+            q.clutterScale = 1.0f; break;
     }
     return q;
 }
@@ -113,7 +161,7 @@ void Engine::worker() {
             float bd = 1e18f;
             for (size_t i = 0; i < jobs_.size(); ++i) {
                 float dx = (jobs_[i].cx + 0.5f) * kChunk - fx, dz = (jobs_[i].cz + 0.5f) * kChunk - fz;
-                float d = dx * dx + dz * dz - (jobs_[i].lod == 0 ? 2e4f : 0.f);
+                float d = dx * dx + dz * dz - (jobs_[i].lod != World::CHUNK_FAR ? 2e4f : 0.f);
                 if (d < bd) { bd = d; best = i; }
             }
             job = jobs_[best];
@@ -138,6 +186,7 @@ void Engine::resetWorld() {
         done_.clear();
     }
     heads_.clear();
+    walkers_.clear();
     builtGen_ = genId_.load();
 }
 
@@ -208,9 +257,13 @@ void Engine::stream(bool all) {
             const int cx = pcx + dx, cz = pcz + dz;
             const float d = boxDist(cx, cz);
             auto it = chunks_.find(key(cx, cz));
-            int lod = d < kNearLod ? 0 : 1;
-            if (it != chunks_.end() && it->second.w->lod == 0 && d < kNearKeep) lod = 0;
-            if (it != chunks_.end() && it->second.w->lod == lod) continue;
+            int lod = d < kFullLod ? World::CHUNK_FULL : d < kNearLod ? World::CHUNK_MID : World::CHUNK_FAR;
+            if (it != chunks_.end()) {
+                const int have = it->second.w->detail;
+                if (have == World::CHUNK_FULL && d < kFullKeep) lod = World::CHUNK_FULL;
+                else if (have != World::CHUNK_FAR && lod == World::CHUNK_FAR && d < kNearKeep) lod = World::CHUNK_MID;
+                if (have == lod) continue;
+            }
             auto p = pending_.find(key(cx, cz));
             if (p != pending_.end() && p->second == lod) continue;
             pending_[key(cx, cz)] = lod;
@@ -255,17 +308,37 @@ void Engine::stream(bool all) {
         pending_.erase(p);
         if (std::max(std::abs(job.cx - pcx), std::abs(job.cz - pcz)) > kRing + 1) continue;
         auto it = chunks_.find(k);
-        if (it != chunks_.end() && it->second.uploaded) renderer_.removeChunk(*it->second.w);
+        const bool replacing = it != chunks_.end() && it->second.uploaded;
+        if (replacing) renderer_.removeChunk(*it->second.w);
         Loaded l;
         l.w = std::move(w);
         if (glReady_) {
-            renderer_.addChunk(*l.w);
+            renderer_.addChunk(*l.w, replacing);
             l.uploaded = true;
         }
         if (boxDist(job.cx, job.cz) < 60.f) nearChanged = true;
         chunks_[k] = std::move(l);
     }
     if (nearChanged) gatherTimer_ = 0;
+    // dense grass ring: install a finished build, then ask for a new one every few metres walked
+    {
+        std::unique_ptr<MeshBuilder> ring;
+        {
+            std::lock_guard<std::mutex> lock(nearMutex_);
+            if (nearBuild_ && nearBuildGen_ == gid) ring = std::move(nearBuild_);
+        }
+        if (ring && glReady_) renderer_.setNearGrass(*ring);
+    }
+    if (glReady_ && std::hypot(px - nearAtX_, pz - nearAtZ_) > 5.f) {
+        nearAtX_ = px;
+        nearAtZ_ = pz;
+        std::lock_guard<std::mutex> lock(nearMutex_);
+        nearReqX_ = px;
+        nearReqZ_ = pz;
+        nearReqGen_ = gid;
+        nearRequest_ = true;
+        nearCv_.notify_one();
+    }
     if (groundReady()) flags_.fetch_or(STATE_READY);
 }
 
@@ -281,7 +354,7 @@ bool Engine::groundReady() const {
             if (d > 130.f) continue;
             auto it = chunks_.find(key(cx, cz));
             if (it == chunks_.end() || !it->second.uploaded) return false;
-            if (d < 30.f && it->second.w->lod != 0) return false;
+            if (d < 30.f && it->second.w->detail != World::CHUNK_FULL) return false;
         }
     return true;
 }
@@ -375,7 +448,7 @@ std::string Engine::info() {
     for (auto& [k, l] : chunks_) {
         const World& w = *l.w;
         verts += w.opaque.verts.size() + w.foliage.verts.size() + w.terrain.verts.size() + w.grass.verts.size() +
-                 w.clutter.verts.size() + w.clutterCut.verts.size();
+                 w.blades.verts.size() + w.clutter.verts.size() + w.clutterCut.verts.size();
         near += w.lod == 0;
     }
     std::snprintf(buf, sizeof buf, "render: %dx%d  quality level %d\nseed %u at %.0f, %.0f\nchunks: %zu (%zu near), %zu verts\nbiome: %s",
@@ -858,7 +931,9 @@ void Engine::setMood(const std::string& key, int mood) {
 
 Mat4 Engine::idleSway(float t, float phase) {
     float s = std::sin(t * 0.55f + phase);
-    return Mat4::rotZ(s * 0.012f) * Mat4::rotY(std::sin(t * 0.37f + phase * 1.7f) * 0.03f);
+    float shift = std::sin(t * 0.31f + phase * 1.9f) * 0.02f;  // weight shifts from foot to foot
+    return Mat4::translation({shift, 0, 0}) * Mat4::rotZ(s * 0.012f) *
+           Mat4::rotY(std::sin(t * 0.37f + phase * 1.7f) * 0.03f);
 }
 
 // Breathing: the upper body (weighted per vertex) rises a few millimetres and the chest swells.
@@ -1344,6 +1419,8 @@ FrameParams Engine::frameParams() {
                 o.chunk = &w;
                 o.index = (int)i;
                 o.body = Mat4::translation(p.pos + drift + Vec3{0, hop, 0}) * Mat4::rotY(yaw);
+                o.dist = d;
+                o.level = characterLevel(d);
                 o.head = o.body;
                 o.breath = Mat4::identity();
                 f.people.push_back(o);
@@ -1351,34 +1428,105 @@ FrameParams Engine::frameParams() {
             }
             Vec3& h = heads_[p.key];
             const bool talking = dlg && p.key == activeKey_;
+            // someone to chat with when you are too far away to be part of it
+            int partner = -1;
+            float partnerD = 2.5f;
+            if (d > 8.f) {
+                for (size_t j = 0; j < w.people.size(); ++j) {
+                    const auto& q = w.people[j];
+                    if (j == i || q.beast) continue;
+                    float pd = std::hypot(q.pos.x - p.pos.x, q.pos.z - p.pos.z);
+                    if (pd < partnerD) { partnerD = pd; partner = (int)j; }
+                }
+            }
+            // a slow patrol while you are far; the offset freezes (does not slide back) as you approach
+            Vec3 walkOff{};
+            float walkYaw = 0.f, walkLift = 0.f, walkRoll = 0.f;
+            bool walking = false;
+            if (!talking && partner < 0 && streetWalker(p.role)) {
+                walking = true;
+                Walker& wk = walkers_[p.key];
+                if (!wk.init) {
+                    uint32_t seed = (uint32_t)std::hash<std::string>()(p.key);
+                    float a = p.yaw + ((seed & 1u) ? 0.6f : -0.6f);
+                    wk.dirX = std::sin(a);
+                    wk.dirZ = std::cos(a);
+                    wk.amp = 1.5f + 0.9f * ((seed >> 8 & 255u) / 255.f);
+                    wk.along = wk.amp * ((seed >> 16 & 255u) / 255.f * 2.f - 1.f);
+                    wk.sign = (seed & 2u) ? 1 : -1;
+                    wk.step = (seed >> 24 & 255u) / 255.f * 6.28f;
+                    wk.init = true;
+                }
+                float walk = clampf((d - 9.f) / 5.f, 0.f, 1.f);
+                walk = walk * walk * (3.f - 2.f * walk);  // ease to a stop before you get close
+                float prev = wk.along;
+                wk.along += wk.sign * 0.45f * walk * pdt;
+                if (wk.along > wk.amp) { wk.along = wk.amp; wk.sign = -1; }
+                if (wk.along < -wk.amp) { wk.along = -wk.amp; wk.sign = 1; }
+                walkOff = {wk.dirX * wk.along, 0, wk.dirZ * wk.along};
+                walkYaw = std::atan2(wk.dirX * wk.sign, wk.dirZ * wk.sign) - p.yaw;
+                walkYaw = std::atan2(std::sin(walkYaw), std::cos(walkYaw)) * walk;
+                wk.step += std::fabs(wk.along - prev) * 9.f;
+                walkLift = walk * std::sin(wk.step) * 0.03f;
+                walkRoll = walk * std::sin(wk.step) * 0.02f;
+            }
             {
-                // the one you're talking to turns their body towards you (h.z: yaw offset from the pose)
+                // the one you're talking to turns their body towards you; close by, anyone gives a small turn
                 float want = std::atan2(dx, dz) - p.yaw;
                 want = std::atan2(std::sin(want), std::cos(want));
-                float target = talking ? clampf(want, -1.3f, 1.3f) : 0.f;
+                float target = 0.f;
+                if (talking) {
+                    target = clampf(want, -1.3f, 1.3f);
+                } else if (d < 6.f) {
+                    target = clampf(want, -0.35f, 0.35f) * clampf(1.f - d / 6.f, 0.f, 1.f);
+                } else if (partner >= 0) {
+                    target = std::atan2(w.people[partner].pos.x - p.pos.x, w.people[partner].pos.z - p.pos.z) - p.yaw;
+                    target = clampf(std::atan2(std::sin(target), std::cos(target)), -0.3f, 0.3f);
+                } else if (walking) {
+                    target = walkYaw;
+                }
                 h.z = lerpf(h.z, target, 1 - std::exp(-2.5f * pdt));
             }
             const float bodyYaw = p.yaw + h.z;
             float local = std::atan2(dx, dz) - bodyYaw;
             local = std::atan2(std::sin(local), std::cos(local));
-            bool looking = d < 5.5f && std::fabs(local) < 1.6f;
-            float ty = looking ? clampf(local, -0.75f, 0.75f) : 0.22f * std::sin(t * 0.21f + p.phase * 3.f);
+            bool looking = d < 10.f && std::fabs(local) < 1.6f;
+            if (partner >= 0) looking = false;  // they are facing each other instead
             float dy = (camPos_.y - (p.pos.y + p.headPivotY + 0.1f));
-            float tp = looking ? clampf(-std::atan2(dy, std::max(d, 0.3f)), -0.3f, 0.3f) : 0.04f * std::sin(t * 0.33f + p.phase);
+            float ty, tp;
+            if (looking) {
+                ty = clampf(local, -0.75f, 0.75f);
+                tp = clampf(-std::atan2(dy, std::max(d, 0.3f)), -0.3f, 0.3f);
+            } else if (partner >= 0) {
+                float pa = std::atan2(w.people[partner].pos.x - p.pos.x, w.people[partner].pos.z - p.pos.z) - bodyYaw;
+                pa = std::atan2(std::sin(pa), std::cos(pa));
+                ty = clampf(pa, -1.f, 1.f);
+                tp = 0.03f * std::sin(t * 0.5f + p.phase * 1.7f);
+            } else {
+                ty = 0.22f * std::sin(t * 0.21f + p.phase * 3.f);
+                tp = 0.04f * std::sin(t * 0.33f + p.phase);
+            }
             float k = 1 - std::exp(-(looking ? 4.f : 1.5f) * pdt);
             h.x = lerpf(h.x, ty, k);
             h.y = lerpf(h.y, tp, k);
-            float nod = talking ? std::sin(t * 3.1f + p.phase) * 0.025f + std::sin(t * 1.7f) * 0.015f : 0.f;
+            float nod = 0.f;
+            if (talking) nod = std::sin(t * 3.1f + p.phase) * 0.025f + std::sin(t * 1.7f) * 0.015f;
+            else if (partner >= 0) nod = 0.02f * std::sin(t * 1.2f + p.phase * 2.f);
+            float tilt = looking ? 0.f : 0.035f * std::sin(t * 0.27f + p.phase * 4.1f);
+            float lean = partner >= 0 ? 0.02f * std::sin(t * 0.55f + p.phase) : 0.f;
             FrameParams::PersonPose o;
             o.chunk = &w;
             o.index = (int)i;
-            o.body = Mat4::translation(p.pos) * Mat4::rotY(bodyYaw) * idleSway(t, p.phase);
-            o.head = o.body * Mat4::translation({0, p.headPivotY, 0}) * Mat4::rotY(h.x) * Mat4::rotX(h.y + nod) *
-                     Mat4::translation({0, -p.headPivotY, 0});
+            o.body = Mat4::translation(p.pos + walkOff + Vec3{0, walkLift, 0}) * Mat4::rotY(bodyYaw) *
+                     Mat4::rotX(lean) * Mat4::rotZ(walkRoll) * idleSway(t, p.phase);
+            o.head = o.body * Mat4::translation({0, p.headPivotY, 0}) * Mat4::rotY(h.x) *
+                     Mat4::rotX(h.y + nod) * Mat4::rotZ(tilt) * Mat4::translation({0, -p.headPivotY, 0});
             o.breath = breath(t, p.phase, p.chestPivotY);
             // a living tail nearby (tail.h); the light version needs its own tail split off to swap it
-            const bool far = d > kCharacterLodDistance;
-            if (p.tail && d < kTailSimDistance && (far ? p.lodTailIdx : p.tailIdx)) {
+            o.dist = d;
+            o.level = characterLevel(d);
+            const bool far = o.level == 1;
+            if (p.tail && o.level < 2 && d < kTailSimDistance && (far ? p.lodTailIdx : p.tailIdx)) {
                 int mood = MOOD_AUTO;
                 {
                     std::lock_guard<std::mutex> lock(moodMutex_);
@@ -1401,6 +1549,7 @@ FrameParams Engine::frameParams() {
         }
     });
     if (heads_.size() > 512) heads_.clear();
+    if (walkers_.size() > 512) walkers_.clear();
     if (tails_.size() > 256) tails_.clear();
     f.tailVerts = &tailVerts_;
     f.tailIdx = &tailIdx_;
@@ -1465,7 +1614,7 @@ void Engine::simulate(int frames, float dt) {
     }
 }
 void Engine::renderNow() {
-    if (!glReady_) return;
+    if (!glReady_ && (!assetsReady_.load() || !finishGlInit())) return;
     auto t0 = std::chrono::steady_clock::now();
     renderer_.render(frameParams());
     msRender_ = msRender_ * 0.9f + std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count() * 0.1f;

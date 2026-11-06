@@ -163,7 +163,7 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
         GLuint p = lp.id;
         auto U = [&](const char* n) { return glGetUniformLocation(p, n); };
         lp.viewProj = U("uViewProj"); lp.model = U("uModel"); lp.model2 = U("uModel2");
-        lp.nrmMat = U("uNrmMat"); lp.nrmMat2 = U("uNrmMat2"); lp.skin = U("uSkin"); lp.breath = U("uBreath"); lp.fade = U("uFade");
+        lp.nrmMat = U("uNrmMat"); lp.nrmMat2 = U("uNrmMat2"); lp.skin = U("uSkin"); lp.breath = U("uBreath"); lp.fade = U("uFade"); lp.push = U("uPush");
         lp.shadowVP = U("uShadowVP"); lp.time = U("uTime"); lp.cam = U("uCam");
         lp.sunDir = U("uSunDir"); lp.sunCol = U("uSunCol"); lp.hemiSky = U("uHemiSky");
         lp.hemiGround = U("uHemiGround"); lp.plPos = U("uPLPos"); lp.plCol = U("uPLCol");
@@ -313,12 +313,13 @@ void Renderer::setSkies(const std::vector<SkyData>& skies) {
     }
 }
 
-void Renderer::addChunk(const World& w) {
+void Renderer::addChunk(const World& w, bool replacing) {
     ChunkGpu c;
     c.w = &w;
     c.opaque = uploadMesh(w.opaque);
     c.foliage = uploadMesh(w.foliage);
     c.grass = uploadMesh(w.grass);
+    c.blades = uploadMesh(w.blades);
     c.clutter = uploadMesh(w.clutter);
     c.clutterCut = uploadMesh(w.clutterCut);
     c.terrain = uploadMesh(w.terrain);
@@ -329,7 +330,9 @@ void Renderer::addChunk(const World& w) {
     c.pools = uploadGlow(w.pools, w.poolIdx);
     chunks_.push_back(c);
     order_.clear();
-    if (std::hypot(w.x0() + kChunk / 2 - shadowCentre_.x, w.z0() + kChunk / 2 - shadowCentre_.z) < 120.f) shadowDirty_ = true;
+    // a new chunk that reaches the shadow map's area has to be in it. (Its centre within 120 m used to
+    // count, and with every LOD swap that redrew a ~400k-triangle shadow pass several times a minute.)
+    if (!replacing && (shadowRenders_ == 0 || onShadowMap(w.lo, w.hi))) shadowDirty_ = true;
 }
 
 void Renderer::removeChunk(const World& w) {
@@ -345,12 +348,30 @@ void Renderer::removeChunk(const World& w) {
 void Renderer::clearChunks() {
     for (auto& c : chunks_) freeChunk(c);
     chunks_.clear();
+    freeBatch(nearGrass_);
+    nearCells_.clear();
     order_.clear();
     shadowDirty_ = true;
 }
 
+void Renderer::setNearGrass(const MeshBuilder& mb) {
+    freeBatch(nearGrass_);
+    nearCells_.clear();
+    if (mb.idx.empty()) return;
+    nearGrass_ = uploadMesh(mb);
+    World::Cell c;
+    c.count = (uint32_t)mb.idx.size();
+    c.lo = {1e9f, 1e9f, 1e9f};
+    c.hi = {-1e9f, -1e9f, -1e9f};
+    for (const Vertex& v : mb.verts) {
+        c.lo = {std::min(c.lo.x, v.px), std::min(c.lo.y, v.py), std::min(c.lo.z, v.pz)};
+        c.hi = {std::max(c.hi.x, v.px), std::max(c.hi.y, v.py), std::max(c.hi.z, v.pz)};
+    }
+    nearCells_.push_back(c);
+}
+
 void Renderer::freeChunk(ChunkGpu& c) {
-    for (Batch* b : {&c.opaque, &c.foliage, &c.grass, &c.clutter, &c.clutterCut, &c.terrain, &c.water, &c.decals,
+    for (Batch* b : {&c.opaque, &c.foliage, &c.grass, &c.blades, &c.clutter, &c.clutterCut, &c.terrain, &c.water, &c.decals,
                      &c.characters, &c.halos, &c.pools})
         freeBatch(*b);
 }
@@ -395,6 +416,8 @@ void Renderer::makeShadowTarget() {
 // the camera and is only redrawn when you've walked away from its centre (or the sun or nearby chunks
 // changed), so most frames pay nothing for it.
 constexpr float kShadowHalf = 46.f;
+// beyond this a chunk's nearest point is past the shadow fade, so its lit pixels need no shadow fetch
+constexpr float kShadowCull = kShadowHalf * 0.92f + 1.f;
 
 void Renderer::renderShadows(Vec3 centre) {
     shadowCentre_ = centre;
@@ -421,31 +444,31 @@ void Renderer::renderShadows(Vec3 centre) {
     glClear(GL_DEPTH_BUFFER_BIT);
     glEnable(GL_POLYGON_OFFSET_FILL);
     glPolygonOffset(2.0f, 4.0f);
-    auto near = [&](const ChunkGpu& c) {
-        const World& w = *c.w;
-        float dx = std::max({w.x0() - centre.x, 0.f, centre.x - (w.x0() + kChunk)});
-        float dz = std::max({w.z0() - centre.z, 0.f, centre.z - (w.z0() + kChunk)});
-        return std::hypot(dx, dz) < kShadowHalf * 1.5f;
-    };
+    // Casters: only what lands on the map (its 92 m square, stretched along the sun by the depth range),
+    // cell by cell. Whole chunks within 69 m used to go in, an area up to ~260 m across.
     otherProgram(shadowProg_);
+    activeShadowModel_ = shModel_;
     glUniformMatrix4fv(shLightVP_, 1, GL_FALSE, lightVP_.m);
     for (const auto& c : chunks_) {
-        if (!near(c)) continue;
-        drawShadowCaster(shModel_, c.opaque, Mat4::identity());
-        drawShadowCaster(shModel_, c.clutter, Mat4::identity());
-        drawShadowCaster(shModel_, c.terrain, Mat4::identity());
-        for (const auto& p : c.w->people)  // at rest: the shadow map is static
-            drawShadowCaster(shModel_, c.characters, Mat4::translation(p.pos) * Mat4::rotY(p.yaw), p.lodFirst, p.lodCount);
+        if (!onShadowMap(c.w->lo, c.w->hi)) continue;
+        drawShadowCells(c.opaque, c.w->opaqueCells);
+        drawShadowCells(c.clutter, c.w->clutterCells);
+        drawShadowCells(c.terrain, c.w->terrainCells);
+        for (const auto& p : c.w->people) {  // at rest: the shadow map is static; the lightest version will do
+            if (!onShadowMap(p.pos - Vec3{1.f, 0.f, 1.f}, p.pos + Vec3{1.f, 2.2f, 1.f})) continue;
+            drawShadowCaster(shModel_, c.characters, Mat4::translation(p.pos) * Mat4::rotY(p.yaw), p.lod2First, p.lod2Count);
+        }
     }
     otherProgram(shadowCutProg_);
+    activeShadowModel_ = scModel_;
     glUniformMatrix4fv(scLightVP_, 1, GL_FALSE, lightVP_.m);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
     glUniform1i(scTex_, 0);
     for (const auto& c : chunks_) {
-        if (!near(c)) continue;
-        drawShadowCaster(scModel_, c.foliage, Mat4::identity());
-        drawShadowCaster(scModel_, c.clutterCut, Mat4::identity());
+        if (!onShadowMap(c.w->lo, c.w->hi)) continue;
+        drawShadowCells(c.foliage, c.w->foliageCells);
+        drawShadowCells(c.clutterCut, c.w->clutterCutCells);
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
     glBindFramebuffer(GL_FRAMEBUFFER, target_);
@@ -459,6 +482,41 @@ void Renderer::drawShadowCaster(GLint modelLoc, const Batch& b, const Mat4& mode
     glBindVertexArray(b.vao);
     const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
     glDrawElements(GL_TRIANGLES, count < 0 ? b.count : count, b.indexType, (const void*)(intptr_t)(first * isz));
+}
+
+bool Renderer::onShadowMap(Vec3 lo, Vec3 hi) const {
+    if (lo.x > hi.x) return false;  // empty bounds
+    float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+    for (int i = 0; i < 8; ++i) {
+        Vec3 q{(i & 1) ? hi.x : lo.x, (i & 2) ? hi.y : lo.y, (i & 4) ? hi.z : lo.z};
+        Vec3 l = lightVP_.point(q);  // orthographic: no divide
+        x0 = std::min(x0, l.x), x1 = std::max(x1, l.x), y0 = std::min(y0, l.y), y1 = std::max(y1, l.y);
+    }
+    return x1 >= -1.f && x0 <= 1.f && y1 >= -1.f && y0 <= 1.f;
+}
+
+void Renderer::drawShadowCells(const Batch& b, const std::vector<World::Cell>& cells) {
+    if (!b.count) return;
+    GLint modelLoc = activeShadowModel_;
+    glUniformMatrix4fv(modelLoc, 1, GL_FALSE, Mat4::identity().m);
+    glBindVertexArray(b.vao);
+    const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
+    GLsizei runFirst = 0, runCount = 0;
+    auto flush = [&] {
+        if (runCount) glDrawElements(GL_TRIANGLES, runCount, b.indexType, (const void*)(intptr_t)(runFirst * isz)), shadowTris_ += runCount / 3;
+        runCount = 0;
+    };
+    if (cells.empty()) {  // not split into cells: all of it
+        runCount = b.count;
+        flush();
+        return;
+    }
+    for (const auto& c : cells) {
+        if (!onShadowMap(c.lo, c.hi)) { flush(); continue; }
+        if (runCount && (GLsizei)c.first == runFirst + runCount) runCount += (GLsizei)c.count;
+        else { flush(); runFirst = (GLsizei)c.first; runCount = (GLsizei)c.count; }
+    }
+    flush();
 }
 
 void Renderer::streamTails(const FrameParams& f) {
@@ -487,7 +545,7 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
     if (!outline) streamTails(f);
     if (f.people.empty()) return;
     setToon(1.f);
-    setOutline(outline ? 0.0011f : 0.f);
+    setOutline(outline ? inkWidth(1.3f, f) : 0.f);
     const int mode = outline ? 6 : 0;
     useLit(mode);
     // everyone is drawn "skinned": body matrix, head matrix (head weight) and local breathing
@@ -502,15 +560,21 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
         }
         if (p.index < 0 || p.index >= (int)cur->w->people.size()) continue;
         const auto& wp = cur->w->people[p.index];
+        if (outline && p.dist > kCharacterInkDistance) continue;
         if (!visible(wp.pos - Vec3{1.f, 0.f, 1.f}, wp.pos + Vec3{1.f, 2.2f, 1.f})) continue;
         float nm[9];
         p.head.normalMatrix(nm);
         glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, p.head.m);
         glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
         glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, p.breath.m);
-        // the light version beyond ~8 m: there the full one is mostly sub-pixel triangles
-        bool far = length(wp.pos - f.camPos) > kCharacterLodDistance;
+        // lighter versions further out: there the full one is mostly sub-pixel triangles
+        // (engine picked the level, so a simulated tail and the mesh it replaces always agree)
         // a living tail is drawn below from the streamed batch: leave the static one (the range's end) out
+        if (p.level == 2) {
+            drawLit(cur->characters, p.body, mode, wp.lod2First, wp.lod2Count);
+            continue;
+        }
+        const bool far = p.level == 1;
         uint32_t cut = p.tail ? (far ? wp.lodTailIdx : wp.tailIdx) : 0;
         drawLit(cur->characters, p.body, mode, far ? wp.lodFirst : wp.first, (far ? wp.lodCount : wp.count) - cut);
     }
@@ -537,14 +601,15 @@ bool Renderer::visible(Vec3 lo, Vec3 hi) const {
     return true;
 }
 
-void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, int mode, float maxDist) {
+void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, int mode, float maxDist,
+                         bool shadowed) {
     if (!b.count) return;
     const int before = tris_;
     struct Tally { Renderer& r; const Batch& b; int before; ~Tally() {
         int cat = 7;
         for (const auto& c : r.chunks_) {
             if (&b == &c.opaque) cat = 0; else if (&b == &c.clutter) cat = 1; else if (&b == &c.terrain) cat = 2;
-            else if (&b == &c.foliage) cat = 3; else if (&b == &c.clutterCut) cat = 4; else if (&b == &c.grass) cat = 5;
+            else if (&b == &c.foliage) cat = 3; else if (&b == &c.clutterCut) cat = 4; else if (&b == &c.grass || &b == &c.blades) cat = 5;
             if (cat != 7) break;
         }
         r.catTris[cat] += r.tris_ - before;
@@ -552,6 +617,7 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     float nm[9];
     Mat4::identity().normalMatrix(nm);
     useLit(mode);
+    if (!shadowed) glUniform1i(lit_.shadowTaps, 0);
     glUniformMatrix4fv(lit_.model, 1, GL_FALSE, Mat4::identity().m);
     glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, nm);
     glBindVertexArray(b.vao);
@@ -571,6 +637,7 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
         else { flush(); runFirst = (GLsizei)c.first; runCount = (GLsizei)c.count; }
     }
     flush();
+    if (!shadowed) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
 }
 
 void Renderer::setTarget(GLuint fbo) {
@@ -612,6 +679,7 @@ void Renderer::useLit(int mode) {
     glUniform1f(lit_.toon, toonV_);
     glUniform1f(lit_.outline, outlineV_);
     glUniform2f(lit_.fade, fadeV_[0], fadeV_[1]);
+    glUniform1f(lit_.push, pushV_);
     glUniform1i(lit_.skin, skinV_);
     glUniform1f(lit_.fxAlpha, fxAlphaV_);
 }
@@ -763,10 +831,12 @@ void Renderer::render(const FrameParams& f) {
 
     // big occluders first (houses, rocks, trunks), then the ground, then everything that discards
     const float lod = quality_.clutterScale;
-    for (auto* c : order_) drawCells(c->opaque, c->w->opaqueCells, 0);
+    for (auto* c : order_)
+        drawCells(c->opaque, c->w->opaqueCells, 0, 0.f, c->dist <= kShadowCull);
     setFade(lod, 1.f);  // clutter LOD: per-instance cull distances (see kLitVS)
     for (auto* c : order_)
-        if (c->dist < kClutterFar * lod) drawCells(c->clutter, c->w->clutterCells, 0, kClutterFar * lod);
+        if (c->dist < kClutterFar * lod)
+            drawCells(c->clutter, c->w->clutterCells, 0, kClutterFar * lod, c->dist <= kShadowCull);
     setFade(0.f, 0.f);
     if (!(f.debug & DBG_NO_CHARACTERS)) drawCharacters(f, false);
     setToon(atm.toon);
@@ -779,7 +849,7 @@ void Renderer::render(const FrameParams& f) {
             glUniform4f(lit_.terrainT, w.terrainTile[0], w.terrainTile[1], w.terrainTile[2], w.terrainTile[3]);
             glUniform4f(lit_.terrain, w.glowSlot >= 0 ? (float)w.glowSlot : -1.f, (float)w.glowLayer, w.glowStrength, 0.f);
             setVec3(lit_.glowCol, w.glowColor);
-            drawCells(c->terrain, w.terrainCells, 5);
+            drawCells(c->terrain, w.terrainCells, 5, 0.f, c->dist <= kShadowCull);
         }
     if (!(f.debug & DBG_NO_FLAMES))
         for (const auto& fx : f.fires) drawLit(ember_, fx.ember, 0);
@@ -798,12 +868,28 @@ void Renderer::render(const FrameParams& f) {
     setToon(atm.toon);
 
     glDisable(GL_CULL_FACE);  // cards are two-sided
+    // solid thin-blade grass: opaque and two-sided, no alpha test or A2C, so a tile GPU rejects hidden
+    // blades before shading. This is the near-field grass; cards and ground take over further out.
+    if (!(f.debug & DBG_NO_FOLIAGE)) {
+        setFade(lod, 1.f);
+        setPush(1.f);  // blades part around the player
+        glUniform1i(lit_.normalMap, 0);  // blades use the flat layer: it has no usable normal map
+        if (nearGrass_.count) drawCells(nearGrass_, nearCells_, 0, 0.f, false);
+        for (auto* c : order_)
+            if (c->dist < kGrassFar * lod)
+                drawCells(c->blades, c->w->bladeCells, 0, kGrassFar * lod, c->dist <= kShadowCull);
+        glUniform1i(lit_.normalMap, quality_.normalMaps ? 1 : 0);
+        setPush(0.f);
+        setFade(0.f, 0.f);
+    }
     auto cutouts = [&](int mode) {
-        for (auto* c : order_) drawCells(c->foliage, c->w->foliageCells, mode);
+        for (auto* c : order_) drawCells(c->foliage, c->w->foliageCells, mode, 0.f, c->dist <= kShadowCull);
         setFade(lod, 1.f);
         for (auto* c : order_) {
-            if (c->dist < kClutterFar * lod) drawCells(c->clutterCut, c->w->clutterCutCells, mode, kClutterFar * lod);
-            if (c->dist < kGrassFar * lod) drawCells(c->grass, c->w->grassCells, mode, kGrassFar * lod);
+            if (c->dist < kClutterFar * lod)
+                drawCells(c->clutterCut, c->w->clutterCutCells, mode, kClutterFar * lod, c->dist <= kShadowCull);
+            if (c->dist < kGrassFar * lod)
+                drawCells(c->grass, c->w->grassCells, mode, kGrassFar * lod, c->dist <= kShadowCull);
         }
         setFade(0.f, 0.f);
     };

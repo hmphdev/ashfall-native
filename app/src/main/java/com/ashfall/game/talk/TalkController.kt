@@ -166,13 +166,13 @@ class TalkController(
             if (!raining) wasRaining = false
             return false
         }
-        // greet people as you walk up to them (once every couple of minutes each)
+        // greet people as you walk up to them (once a minute or so each)
         if (nearby != null) {
             val prev = lastDist[nearby.key] ?: 99f
             lastDist[nearby.key] = nearby.metres
             if (lastDist.size > 200) lastDist.clear()
-            val approaching = nearby.metres < 9f && prev >= 9f
-            if (approaching && now - (lastBarkAt[nearby.key] ?: 0L) > 120_000 && barkJob?.isActive != true) {
+            val approaching = nearby.metres < 12f && prev >= 12f
+            if (approaching && now - (lastBarkAt[nearby.key] ?: 0L) > 50_000 && barkJob?.isActive != true) {
                 lastBarkAt[nearby.key] = now
                 val met = store.history(nearby.key).isNotEmpty()
                 callOut(c, nearby, ctx.copy(metBefore = met),

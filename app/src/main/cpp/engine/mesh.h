@@ -51,6 +51,19 @@ struct Geo {
     void transform(const Mat4& m);
 };
 
+// How much detail the procedural primitives below generate on the calling thread. Chunk builders
+// (worker threads) set it for the structures of a mid-distance chunk: there a 2 cm bevel is under a
+// pixel, so rounded boxes become plain boxes, round things get half the sides, and parts smaller than
+// kTinyPart are left out. Scoped with GeoDetailScope; the default is full detail.
+enum GeoDetail : int { GEO_FULL = 0, GEO_SIMPLE = 1 };
+GeoDetail geoDetail();
+struct GeoDetailScope {
+    explicit GeoDetailScope(GeoDetail d);
+    ~GeoDetailScope();
+    GeoDetail prev;
+};
+constexpr float kTinyPart = 0.12f;  // metres: largest extent of a part GEO_SIMPLE drops
+
 Geo geoBox(float w, float h, float d);
 Geo geoRoundedBox(float w, float h, float d, float radius, int bandSegs = 2);
 Geo geoCylinder(float rTop, float rBot, float h, int radial, bool open = false, int heightSegs = 1);
