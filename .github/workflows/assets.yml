@@ -31,9 +31,9 @@ jobs:
       - name: deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1-mesa-dri
+          sudo apt-get install -y libegl1 libgl1-mesa-dri libopengl0
           python -m pip install --upgrade pip
-          pip install numpy scipy Pillow trimesh moderngl
+          pip install numpy scipy Pillow trimesh moderngl pymeshlab
       - name: previews
         run: |
           mkdir -p out
