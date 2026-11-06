@@ -17,8 +17,10 @@ android {
         versionName = "0.1.0"
 
         ndk {
-            // arm64 for phones (SD665 is Cortex-A73/A53), x86_64 for the emulator
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            // arm64 for phones (SD665 is Cortex-A73/A53), x86_64 for the emulator.
+            // -Pashfall.onlyAbi=arm64-v8a makes CI compile one ABI, roughly halving the native build.
+            val onlyAbi = (findProperty("ashfall.onlyAbi") as String?)?.split(",")?.filter { it.isNotBlank() }
+            abiFilters += onlyAbi ?: listOf("arm64-v8a", "x86_64")
         }
         externalNativeBuild {
             cmake {
