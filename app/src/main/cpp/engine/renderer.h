@@ -28,6 +28,7 @@ struct Quality {
     bool normalMaps = true;
     bool outlines = true;  // ink outlines on buildings and props (characters always have them)
     float clutterScale = 1.f;  // scales every grass / clutter cull distance (clutter LOD)
+    float grassFar = 48.f;     // metres: blade grass is microgeometry, so its cull distance is the fill budget
 };
 
 // Bits for FrameParams::debug: each one removes a single cost so it can be measured on device.

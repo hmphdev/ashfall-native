@@ -76,21 +76,28 @@ class GameSurfaceView(context: Context, msaaSamples: Int = 0) : GLSurfaceView(co
             // eglChooseConfig treats EGL_SAMPLES as a minimum, so asking for 2x silently gets 4x on
             // some drivers (Mali returns 4x) and grass costs 3x more. Enumerate instead and take the
             // highest sample count that is not above what was asked.
-            val plain = intArrayOf(EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
-                EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, es3, EGL10.EGL_NONE)
-            val all = arrayOfNulls<EGLConfig>(64)
+            val base = intArrayOf(EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, es3)
+            val all = arrayOfNulls<EGLConfig>(256)
             val found = IntArray(1)
-            if (egl.eglChooseConfig(display, plain, all, all.size, found) && found[0] > 0) {
-                var best: EGLConfig? = null
-                var bestSamples = -1
-                val s = IntArray(1)
+            val s = IntArray(1)
+            var best: EGLConfig? = null
+            var bestSamples = -1
+            var avail = 0
+            for (wantBuffers in intArrayOf(1, 0)) {  // multisampled first, then plain
+                val attrs = base + intArrayOf(
+                    EGL10.EGL_SAMPLE_BUFFERS, wantBuffers, EGL10.EGL_SAMPLES, if (wantBuffers == 1) samples else 0,
+                    EGL10.EGL_NONE)
+                if (!egl.eglChooseConfig(display, attrs, all, all.size, found) || found[0] == 0) continue
                 for (i in 0 until found[0]) {
                     val c = all[i] ?: continue
                     if (!egl.eglGetConfigAttrib(display, c, EGL10.EGL_SAMPLES, s)) continue
+                    avail = avail or (1 shl s[0].coerceIn(0, 7))
                     if (s[0] <= samples && s[0] > bestSamples) { best = c; bestSamples = s[0] }
                 }
-                if (best != null) return best
             }
+            Log.i(TAG, "surface AA: want $samples, usable sample counts mask ${Integer.toBinaryString(avail)}, picked $bestSamples")
+            if (best != null) return best
             val attempts = listOf(
                 intArrayOf(EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
                     EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, es3,

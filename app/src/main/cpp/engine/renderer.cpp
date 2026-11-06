@@ -875,9 +875,10 @@ void Renderer::render(const FrameParams& f) {
         setPush(1.f);  // blades part around the player
         glUniform1i(lit_.normalMap, 0);  // blades use the flat layer: it has no usable normal map
         if (nearGrass_.count) drawCells(nearGrass_, nearCells_, 0, 0.f, false);
+        const float grassFar = quality_.grassFar * lod;
         for (auto* c : order_)
-            if (c->dist < kGrassFar * lod)
-                drawCells(c->blades, c->w->bladeCells, 0, kGrassFar * lod, c->dist <= kShadowCull);
+            if (c->dist < grassFar)
+                drawCells(c->blades, c->w->bladeCells, 0, grassFar, c->dist <= kShadowCull);
         glUniform1i(lit_.normalMap, quality_.normalMaps ? 1 : 0);
         setPush(0.f);
         setFade(0.f, 0.f);
@@ -888,8 +889,8 @@ void Renderer::render(const FrameParams& f) {
         for (auto* c : order_) {
             if (c->dist < kClutterFar * lod)
                 drawCells(c->clutterCut, c->w->clutterCutCells, mode, kClutterFar * lod, c->dist <= kShadowCull);
-            if (c->dist < kGrassFar * lod)
-                drawCells(c->grass, c->w->grassCells, mode, kGrassFar * lod, c->dist <= kShadowCull);
+            if (c->dist < quality_.grassFar * lod)
+                drawCells(c->grass, c->w->grassCells, mode, quality_.grassFar * lod, c->dist <= kShadowCull);
         }
         setFade(0.f, 0.f);
     };

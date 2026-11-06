@@ -82,12 +82,12 @@ Quality Engine::qualityFor(int level) {
         // 1x anisotropy smears the ground at grazing angles; 2x is the cheapest fix and still low-end.
         // 0.7 pulled grass in to ~20 m, which read as an empty midground; 0.9 keeps it low-end but visible.
         case QUALITY_LOW: q.shadowSize = 1024; q.anisotropy = 2.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
-            q.clutterScale = 0.9f; break;
+            q.clutterScale = 0.9f; q.grassFar = 20.f; break;
         case QUALITY_HIGH: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 4; q.normalMaps = true; break;
         // BALANCED (measured on SD665, perf report): painted textures barely show normal maps, and the
         // building outline pass cost ~4 ms of a 43 ms frame; characters keep their outlines
         default: q.shadowSize = 2048; q.anisotropy = 2.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
-            q.clutterScale = 1.0f; break;
+            q.clutterScale = 1.0f; q.grassFar = 32.f; break;
     }
     return q;
 }
