@@ -54,6 +54,11 @@ android {
     buildFeatures {
         compose = true
     }
+    androidResources {
+        // Startup reads all ~165 MB of packs; storing them uncompressed lets AssetManager read
+        // them straight from the APK instead of inflating them on the GL thread.
+        noCompress += listOf("pak", "sky")
+    }
     packaging {
         jniLibs.useLegacyPackaging = false
     }

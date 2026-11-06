@@ -22,6 +22,7 @@ Engine::~Engine() {
     quit_.store(true);
     jobCv_.notify_all();
     if (thread_.joinable()) thread_.join();
+    if (loader_.joinable()) loader_.join();
 }
 
 Quality Engine::qualityFor(int level) {
@@ -298,17 +299,30 @@ void Engine::forNear(float radius, F&& f) const {
 // ---------------------------------------------------------------- GL thread
 
 bool Engine::onSurfaceCreated() {
-    if (!loadAssets()) return false;
-    {
-        std::lock_guard<std::mutex> lock(jobMutex_);
-        jobCv_.notify_all();  // the worker waits for the packs
+    // The packs are ~165 MB; loading them here blocked the GL thread for ~8 s while GLSurfaceView
+    // held the UI thread in surfaceChanged, so every cold start ANRed. Load them in the background
+    // and do the GL work on the first frame after they are in (finishGlInit).
+    if (!loadStarted_.exchange(true)) {
+        loader_ = std::thread([this] {
+            bool ok = loadAssets();
+            assetsOk_.store(ok);
+            assetsReady_.store(true);
+            jobCv_.notify_all();  // the worker waits for the packs
+        });
     }
+    glReady_ = false;  // a new GL context: init once the packs are in
+    return true;
+}
+
+bool Engine::finishGlInit() {
+    if (!assetsOk_.load()) return false;
     audio_.start();
     int level = quality_.load();
     glReady_ = renderer_.init(textures_, qualityFor(level));
     appliedQuality_ = level;
     if (!glReady_) return false;
     renderer_.setSkies(skies_);
+    renderer_.resize(width_, height_);
     // a new GL context: upload every chunk we already have again
     for (auto& [k, l] : chunks_) {
         renderer_.addChunk(*l.w);
@@ -329,7 +343,7 @@ bool Engine::onSurfaceCreated() {
 void Engine::onSurfaceChanged(int w, int h) {
     width_ = std::max(1, w);
     height_ = std::max(1, h);
-    renderer_.resize(width_, height_);
+    if (glReady_) renderer_.resize(width_, height_);
 }
 
 std::string Engine::frameStats() {
@@ -365,7 +379,9 @@ std::string Engine::info() {
 }
 
 void Engine::onDrawFrame() {
-    if (!glReady_) return;
+    if (!glReady_) {
+        if (!assetsReady_.load() || !finishGlInit()) return;
+    }
     auto now = std::chrono::steady_clock::now();
     float raw = haveLast_ ? std::chrono::duration<float>(now - last_).count() : 1.f / 60.f;
     last_ = now;

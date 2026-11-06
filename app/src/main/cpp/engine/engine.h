@@ -119,6 +119,7 @@ private:
     struct Flake { Vec3 p; float phase, speed, size; };
 
     bool loadAssets();
+    bool finishGlInit();  // first frame after the packs are in: audio, renderer, chunk upload
     void update(float dt);
     void updatePlayer(float dt);
     void updateNpc(float dt);
@@ -149,6 +150,10 @@ private:
     std::atomic<uint32_t> seed_{0}, genId_{0};
     uint32_t builtGen_ = 0;
     std::thread thread_;
+    std::thread loader_;                  // loads the packs off the GL thread (startup used to ANR)
+    std::atomic<bool> loadStarted_{false};
+    std::atomic<bool> assetsReady_{false};
+    std::atomic<bool> assetsOk_{false};
     std::mutex jobMutex_;
     std::condition_variable jobCv_;
     std::vector<Job> jobs_;
