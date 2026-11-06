@@ -301,7 +301,21 @@ void main() {
     // rain: ground and up-facing surfaces darken as they soak (characters and foliage barely)
     if (uMode == 0 || uMode == 5) albedo *= 1.0 - uWeather.x * 0.32 * clamp(N.y + 0.3, 0.0, 1.0);
     vec3 col;
-    if (uMode == 6) {
+    if (uPush > 0.5) {
+        // Blades get their colour from the vertex ramp, so the PBR path (GGX spec, two point lights,
+        // rim, normal map) buys nothing on them, and dense near-field grass is the fill-rate ceiling.
+        vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
+        float sh = (uDebug & 256) != 0 ? 1.0 : texture(uShadow, vShadow);  // one tap, not the 4-tap PCF
+        sh = mix(sh, 1.0, smoothstep(uHaze.z, uHaze.w, float(dist)));
+        float ndl = dot(N, uSunDir);
+        float cel = smoothstep(-0.47, -0.38, ndl) * (0.45 + 0.3 * clamp(ndl, 0.0, 1.0));
+        Ld += uSunCol * cel * mix(sh, smoothstep(0.35, 0.65, sh), uToon);
+        float back = max(dot(-V, uSunDir), 0.0);
+        back *= back;
+        back *= back;
+        Ld += uSunCol * (back * 0.3 * sh * min(foliage * 2.0, 1.0));
+        col = albedo * Ld * (1.0 / PI);
+    } else if (uMode == 6) {
         // ink: a dark, slightly warm version of the surface colour, lit only by the ambient
         col = albedo * mix(uHemiGround, uHemiSky, 0.5) * 0.12 + vec3(0.004, 0.002, 0.003);
     } else if (emis > 0.995) {

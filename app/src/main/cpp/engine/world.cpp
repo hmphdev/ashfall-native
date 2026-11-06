@@ -1062,7 +1062,11 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             Rng rng(hash4(seed, (uint32_t)ix, (uint32_t)iz, 0x6a09e667u));
             const float px = (ix + rng.range(-0.5f, 0.5f)) * spacing;
             const float pz = (iz + rng.range(-0.5f, 0.5f)) * spacing;
-            if (std::hypot(px - x, pz - z) > radius) continue;
+            const float d = std::hypot(px - x, pz - z);
+            if (d > radius) continue;
+            // density falls off with radius: the same tuft count reaches further and hands over to the
+            // chunk scatter gradually, instead of stopping at a visible ring
+            if (rng.next() < (d / radius) * (d / radius)) continue;
             bool inside = false;
             for (const auto& st : near)
                 if (std::hypot(px - st.x, pz - st.z) < st.radius) { inside = true; break; }
@@ -1071,7 +1075,11 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             if (gr.h < kSeaLevel + 0.3f || gr.river > 0.05f) continue;
             const PakMesh& m = *fam[rng.nextU() % fam.size()];
             const float s = lerpf(rule->sMin, rule->sMax, rng.next());
-            const Vec3 tint = lerp(rule->tintLo, rule->tintHi, rng.next());
+            // colour: patches from world-space noise, a per-tuft spread, and the odd dry tuft
+            const float patch = fbm(px * 0.12f + 3.f, pz * 0.12f - 7.f);
+            Vec3 tint = lerp(rule->tintLo, rule->tintHi, rng.next() * 0.5f + patch * 0.5f);
+            tint *= 0.80f + 0.30f * rng.next();
+            if (rng.next() < 0.07f) tint = {tint.x * 1.12f, tint.y, tint.z * 0.72f};
             const Mat4 xf = Mat4::translation({px, gr.h - rule->sink * s, pz}) * Mat4::rotY(rng.next() * PI * 2) *
                             Mat4::scale({s, s, s});
             appendMesh(out, m, xf, tint, rule->wind);

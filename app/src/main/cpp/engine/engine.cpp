@@ -67,7 +67,7 @@ void Engine::nearWorker() {
         auto g = gen();
         if (!g) continue;
         auto mb = std::make_unique<MeshBuilder>();
-        buildGrassRing(*g, meshes_, x, z, 8.f,
+        buildGrassRing(*g, meshes_, x, z, 12.f,
                        gid * 7919u + (uint32_t)(x * 13.f) * 31u + (uint32_t)(z * 17.f), *mb);
         std::lock_guard<std::mutex> lock(nearMutex_);
         if (nearQuit_) return;
