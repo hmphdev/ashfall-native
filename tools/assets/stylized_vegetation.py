@@ -964,7 +964,7 @@ def build_vegetation():
     # the per-biome scatter rules set the density and the height by scale.
     grass_cfg = [(0.62, 13, 0.11), (0.70, 12, 0.13), (0.55, 14, 0.10), (0.78, 11, 0.12), (0.66, 12, 0.14)]
     for i, (h, n, sp) in enumerate(grass_cfg):
-        meshes.append(blade_tuft(f"grass_{i}", h, 700 + i, blades=n, spread=sp))
+        meshes.append(blade_tuft(f"grass_{i}", h, 700 + i, blades=n, spread=sp, width=1.6))
     for i, h in enumerate((0.5, 0.6, 0.42)):
         meshes.append(blade_tuft(f"snowgrass_{i}", h, 750 + i, blades=10, spread=0.09, snow=0.65))
     for i in range(2):
