@@ -373,6 +373,16 @@ void Renderer::setNearGrass(MeshBuilder& mb) {
     nearGrass_ = uploadMesh(mb);
 }
 
+void Renderer::setMount(const MeshBuilder& mb) {
+    freeBatch(mount_);
+    if (!mb.idx.empty()) mount_ = uploadMesh(mb);
+    if (!mb.verts.empty()) {
+        const Vertex& v = mb.verts[0];
+        ASH_LOGI("mount vert0 p %.2f %.2f %.2f n %d %d %d %d col %d %d %d %d uv %.3f %.3f layer %d rough %d emis %d wind %d",
+                 v.px, v.py, v.pz, v.nx, v.ny, v.nz, v.nw, v.r, v.g, v.b, v.a, v.u, v.v, v.layer, v.rough, v.emis, v.wind);
+    }
+}
+
 void Renderer::freeChunk(ChunkGpu& c) {
     for (Batch* b : {&c.opaque, &c.foliage, &c.grass, &c.blades, &c.clutter, &c.clutterCut, &c.terrain, &c.water, &c.decals,
                      &c.characters, &c.halos, &c.pools})
@@ -546,7 +556,7 @@ void Renderer::streamTails(const FrameParams& f) {
 
 void Renderer::drawCharacters(const FrameParams& f, bool outline) {
     if (!outline) streamTails(f);
-    if (f.people.empty()) return;
+    if (f.people.empty() && !(f.mount && mount_.count)) return;
     setToon(1.f);
     setOutline(outline ? inkWidth(1.3f, f) : 0.f);
     const int mode = outline ? 6 : 0;
@@ -580,6 +590,18 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
         const bool far = p.level == 1;
         uint32_t cut = p.tail ? (far ? wp.lodTailIdx : wp.tailIdx) : 0;
         drawLit(cur->characters, p.body, mode, far ? wp.lodFirst : wp.first, (far ? wp.lodCount : wp.count) - cut);
+    }
+    if (f.mount && mount_.count) {
+        // the horse is one rigid body: no head weight, no breathing, just its world matrix
+        const Mat4 id = Mat4::identity();
+        float nm[9];
+        id.normalMatrix(nm);
+        glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, id.m);
+        glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
+        glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, id.m);
+        glFrontFace(GL_CW);  // TEST
+        drawLit(mount_, f.mountModel, mode);
+        glFrontFace(GL_CCW);
     }
     if (tails_.count) {
         // already in world space: every matrix identity (no head weight, no breathing on the tail)

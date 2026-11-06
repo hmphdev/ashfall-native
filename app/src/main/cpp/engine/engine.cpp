@@ -412,6 +412,17 @@ bool Engine::finishGlInit() {
     if (!glReady_) return false;
     renderer_.setSkies(skies_);
     renderer_.resize(width_, height_);
+    // the riding horse: one pack mesh, uploaded once and drawn with its own world matrix
+    if (!mountBuilt_) {
+        if (const PakMesh* hm = meshes_.find("horse")) {
+            mountMesh_ = MeshBuilder();
+            appendMesh(mountMesh_, *hm, Mat4::identity());
+            mountBuilt_ = true;
+        } else {
+            ASH_LOGE("horse mesh missing from the pack");
+        }
+    }
+    if (mountBuilt_) renderer_.setMount(mountMesh_);
     // a new GL context: upload every chunk we already have again
     for (auto& [k, l] : chunks_) {
         renderer_.addChunk(*l.w);
@@ -570,6 +581,11 @@ std::string Engine::nearbyPerson() {
     return nearbyName_;
 }
 
+std::string Engine::mountTarget() {
+    std::lock_guard<std::mutex> lock(talkMutex_);
+    return mountName_;
+}
+
 std::string Engine::peopleNear(float radius) {
     std::string out;
     char buf[96];
@@ -638,6 +654,7 @@ void Engine::update(float dt) {
         t = n;
     };
     updatePlayer(dt);
+    updateMount(dt);
     lap(0);
     updateAtmosphere(dt, false);
     lap(1);
@@ -659,6 +676,57 @@ void Engine::update(float dt) {
         float f = i == 0 ? flicker_ : flicker2;
         int kind = i < (int)lights_.size() ? lights_[i].kind : 1;
         light_[i] = kind == 2 ? 12.5f + std::sin(t * 8.1f) * 1.2f + std::sin(t * 13.7f) * 0.7f : 7.5f + f * 4.5f;
+    }
+}
+
+// The horse: a single rigid mesh the engine owns, so streaming a chunk out from under it never moves
+// it. It follows the player when mounted, and finds you again if you leave it behind.
+void Engine::updateMount(float dt) {
+    const int req = mountReq_.exchange(0);
+    const float dist = std::hypot(mountPos_.x - player_.x, mountPos_.z - player_.z);
+    if (req == 1 && !riding_ && mountAlive_ && dist < 3.6f) {
+        riding_ = true;
+        player_.vx = player_.vz = 0;
+        stamina_ = 1.f;
+        winded_ = false;
+    } else if (req == 2 && riding_) {
+        riding_ = false;
+        // step off on the left side rather than dropping straight through the horse
+        Vec3 rgt{std::cos(player_.yaw), 0, -std::sin(player_.yaw)};
+        player_.x = mountPos_.x - rgt.x * 1.7f;
+        player_.z = mountPos_.z - rgt.z * 1.7f;
+        player_.vx = player_.vz = 0;
+        flags_.fetch_and(~(0));  // no-op: the next stream() sees the new position
+    }
+    if (!mountAlive_ && probe_.gen) {
+        Vec3 fwd{-std::sin(player_.yaw), 0, -std::cos(player_.yaw)};
+        mountPos_ = {player_.x + fwd.x * 3.5f, 0, player_.z + fwd.z * 3.5f};
+        mountPos_.y = probe_.height(mountPos_.x, mountPos_.z);
+        mountYaw_ = player_.yaw + PI;
+        mountAlive_ = true;
+    }
+    if (riding_) {
+        mountPos_ = {player_.x, probe_.height(player_.x, player_.z), player_.z};
+        mountYaw_ = player_.yaw + PI;
+    } else if (mountAlive_ && dist > 60.f) {
+        // shortcut: no stable map marker for a horse yet, so it comes back instead of being lost.
+        Vec3 fwd{-std::sin(player_.yaw), 0, -std::cos(player_.yaw)};
+        mountPos_ = {player_.x + fwd.x * 4.f, 0, player_.z + fwd.z * 4.f};
+        mountPos_.y = probe_.height(mountPos_.x, mountPos_.z);
+        mountYaw_ = player_.yaw + PI;
+    }
+    {
+        std::lock_guard<std::mutex> lock(talkMutex_);
+        mountName_.clear();
+        if (riding_) mountName_ = "Riding|0";
+        else if (mountAlive_) {
+            float d = std::hypot(mountPos_.x - player_.x, mountPos_.z - player_.z);
+            if (d < 3.6f) {
+                char b[48];
+                std::snprintf(b, sizeof b, "Horse|%.1f", d);
+                mountName_ = b;
+            }
+        }
     }
 }
 
@@ -697,7 +765,8 @@ void Engine::updatePlayer(float dt) {
     }
     staminaOut_.store(winded_ ? -stamina_ : stamina_);  // negative = winded (the HUD shows it red)
     sprintK_ = lerpf(sprintK_, sprinting ? 1.f : 0.f, 1 - std::exp(-5 * dt));
-    const float topSpeed = lerpf(kWalkSpeed, kSprintSpeed, sprintK_) * (1.f - 0.45f * wade * (1 - swim_)) * (1.f - 0.5f * swim_);
+    const float topSpeed = lerpf(kWalkSpeed, kSprintSpeed, sprintK_) * (1.f - 0.45f * wade * (1 - swim_)) *
+                           (1.f - 0.5f * swim_) * (riding_ ? 2.1f : 1.f);
     Vec3 want = (fwd * iz + rgt * ix) * topSpeed;
     float k = 1.f - std::exp(-(len > 0.01f ? 10.f : 14.f) * dt * (1.f - 0.6f * swim_));
     player_.vx = lerpf(player_.vx, want.x, k);
@@ -751,8 +820,10 @@ void Engine::updatePlayer(float dt) {
     player_.roll = lerpf(player_.roll, -ix * 0.012f + (moving ? std::sin(walkPhase_ * 0.5f) * 0.004f : 0.f), 1 - std::exp(-6 * dt));
     const float ground = g->height(player_.x, player_.z);
     // swimming: the eyes ride just above the surface
-    const float eyeY = std::max(ground + kEye, lerpf(ground + kEye, kSeaLevel + 0.45f, swim_));
-    camPos_ = {player_.x, eyeY + player_.bob, player_.z};
+    // in the saddle the eyes sit a horse's back above the ground, and the walk bob is the horse's
+    const float rideY = riding_ ? 0.92f : 0.f;
+    const float eyeY = std::max(ground + kEye + rideY, lerpf(ground + kEye, kSeaLevel + 0.45f, swim_));
+    camPos_ = {player_.x, eyeY + player_.bob * (riding_ ? 0.4f : 1.f), player_.z};
 
     if (dlg && !wasDialogue_) {
         activeKey_.clear();
@@ -1577,6 +1648,9 @@ FrameParams Engine::frameParams() {
         }
         f.fires.push_back(fx);
     }
+    // the horse is drawn on its own (not part of a chunk): one draw call wherever it stands
+    f.mount = mountAlive_ && std::hypot(mountPos_.x - camPos_.x, mountPos_.z - camPos_.z) < 90.f;
+    f.mountModel = Mat4::translation(mountPos_) * Mat4::rotY(mountYaw_);
     f.particles = &points_;
     f.rain = &rainLines_;
     f.creatures = &creatures_;

@@ -320,4 +320,86 @@ def crow():
     return w.finish(joints)
 
 
-BEASTS = {"wolf": wolf, "deer": deer, "boar": boar, "rabbit": rabbit, "crow": crow}
+def horse():
+    """A bay riding horse: ~1.55 m at the withers, long arched neck and legs, black mane, tail and points.
+
+    The neck goes with the head (pivot at its base) so it can be posed grazing or held up. Built on the
+    wolf's part list: four legs with shin and foot, so the rig can bend a gallop instead of sliding a
+    rigid body."""
+    coat = _paint("#5e3a24", "#7c4b2c", "#94603a")
+    flank = _paint("#6b4229", "#8a5533", "#a06a42")
+    point = _paint("#241b15", "#241b15", "#33261c")   # black points: lower legs, mane, tail
+    blaze = _paint("#d8d0c2", "#e2dbce", "#efe8dc")
+    w = _Beast("horse")
+
+    def narrow(path, radii, segs, sx):
+        """A tube squashed across X: a neck is deep front-to-back but narrow side-to-side."""
+        P, N, _, I = tube(path, radii, segs)
+        P[:, 0] *= sx
+        N[:, 0] /= sx
+        N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-8)
+        return P, N, I
+
+    # barrel: one long ribcage, a belly tucked inside it, and withers and croup sharing the back line
+    w.blob([0, 1.06, 0.00], [0.30, 0.31, 0.62], "body", coat, 18)
+    w.blob([0, 0.87, 0.02], [0.26, 0.17, 0.52], "body", flank, 14)
+    w.blob([0, 1.28, 0.34], [0.26, 0.17, 0.32], "body", coat, 14)   # withers and shoulder
+    w.blob([0, 1.16, -0.56], [0.29, 0.23, 0.24], "body", coat, 16)  # croup
+    for s in (1, -1):
+        w.blob([s * 0.19, 1.03, -0.50], [0.15, 0.21, 0.23], "body", coat, 12)  # haunch
+        w.blob([s * 0.13, 1.18, 0.28], [0.14, 0.15, 0.21], "body", coat, 10)   # shoulder
+    # neck: tall and arched, deep but narrow, into a small head with a straight muzzle
+    w.add(*narrow([[0, 1.40, 0.48], [0, 1.54, 0.60], [0, 1.69, 0.70], [0, 1.83, 0.79]],
+                  [0.23, 0.19, 0.15, 0.105], 14, 0.68), "head", coat)
+    w.blob([0, 1.91, 0.87], [0.095, 0.125, 0.15], "head", coat, 14)    # skull
+    w.blob([0, 1.83, 0.98], [0.085, 0.095, 0.125], "head", coat, 12)   # jaw
+    w.add(*narrow([[0, 1.87, 0.98], [0, 1.82, 1.11], [0, 1.77, 1.23]],
+                  [0.078, 0.062, 0.052], 12, 0.82), "head", coat)
+    w.blob([0, 1.76, 1.27], [0.053, 0.046, 0.030], "head", point, 10)  # muzzle
+    P, N, _, I = tube([[0, 1.99, 0.81], [0, 1.95, 0.93], [0, 1.86, 1.06], [0, 1.79, 1.22]],
+                      [0.026, 0.028, 0.021, 0.012], 6)
+    w.add(P, N, I, "head", blaze)                                       # blaze
+    for s in (1, -1):
+        w.blob([s * 0.037, 1.78, 1.28], [0.012, 0.010, 0.007], "head", NOSE, 6, outline=False)
+        P, N, I = _cone([s * 0.052, 2.00, 0.82], [s * 0.072, 2.12, 0.77], 0.029)
+        w.add(P, N, I, "head", coat)                                    # ear
+        w.blob([s * 0.092, 1.93, 0.92], [0.018, 0.014, 0.010], "head", NOSE, 8, outline=False)
+        w.blob([s * 0.098, 1.932, 0.928], [0.005, 0.008, 0.003], "head", "#d8c8b0", 6, outline=False)
+    # mane: four strands off the crest so it reads as hair, not a fin; the forelock over the blaze
+    for k in range(3):
+        P, N, _, I = tube([[0, 1.55 + k * 0.012, 0.43 + k * 0.02], [0, 1.66 + k * 0.012, 0.54 + k * 0.02],
+                           [0, 1.78 + k * 0.012, 0.65 + k * 0.02], [0, 1.90 + k * 0.012, 0.76 + k * 0.02]],
+                          [0.032, 0.042, 0.036, 0.018], 6)
+        P[:, 0] += (k - 1) * 0.016
+        w.add(P, N, I, "head", point)
+    w.blob([0, 1.99, 0.82], [0.048, 0.052, 0.048], "head", point, 8)
+    # tail: a dock then three falls of hair down past the hocks
+    P, N, _, I = tube([[0, 1.30, -0.78], [0, 1.20, -0.88], [0, 1.06, -0.95]], [0.05, 0.06, 0.05], 8)
+    w.add(P, N, I, "tail", point)
+    for dx in (-0.022, 0.022, 0.0):
+        P, N, _, I = tube([[0, 1.12, -0.93], [dx, 0.96, -1.00], [dx * 1.5, 0.74, -0.99],
+                           [dx * 1.8, 0.56, -0.93], [dx * 2.0, 0.44, -0.87]],
+                          [0.05, 0.072, 0.068, 0.048, 0.018], 8)
+        w.add(P, N, I, "tail", point)
+    joints = dict(body=[0, 1.06, 0.0], head=[0, 1.40, 0.48], tail=[0, 1.30, -0.78])
+    # legs: shoulder -> elbow -> knee -> fetlock -> hoof, and hip -> stifle -> hock -> fetlock -> hoof.
+    # Every limb ends in a ball at the next joint, and the hoof overlaps that ball so nothing floats.
+    for s, S in ((1, "L"), (-1, "R")):
+        x = s * 0.19
+        w.limb([x, 1.16, 0.42], [x, 0.84, 0.40], 0.10, 0.068, f"legF{S}", coat)
+        w.limb([x, 0.84, 0.40], [x, 0.50, 0.40], 0.062, 0.042, f"shinF{S}", flank)
+        w.limb([x, 0.50, 0.40], [x, 0.15, 0.40], 0.038, 0.032, f"footF{S}", point)
+        w.blob([x, 0.075, 0.405], [0.045, 0.070, 0.052], f"footF{S}", "#1b1613", 8)
+        joints.update({f"legF{S}": [x, 1.16, 0.42], f"shinF{S}": [x, 0.84, 0.40],
+                       f"footF{S}": [x, 0.50, 0.40]})
+        hx = s * 0.20
+        w.limb([hx, 1.18, -0.46], [hx, 0.82, -0.34], 0.125, 0.080, f"legB{S}", coat)
+        w.limb([hx, 0.82, -0.34], [hx, 0.48, -0.54], 0.075, 0.042, f"shinB{S}", flank)
+        w.limb([hx, 0.48, -0.54], [hx, 0.15, -0.48], 0.040, 0.032, f"footB{S}", point)
+        w.blob([hx, 0.075, -0.475], [0.045, 0.070, 0.052], f"footB{S}", "#1b1613", 8)
+        joints.update({f"legB{S}": [hx, 1.18, -0.46], f"shinB{S}": [hx, 0.82, -0.34],
+                       f"footB{S}": [hx, 0.48, -0.54]})
+    return w.finish(joints, caps_from=3)
+
+
+BEASTS = {"wolf": wolf, "deer": deer, "boar": boar, "rabbit": rabbit, "crow": crow, "horse": horse}

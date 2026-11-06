@@ -71,4 +71,6 @@ ASH_JNI(jfloat, cpuMs)(JNIEnv*, jclass) { return engine()->cpuMs(); }
 ASH_JNI(jint, drawCalls)(JNIEnv*, jclass) { return engine()->drawCalls(); }
 ASH_JNI(jstring, talkTarget)(JNIEnv* env, jclass) { return str(env, engine()->talkTarget()); }
 ASH_JNI(jstring, nearbyPerson)(JNIEnv* env, jclass) { return str(env, engine()->nearbyPerson()); }
+ASH_JNI(jstring, mountTarget)(JNIEnv* env, jclass) { return str(env, engine()->mountTarget()); }
+ASH_JNI(void, mount)(JNIEnv*, jclass) { engine()->mount(); }
 ASH_JNI(jstring, info)(JNIEnv* env, jclass) { return str(env, engine()->info()); }

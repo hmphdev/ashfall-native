@@ -63,6 +63,8 @@ object NativeEngine {
     @JvmStatic external fun talkTarget(): String
     /** The nearest person within 14 m (or your conversation partner): talkTarget()'s fields + "|<metres>". */
     @JvmStatic external fun nearbyPerson(): String
+    @JvmStatic external fun mountTarget(): String
+    @JvmStatic external fun mount()
     @JvmStatic external fun setQuality(level: Int)
     @JvmStatic external fun setPaused(paused: Boolean)
     @JvmStatic external fun setDebugFlags(flags: Int)

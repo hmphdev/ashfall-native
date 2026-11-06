@@ -104,6 +104,9 @@ struct FrameParams {
         float dist = 0;     // metres from the camera
     };
     std::vector<PersonPose> people;
+    // the player's horse: one mesh, drawn wherever it stands (it is not part of any chunk)
+    bool mount = false;
+    Mat4 mountModel;
     // the living tails of the people above, skinned this frame (world space, character vertices)
     const std::vector<Vertex>* tailVerts = nullptr;
     const std::vector<uint32_t>* tailIdx = nullptr;
@@ -129,6 +132,8 @@ public:
     void clearChunks();
     // Dense player-centred grass ring, drawn opaque with the blade batches (see buildGrassRing).
     void setNearGrass(MeshBuilder& mb);
+    // Uploads the riding horse once; the engine places it every frame through FrameParams::mountModel.
+    void setMount(const MeshBuilder& mb);
     void resize(int w, int h);
     void setQuality(const Quality& q);
     void render(const FrameParams& f);
@@ -158,6 +163,7 @@ private:
     };
 
     Batch nearGrass_;                  // player-centred dense grass ring
+    Batch mount_;                      // the riding horse
     std::vector<World::Cell> nearCells_;
     static constexpr int kLitModes = 9;
     LitProgram litVar_[kLitModes];

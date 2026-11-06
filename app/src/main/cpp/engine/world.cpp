@@ -17,7 +17,7 @@ namespace ash {
 namespace {
 bool startsWith(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
 bool isBeastMesh(const std::string& n) {
-    for (const char* b : {"wolf", "deer", "boar", "rabbit", "crow"})
+    for (const char* b : {"wolf", "deer", "boar", "rabbit", "crow", "horse"})
         if (n == b) return true;
     return false;
 }
@@ -1031,6 +1031,12 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
                 const std::string& id = biomes()[g.biomes(x, z).top()].id;
                 float r = rng.next();
                 const char* mesh = "rabbit";
+                // a horse in every grassy chunk so there is always one to ride nearby
+                if ((id == "plains" || id == "forest" || id == "cherry" || id == "savanna") && rng.next() < 0.55f) {
+                    if (!c.meshes.find("horse")) continue;
+                    addCharacter(c, "horse", x, z, rng.range(0, 2 * PI));
+                    break;
+                }
                 if (id == "plains" || id == "forest" || id == "cherry" || id == "savanna")
                     mesh = r < 0.34f ? "deer" : (r < 0.67f ? "rabbit" : "crow");
                 else if (id == "jungle" || id == "swamp")

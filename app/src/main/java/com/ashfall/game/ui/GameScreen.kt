@@ -111,6 +111,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     var stamina by remember { mutableFloatStateOf(1f) }
     var clock by remember { mutableFloatStateOf(8f) }
     var target by remember { mutableStateOf<TalkTarget?>(null) }
+    var ride by remember { mutableStateOf("") }
     var place by remember { mutableStateOf(Place("", "", "")) }
     var pose by remember { mutableStateOf(floatArrayOf(0f, 0f, 0f)) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -295,6 +296,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                     stamina = NativeEngine.stamina()
                     clock = NativeEngine.worldTime()
                     target = TalkTarget.parse(NativeEngine.talkTarget())
+                    ride = NativeEngine.mountTarget()
                     place = Place.parse(NativeEngine.placeInfo())
                     // an ember just picked up?
                     val e = NativeEngine.embers()
@@ -432,6 +434,12 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                     label = if (nearBeacon && who == null) "Light the beacon" else if (who == null) "Talk" else "Talk to ${talk.nameFor(who)}",
                     onClick = { if (nearBeacon && who == null) lightBeacon() else openTalk() },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 112.dp),
+                )
+                TalkButton(
+                    visible = (ride.startsWith("Horse") || ride == "Riding") && !paused,
+                    label = if (ride == "Riding") "Dismount" else "Ride",
+                    onClick = { NativeEngine.mount() },
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 186.dp),
                 )
                 SprintButton(
                     on = sprintOn, stamina = stamina, onToggle = { sprintOn = !sprintOn },

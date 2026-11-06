@@ -86,6 +86,10 @@ public:
     std::string talkTarget();
     // Nearest person within 14 m (or your conversation partner): talkTarget()'s fields + "|<metres>"; "" = nobody.
     std::string nearbyPerson();
+    // The horse: "Horse|<metres>" when it is close enough to mount, "" otherwise.
+    std::string mountTarget();
+    // Mount or dismount (only does anything within reach, or while already riding).
+    void mount() { mountReq_.store(riding_ ? 2 : 1); }
     // Structures within `radius` of (x, z): "<kind>|<x>|<z>|<name>|<id>" joined with ';'.
     std::string structuresNear(float x, float z, float radius);
     // The ember shrines "<biome index>|<x>|<z>|<biome title>" and the home fire "home|<x>|<z>|<name>", ';'-joined.
@@ -125,6 +129,7 @@ private:
     bool finishGlInit();  // first frame after the packs are in: audio, renderer, chunk upload
     void update(float dt);
     void updatePlayer(float dt);
+    void updateMount(float dt);
     void updateNpc(float dt);
     void updateGame(float dt);
     void updateAtmosphere(float dt, bool snap);
@@ -235,7 +240,13 @@ private:
     float nearestDist_ = 1e9f;
     std::string activeKey_;
     std::mutex talkMutex_;
-    std::string talkName_, nearbyName_, place_;
+    std::string talkName_, nearbyName_, place_, mountName_;
+    // the riding horse stands in the world on its own, not in a chunk, so streaming never moves it
+    Vec3 mountPos_{0, -1e9f, 0};
+    float mountYaw_ = 0;
+    bool mountAlive_ = false, riding_ = false, mountBuilt_ = false;
+    std::atomic<int> mountReq_{0};  // 1 = mount, 2 = dismount
+    MeshBuilder mountMesh_;
     float placeTimer_ = 0;
     std::unordered_map<std::string, Vec3> heads_;  // per person key: smoothed head yaw (x), pitch (y), body turn (z)
     struct Walker { float along = 0, dirX = 0, dirZ = 1, amp = 2, step = 0; int sign = 1; bool init = false; };
