@@ -188,6 +188,7 @@ uniform int uMode;
 #endif
 uniform float uToon; // 0 = smooth (PBR-ish) lighting, 1 = anime cel lighting
 uniform float uFxAlpha;
+uniform highp float uTime;   // same world clock as the vertex stage: ground waves must match blade sway
 uniform highp int uDebug;   // highp: the probe bits go past 16 bits, where mediump ints are not guaranteed
 uniform int uShadowTaps;
 uniform int uNormalMap;
@@ -315,6 +316,17 @@ void main() {
         if (useNm) nxy = nxy / wsum * 2.0 - 1.0;
         albedo = vCol.rgb * acc.rgb;
         rough = acc.a;
+        // A field reads as grass from a distance because of the wind rolling over it, not because you
+        // can count blades. Reuse the blade wind field on the ground itself (same directions and
+        // speeds as the vertex stage) so the waves and the blade sway are one movement.
+        float grassy = smoothstep(1.10, 1.40, albedo.g / max(albedo.r, 0.02));
+        if (grassy > 0.0) {
+            highp vec2 gp = vWorld.xz;
+            float gw = sin(dot(gp, vec2(0.16, 0.05)) - uTime * 1.1)
+                     + 0.55 * sin(dot(gp, vec2(0.07, -0.11)) - uTime * 0.7 + 1.7);
+            albedo *= 1.0 + grassy * gw * 0.07;
+            nxy += grassy * vec2(gw, gw * 0.6) * 0.25;
+        }
         if (uTerrain.x >= 0.0) {
             // glowing cracks in the ash, fading out where other ground takes over
             int gs = int(uTerrain.x + 0.5);
