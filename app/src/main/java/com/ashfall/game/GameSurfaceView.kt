@@ -73,6 +73,24 @@ class GameSurfaceView(context: Context, msaaSamples: Int = 0) : GLSurfaceView(co
     private class MsaaConfigChooser(private val samples: Int) : EGLConfigChooser {
         override fun chooseConfig(egl: EGL10, display: EGLDisplay): EGLConfig {
             val es3 = 0x40 // EGL_OPENGL_ES3_BIT_KHR
+            // eglChooseConfig treats EGL_SAMPLES as a minimum, so asking for 2x silently gets 4x on
+            // some drivers (Mali returns 4x) and grass costs 3x more. Enumerate instead and take the
+            // highest sample count that is not above what was asked.
+            val plain = intArrayOf(EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
+                EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, es3, EGL10.EGL_NONE)
+            val all = arrayOfNulls<EGLConfig>(64)
+            val found = IntArray(1)
+            if (egl.eglChooseConfig(display, plain, all, all.size, found) && found[0] > 0) {
+                var best: EGLConfig? = null
+                var bestSamples = -1
+                val s = IntArray(1)
+                for (i in 0 until found[0]) {
+                    val c = all[i] ?: continue
+                    if (!egl.eglGetConfigAttrib(display, c, EGL10.EGL_SAMPLES, s)) continue
+                    if (s[0] <= samples && s[0] > bestSamples) { best = c; bestSamples = s[0] }
+                }
+                if (best != null) return best
+            }
             val attempts = listOf(
                 intArrayOf(EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8,
                     EGL10.EGL_DEPTH_SIZE, 24, EGL10.EGL_RENDERABLE_TYPE, es3,
