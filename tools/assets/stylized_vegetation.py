@@ -826,7 +826,7 @@ def cactus_plant(name, seed, height=3.6, lod=0):
 
 # ================================================================ ground cover
 
-def blade_tuft(name, height, seed, blades=8, spread=0.10, lean=0.38, ramp=GRASS_BLADE, snow=0.0):
+def blade_tuft(name, height, seed, blades=8, spread=0.10, lean=0.38, ramp=GRASS_BLADE, snow=0.0, width=1.0):
     """A tuft of thin solid blades (1 triangle each, no alpha, no texture): root dark -> tip light in
     vertex colours, wind weight rising to the tip. Cheaper for a fill-bound GPU than alpha cards."""
     rng = np.random.default_rng(seed)
@@ -840,7 +840,7 @@ def blade_tuft(name, height, seed, blades=8, spread=0.10, lean=0.38, ramp=GRASS_
         face = a + rng.uniform(-0.7, 0.7)
         side = np.array([-math.sin(face), 0, math.cos(face)])
         out = np.array([math.cos(face), 0, math.sin(face)])
-        hw = max(h * rng.uniform(0.016, 0.026), 0.005)
+        hw = max(h * rng.uniform(0.016, 0.026) * width, 0.005)
         tip = np.array([bx, h, bz]) + out * (h * lean * rng.uniform(0.5, 1.1))
         base_i = len(pos)
         pos += [np.array([bx, 0, bz]) - side * hw, np.array([bx, 0, bz]) + side * hw, tip]

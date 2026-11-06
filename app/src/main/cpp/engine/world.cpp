@@ -826,7 +826,9 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
     auto fam = c.meshes.family(f);
     if (fam.empty()) return;
     std::vector<const PakMesh*> far;
-    if (lod > 0) {
+    // the chunk scatter is the mid/far field: blades use their wide, fewer-triangle set at any lod,
+    // because past a few metres the thin ring blades are sub-pixel and only burn 2x2 quads
+    if (lod > 0 || blade) {
         std::string base = f.back() == '_' ? f : f + "_";
         far = c.meshes.family(base + "far_");
     }
@@ -859,7 +861,9 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         for (const auto& k : scatterKeep_)
             if (std::hypot(x - k.x, z - k.z) < k.r + r.keepOut) { nearKeep = true; break; }
         if (nearKeep) continue;
-        const PakMesh& m = *fam[pick % fam.size()];
+        const bool useFar = !far.empty() && (lod > 0 || blade);
+        const PakMesh& m = useFar ? *far[(uint32_t)(farU * 1000) % far.size()]
+                                  : *fam[pick % fam.size()];
         float s = lerpf(r.sMin, r.sMax, su);
         Vec3 tint = lerp(r.tintLo, r.tintHi, tu);
         float y = g.h;
@@ -879,8 +883,7 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         if (!small && !clut && r.collide > 0) scatterKeep_.push_back({x, z, footprint(m) * s * 0.5f});
         if (lod > 0) {
             if (far.empty()) continue;
-            const PakMesh& fm = *far[(uint32_t)(farU * 1000) % far.size()];
-            place(fm, Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot) * Mat4::scale({s, s, s}), c.L, tint, r.wind);
+            place(m, Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot) * Mat4::scale({s, s, s}), c.L, tint, r.wind);
             continue;
         }
         Mat4 xf = Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot);
