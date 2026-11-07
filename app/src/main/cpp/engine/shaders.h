@@ -203,7 +203,7 @@ uniform highp vec3 uCam;
 uniform highp float uPush;     // > 0.5: blade draw, albedo is the vertex ramp (no texture)
 #endif
 #ifndef Q_SHADOW_TAPS
-#define Q_SHADOW_TAPS 4        // the preset's tap count (1 or 4)
+#define Q_SHADOW_TAPS 4        // the preset's tap count (0 = off, 1 or 4)
 #endif
 #ifndef Q_NORMAL_MAP
 #define Q_NORMAL_MAP 1         // 0: the preset has normal maps off
@@ -262,6 +262,9 @@ inline const char* kLitFSBody = R"(
 const float PI = 3.14159265;
 
 float shadowAt(highp vec3 s) {
+#if Q_SHADOW_TAPS == 0
+    return 1.0;  // shadows switched off in the settings
+#endif
     if (uShadowTaps < 1) return 1.0;  // far chunk: the haze has already faded shadows to nothing
     if (s.x <= 0.0 || s.x >= 1.0 || s.y <= 0.0 || s.y >= 1.0 || s.z >= 1.0) return 1.0;
     if ((uDebug & 128) != 0 || uShadowTaps < 2 || Q_SHADOW_TAPS < 2) return texture(uShadow, s);
@@ -543,21 +546,28 @@ inline const char* kFxaaFS = R"(#version 300 es
 precision mediump float;
 uniform sampler2D uScene;
 uniform highp vec2 uTexel;
+// Dynamic resolution draws the scene into the bottom-left part of its buffer: uUvScale is that
+// part's size in uv, and taps are clamped to its last texel centre (the same result as
+// CLAMP_TO_EDGE when the whole buffer is used, so the full-size image is unchanged).
+uniform highp vec2 uUvScale;
+uniform highp vec2 uUvMax;
 uniform highp vec2 uSunUV;     // sun position in screen uv (may be outside 0..1)
 uniform vec3 uRayCol;    // sun colour, already scaled by intensity
 uniform float uRays;     // 0 when the sun is behind the camera
 out vec4 oColor;
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
+vec3 tap(highp vec2 uv) { return texture(uScene, min(uv, uUvMax)).rgb; }
+
 vec3 godRays(highp vec2 uv) {
     if (uRays <= 0.0) return vec3(0.0);
-    highp vec2 delta = (uSunUV - uv) * (0.9 / 6.0);
+    highp vec2 delta = (uSunUV * uUvScale - uv) * (0.9 / 6.0);
     highp vec2 p = uv;
     vec3 acc = vec3(0.0);
     float w = 1.0;
     for (int i = 0; i < 6; ++i) {
         p += delta;
-        vec3 s = texture(uScene, clamp(p, vec2(0.002), vec2(0.998))).rgb;
+        vec3 s = texture(uScene, clamp(p, vec2(0.002) * uUvScale, vec2(0.998) * uUvScale)).rgb;
         acc += max(s - 0.62, 0.0) * w;
         w *= 0.80;
     }
@@ -567,10 +577,14 @@ vec3 godRays(highp vec2 uv) {
 void main() {
     highp vec2 uv = gl_FragCoord.xy * uTexel;
     vec3 m  = texture(uScene, uv).rgb;
-    vec3 nw = texture(uScene, uv + vec2(-1.0, -1.0) * uTexel).rgb;
-    vec3 ne = texture(uScene, uv + vec2( 1.0, -1.0) * uTexel).rgb;
-    vec3 sw = texture(uScene, uv + vec2(-1.0,  1.0) * uTexel).rgb;
-    vec3 se = texture(uScene, uv + vec2( 1.0,  1.0) * uTexel).rgb;
+#ifdef NO_FXAA  // anti-aliasing switched off: only the sun shafts
+    oColor = vec4(m + godRays(uv) * uRayCol, 1.0);
+    return;
+#endif
+    vec3 nw = tap(uv + vec2(-1.0, -1.0) * uTexel);
+    vec3 ne = tap(uv + vec2( 1.0, -1.0) * uTexel);
+    vec3 sw = tap(uv + vec2(-1.0,  1.0) * uTexel);
+    vec3 se = tap(uv + vec2( 1.0,  1.0) * uTexel);
     float lM = luma(m), lNW = luma(nw), lNE = luma(ne), lSW = luma(sw), lSE = luma(se);
     float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
     float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
@@ -581,12 +595,98 @@ void main() {
     vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
     float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
     highp vec2 d = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.0), vec2(8.0)) * uTexel;
-    vec3 a = 0.5 * (texture(uScene, uv + d * (1.0 / 3.0 - 0.5)).rgb +
-                    texture(uScene, uv + d * (2.0 / 3.0 - 0.5)).rgb);
-    vec3 b = a * 0.5 + 0.25 * (texture(uScene, uv - d * 0.5).rgb + texture(uScene, uv + d * 0.5).rgb);
+    vec3 a = 0.5 * (tap(uv + d * (1.0 / 3.0 - 0.5)) + tap(uv + d * (2.0 / 3.0 - 0.5)));
+    vec3 b = a * 0.5 + 0.25 * (tap(uv - d * 0.5) + tap(uv + d * 0.5));
     float lB = luma(b);
     vec3 outc = (lB < lMin || lB > lMax) ? a : b;
     oColor = vec4(outc + godRays(uv) * uRayCol, 1.0);
+}
+)";
+
+// Upscale to the window: the scene (after FXAA) was drawn smaller than the window, at a fixed
+// render resolution and/or a dynamic one. uSrcScale is the drawn part of the source in uv.
+//
+// SGSR: edge-adaptive single-pass spatial upscaling after Snapdragon Game Super Resolution v1
+// (Copyright (c) 2023, Qualcomm Innovation Center, Inc., BSD-3-Clause), written out again here
+// for GLES with explicit gather corners. Flat areas take one bilinear tap. Where the 2x2 under the
+// pixel disagrees, a 12-texel Lanczos-2 fit of the luma (green) is made, sharpened and clamped to
+// the 2x2's range, and its difference added to the bilinear colour. With GLES 3.1, 4 textureGather
+// calls fetch the 12 texels; on 3.0 they are 12 texelFetch calls.
+inline const char* kUpscaleFS = R"(
+precision mediump float;
+uniform sampler2D uSrc;
+uniform highp vec4 uSrcInfo;   // 1 / texture size, texture size (the whole allocation)
+uniform highp vec2 uSrcScale;  // the drawn part of the source, in uv
+uniform highp vec2 uInvOut;    // 1 / window size
+out vec4 oColor;
+
+#ifdef SGSR
+const float kEdgeThreshold = 8.0 / 255.0;
+const float kEdgeSharpness = 2.0;
+#ifdef HAS_GATHER
+// the 2x2 texels around integer texel corner c: x (c.x-1, c.y), y (c.x, c.y), z (c.x, c.y-1), w (c.x-1, c.y-1)
+#define GATHER(c) textureGather(uSrc, (c) * uSrcInfo.xy, 1)
+#else
+vec4 GATHER(highp vec2 c) {
+    ivec2 i = ivec2(c);
+    return vec4(texelFetch(uSrc, i + ivec2(-1, 0), 0).g, texelFetch(uSrc, i, 0).g,
+                texelFetch(uSrc, i + ivec2(0, -1), 0).g, texelFetch(uSrc, i + ivec2(-1, -1), 0).g);
+}
+#endif
+float lanczos2(float x) {  // the SGSR polynomial: (x - 1)(x - 4)^2 on x = squared distance
+    float a = x - 4.0;
+    float b = x * a - a;
+    return b * a * a;
+}
+vec2 wY(vec2 d, float c, float std) {
+    float w = lanczos2(dot(d, d) * 0.55 + clamp(abs(c) * std, 0.0, 1.0));
+    return vec2(w, w * c);
+}
+#endif
+
+void main() {
+    highp vec2 uv = gl_FragCoord.xy * uInvOut * uSrcScale;
+    vec3 col = textureLod(uSrc, uv, 0.0).rgb;
+#ifdef SGSR
+    highp vec2 p = uv * uSrcInfo.zw - 0.5;
+    highp vec2 b = floor(p);
+    vec2 f = vec2(p - b);
+    // texel offsets below are from b: the sample sits between (0,0) and (1,1)
+    // corners stay inside the drawn part (its border texels repeat, like CLAMP_TO_EDGE)
+    highp vec2 cMax = uSrcInfo.zw * uSrcScale - 1.0;
+#define G(o) GATHER(clamp(b + o, vec2(1.0), cMax))
+    vec4 L = G(vec2(0.0, 1.0));  // x (-1,1) y (0,1) z (0,0) w (-1,0)
+    float edgeVote = abs(L.z - L.y) + abs(col.g - L.y) + abs(col.g - L.z);
+    if (edgeVote > kEdgeThreshold) {
+        vec4 R = G(vec2(2.0, 1.0));  // x (1,1) y (2,1) z (2,0) w (1,0)
+        vec4 U = G(vec2(1.0, 2.0));  // x (0,2) y (1,2)
+        vec4 D = G(vec2(1.0, 0.0));  // w (0,-1) z (1,-1)
+        float mean = (L.y + L.z + R.x + R.w) * 0.25;
+        L -= mean; R -= mean; U -= mean; D -= mean;
+        float cY = col.g - mean;
+        float sum = abs(L.x) + abs(L.y) + abs(L.z) + abs(L.w) + abs(R.x) + abs(R.y) + abs(R.z) + abs(R.w)
+                  + abs(U.x) + abs(U.y) + abs(D.z) + abs(D.w);
+        float std = 2.181818 / max(sum, 1e-4);
+        vec2 a = wY(vec2(-1.0, 1.0) - f, L.x, std);
+        a += wY(vec2(0.0, 1.0) - f, L.y, std);
+        a += wY(vec2(0.0, 0.0) - f, L.z, std);
+        a += wY(vec2(-1.0, 0.0) - f, L.w, std);
+        a += wY(vec2(1.0, 1.0) - f, R.x, std);
+        a += wY(vec2(2.0, 1.0) - f, R.y, std);
+        a += wY(vec2(2.0, 0.0) - f, R.z, std);
+        a += wY(vec2(1.0, 0.0) - f, R.w, std);
+        a += wY(vec2(0.0, 2.0) - f, U.x, std);
+        a += wY(vec2(1.0, 2.0) - f, U.y, std);
+        a += wY(vec2(1.0, -1.0) - f, D.z, std);
+        a += wY(vec2(0.0, -1.0) - f, D.w, std);
+        float y = a.y / a.x;
+        float hi = max(max(L.y, L.z), max(R.x, R.w));
+        float lo = min(min(L.y, L.z), min(R.x, R.w));
+        y = clamp(kEdgeSharpness * y, lo, hi);
+        col = clamp(col + clamp(y - cY, -23.0 / 255.0, 23.0 / 255.0), 0.0, 1.0);
+    }
+#endif
+    oColor = vec4(col, 1.0);
 }
 )";
 

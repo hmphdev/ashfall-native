@@ -22,6 +22,35 @@ class GamePrefs(context: Context) {
         get() = prefs.getInt(KEY_SAMPLES, quality.msaaSamples)
         set(value) = prefs.edit().putInt(KEY_SAMPLES, value).commit().let { }
 
+    /** Every graphics option; until one is saved, the chosen preset's. */
+    var graphics: GraphicsSettings
+        get() {
+            val d = quality.settings
+            if (!prefs.contains(KEY_G_RES)) return d
+            return GraphicsSettings(
+                resolution = prefs.getInt(KEY_G_RES, d.resolution),
+                upscaler = Upscaler.entries.getOrElse(prefs.getInt(KEY_G_UPSCALER, d.upscaler.ordinal)) { d.upscaler },
+                dynamicFps = prefs.getInt(KEY_G_DYN, d.dynamicFps),
+                shadows = prefs.getInt(KEY_G_SHADOWS, d.shadows).coerceIn(0, 3),
+                normalMaps = prefs.getBoolean(KEY_G_NORMALS, d.normalMaps),
+                outlines = prefs.getBoolean(KEY_G_OUTLINES, d.outlines),
+                grassDistance = prefs.getInt(KEY_G_GRASS, d.grassDistance),
+                detailDistance = prefs.getInt(KEY_G_DETAIL, d.detailDistance),
+                anisotropy = prefs.getInt(KEY_G_ANISO, d.anisotropy),
+                fxaa = prefs.getBoolean(KEY_G_FXAA, d.fxaa),
+                sunShafts = prefs.getBoolean(KEY_G_SHAFTS, d.sunShafts),
+            )
+        }
+        set(g) {
+            prefs.edit()
+                .putInt(KEY_G_RES, g.resolution).putInt(KEY_G_UPSCALER, g.upscaler.ordinal).putInt(KEY_G_DYN, g.dynamicFps)
+                .putInt(KEY_G_SHADOWS, g.shadows).putBoolean(KEY_G_NORMALS, g.normalMaps).putBoolean(KEY_G_OUTLINES, g.outlines)
+                .putInt(KEY_G_GRASS, g.grassDistance).putInt(KEY_G_DETAIL, g.detailDistance).putInt(KEY_G_ANISO, g.anisotropy)
+                .putBoolean(KEY_G_FXAA, g.fxaa).putBoolean(KEY_G_SHAFTS, g.sunShafts)
+                .apply()
+            g.preset()?.let { quality = it }
+        }
+
     var weather: Weather
         get() = Weather.entries.getOrElse(prefs.getInt(KEY_WEATHER, 0)) { Weather.AUTO }
         set(value) = prefs.edit().putInt(KEY_WEATHER, value.ordinal).apply()
@@ -36,6 +65,17 @@ class GamePrefs(context: Context) {
         const val KEY_SAMPLES = "surface_msaa_samples"
         const val KEY_FPS = "show_fps"
         const val KEY_QUALITY = "quality"
+        const val KEY_G_RES = "g_resolution"
+        const val KEY_G_UPSCALER = "g_upscaler"
+        const val KEY_G_DYN = "g_dynamic_fps"
+        const val KEY_G_SHADOWS = "g_shadows"
+        const val KEY_G_NORMALS = "g_normal_maps"
+        const val KEY_G_OUTLINES = "g_outlines"
+        const val KEY_G_GRASS = "g_grass"
+        const val KEY_G_DETAIL = "g_detail"
+        const val KEY_G_ANISO = "g_aniso"
+        const val KEY_G_FXAA = "g_fxaa"
+        const val KEY_G_SHAFTS = "g_shafts"
     }
 }
 
@@ -63,10 +103,17 @@ enum class Weather {
  * BALANCED renders 720p: on a 720p phone that is native, and 720 is the cap on larger screens.
  * BATTERY is the only preset that upscales, and it is opt-in.
  */
-enum class Quality(val label: String, val maxShortSide: Int, val engineLevel: Int, val msaaSamples: Int) {
-    BATTERY("BATTERY", 540, 0, 0),
-    BALANCED("BALANCED", 720, 1, 0),  // 720p is native on a 720p screen; the cheap effect tier
-    HIGH("HIGH", 720, 2, 0);  // same native resolution, full effects (4 tap shadows, normal maps, outlines)
+enum class Quality(val label: String, val maxShortSide: Int, val engineLevel: Int, val msaaSamples: Int,
+                   val settings: GraphicsSettings) {
+    // each one's settings are exactly what Engine::qualityFor gives its level
+    BATTERY("BATTERY", 540, 0, 0, GraphicsSettings(540, Upscaler.BILINEAR, 0, shadows = 1, normalMaps = false,
+        outlines = false, grassDistance = 20, detailDistance = 90, anisotropy = 2, fxaa = true, sunShafts = true)),
+    // 720p is native on a 720p screen; the cheap effect tier
+    BALANCED("BALANCED", 720, 1, 0, GraphicsSettings(720, Upscaler.BILINEAR, 0, shadows = 2, normalMaps = false,
+        outlines = false, grassDistance = 32, detailDistance = 100, anisotropy = 4, fxaa = true, sunShafts = true)),
+    // same native resolution, full effects (4 tap shadows, normal maps, outlines)
+    HIGH("HIGH", 720, 2, 0, GraphicsSettings(720, Upscaler.BILINEAR, 0, shadows = 3, normalMaps = true,
+        outlines = true, grassDistance = 48, detailDistance = 100, anisotropy = 4, fxaa = true, sunShafts = true));
 
     fun next(): Quality = entries[(ordinal + 1) % entries.size]
 }

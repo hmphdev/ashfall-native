@@ -49,6 +49,11 @@ public:
     void setSprint(bool on) { sprintWanted_.store(on); }
     float stamina() const { return staminaOut_.load(); }  // 0..1, for the HUD
     void setQuality(int level);
+    // Every graphics option on its own (the app's settings screen); replaces the preset level.
+    void setGraphics(const Quality& q);
+    static Quality qualityFor(int level);  // a preset's settings
+    float gpuMs() const { return gpuMsOut_.load(); }        // GPU ms per frame, -1 without a timer
+    float renderScale() const { return scaleOut_.load(); }  // dynamic resolution: this frame's scale
     void setPaused(bool paused);
     void setDebugFlags(int flags) { debugFlags_.store(flags); }
     // 0 = automatic (each biome's own chance of rain or snow), 1 = always clear, 2 = always rain/snow
@@ -139,7 +144,6 @@ private:
     void updateWeather(float dt);
     void updateAudio(float dt);
     FrameParams frameParams();
-    static Quality qualityFor(int level);
 
     // ---- streaming ----
     struct Job { int cx, cz, lod; uint32_t gen; };
@@ -195,6 +199,12 @@ private:
     float lookDX_ = 0, lookDY_ = 0;
     std::atomic<bool> dialogueOpen_{false}, paused_{false};
     std::atomic<int> quality_{QUALITY_BALANCED};
+    std::mutex gfxMutex_;
+    Quality gfx_;                      // setGraphics' settings, under gfxMutex_
+    std::atomic<int> gfxGen_{0};       // bumped by setGraphics; 0 = none yet (use the preset level)
+    int gfxApplied_ = 0;
+    std::atomic<float> gpuMsOut_{-1.f}, scaleOut_{1.f};
+    Quality currentQuality();
     std::atomic<int> debugFlags_{0};
     std::atomic<int> weatherMode_{0};
     std::atomic<bool> soundOn_{true};

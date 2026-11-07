@@ -24,11 +24,21 @@ static_assert(sizeof(LineVertex) == 16, "line layout");
 struct Quality {
     int shadowSize = 2048;
     float anisotropy = 4.f;
-    int shadowTaps = 4;
+    int shadowTaps = 4;        // 0: no shadows at all (the shadow map isn't drawn either)
     bool normalMaps = true;
     bool outlines = true;  // ink outlines on buildings and props (characters always have them)
     float clutterScale = 1.f;  // scales every grass / clutter cull distance (clutter LOD)
     float grassFar = 48.f;     // metres: blade grass is microgeometry, so its cull distance is the fill budget
+    bool fxaa = true;          // the anti-aliasing half of the post pass
+    bool shafts = true;        // screen-space sun shafts (the other half)
+    // Resolution. The window may be larger than the scene: the scene is then drawn at renderShort
+    // (its short side, in pixels; 0 = the window's) and upscaled to the window in one more pass.
+    int renderShort = 0;
+    int upscaler = 1;          // that pass: 0 bilinear, 1 SGSR (edge-adaptive)
+    // Dynamic resolution: > 0 keeps GPU time inside this frame rate by drawing the scene smaller
+    // (down to dynMin of renderShort) when it can't, measured with GPU timer queries.
+    int dynFps = 0;
+    float dynMin = 0.65f;
 };
 
 // Bits for FrameParams::debug: each one removes a single cost so it can be measured on device.
@@ -199,7 +209,7 @@ private:
     // Ink is authored in screen pixels: uOutline is a world width per metre of depth, so it has to be
     // rescaled by the render height and the current fov. A fixed 0.0011 gave ~1 px at 1080p but
     // ~0.55 px at 600p, where the line breaks into dots.
-    float inkWidth(float pixels, const FrameParams& f) const { return pixels * 2.f / (height_ * f.proj.m[5]); }
+    float inkWidth(float pixels, const FrameParams& f) const { return pixels * 2.f / (sceneH_ * f.proj.m[5]); }
     void setFade(float a, float b) { fadeV_[0] = a; fadeV_[1] = b; if (litCur_ >= 0) glUniform2f(lit_.fade, a, b); }
     void setPush(float v) { pushV_ = v; if (litCur_ >= 0) glUniform1f(lit_.push, v); }
     void setSkin(int v) { skinV_ = v; if (litCur_ >= 0) glUniform1i(lit_.skin, v); }
@@ -292,11 +302,36 @@ private:
     // FXAA: the scene renders to this buffer, then one fullscreen pass blends it into target_.
     // 4x MSAA costs ~40% of the frame with this much thin geometry and blades alias badly at 540p.
     GLuint sceneFbo_ = 0, sceneTex_ = 0, sceneDepth_ = 0;
-    GLuint fxaaProg_ = 0, fxaaVao_ = 0;
-    GLint fxaaTex_ = -1, fxaaTexel_ = -1, fxaaSun_ = -1, fxaaRayCol_ = -1, fxaaRays_ = -1;
+    GLuint fxaaVao_ = 0;
+    struct FxaaProg { GLuint id = 0; GLint tex = -1, texel = -1, uvScale = -1, uvMax = -1, sun = -1, rayCol = -1, rays = -1; };
+    FxaaProg fxaa_[2];  // [0] FXAA + shafts, [1] shafts only
+    // Upscaling: the scene buffer is sceneMax (renderShort, or the window), this frame draws scene
+    // (smaller under dynamic resolution); when that isn't the window, FXAA writes postTex_ at the
+    // scene size and one more pass scales it up into the window.
+    int sceneMaxW_ = 1, sceneMaxH_ = 1, sceneW_ = 1, sceneH_ = 1;
+    GLuint postFbo_ = 0, postTex_ = 0;
+    struct UpProg { GLuint id = 0; GLint src = -1, srcInfo = -1, srcScale = -1, invOut = -1; };
+    UpProg up_[2];  // [0] bilinear, [1] SGSR
+    bool hasGather_ = false;
+    void updateSceneSize();
     void makeSceneTarget();
     void drawFxaa();
+    void drawUpscale(GLuint tex, int texW, int texH);
     GLuint sceneTarget() const { return sceneFbo_ ? sceneFbo_ : target_; }
+    // Dynamic resolution: GPU time per frame from GL_EXT_disjoint_timer_query (a few frames late),
+    // or the frame interval where there is no timer.
+    bool hasTimer_ = false;
+    GLuint gpuQ_[4] = {};
+    unsigned gpuQIssued_ = 0, gpuQRead_ = 0;
+    float gpuMs_ = 0.f, frameMs_ = 0.f, dynScale_ = 1.f;
+    int dynCalm_ = 0;
+    double lastFrameT_ = 0;
+    void dynamicResolution();
+public:
+    float gpuMs() const { return hasTimer_ ? gpuMs_ : -1.f; }
+    float renderScale() const { return dynScale_; }
+    int sceneWidth() const { return sceneW_; }
+    int sceneHeight() const { return sceneH_; }
 };
 
 }  // namespace ash

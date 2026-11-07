@@ -3,9 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <chrono>
 #include <string>
 
 #include "shaders.h"
+
+namespace {
+constexpr GLenum kTimeElapsed = 0x88BF;  // GL_TIME_ELAPSED_EXT
+constexpr GLenum kGpuDisjoint = 0x8FBB;  // GL_GPU_DISJOINT_EXT
+}  // namespace
 
 #ifndef GL_TEXTURE_MAX_ANISOTROPY_EXT
 #define GL_TEXTURE_MAX_ANISOTROPY_EXT 0x84FE
@@ -191,7 +197,7 @@ bool Renderer::buildLit(int debug) {
         vs.insert(vs.find('\n') + 1, common);
         std::string defs = common;
         defs += "#define FIXED_DEBUG " + std::to_string(debug) + "\n";
-        defs += "#define Q_SHADOW_TAPS " + std::to_string(quality_.shadowTaps >= 2 ? 4 : 1) + "\n";
+        defs += "#define Q_SHADOW_TAPS " + std::to_string(quality_.shadowTaps >= 2 ? 4 : quality_.shadowTaps >= 1 ? 1 : 0) + "\n";
         defs += std::string("#define Q_NORMAL_MAP ") + (quality_.normalMaps ? "1" : "0") + "\n";
         if (litCel_) defs += "#define FIXED_TOON 1.0\n";
         if (m == kTerrainMatteMode) defs += "#define FIXED_SPEC 0\n";
@@ -244,13 +250,42 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     shadowProg_ = linkProgram(shaders::kShadowVS, shaders::kShadowFS);
     shadowCutProg_ = linkProgram(shaders::kShadowVS, shaders::kShadowCutFS);
     skyProg_ = linkProgram(shaders::kSkyVS, std::string(shaders::kSkyFSHead) + shaders::kFinalize + shaders::kSkyFSBody);
-    fxaaProg_ = linkProgram(shaders::kFxaaVS, shaders::kFxaaFS);
-    if (!fxaaProg_) return false;
-    fxaaTex_ = glGetUniformLocation(fxaaProg_, "uScene");
-    fxaaTexel_ = glGetUniformLocation(fxaaProg_, "uTexel");
-    fxaaSun_ = glGetUniformLocation(fxaaProg_, "uSunUV");
-    fxaaRayCol_ = glGetUniformLocation(fxaaProg_, "uRayCol");
-    fxaaRays_ = glGetUniformLocation(fxaaProg_, "uRays");
+    for (int v = 0; v < 2; ++v) {
+        std::string fs = shaders::kFxaaFS;
+        if (v) fs.insert(fs.find('\n') + 1, "#define NO_FXAA\n");
+        FxaaProg& P = fxaa_[v];
+        P.id = linkProgram(shaders::kFxaaVS, fs);
+        if (!P.id) return false;
+        auto U = [&](const char* n) { return glGetUniformLocation(P.id, n); };
+        P.tex = U("uScene"); P.texel = U("uTexel"); P.uvScale = U("uUvScale"); P.uvMax = U("uUvMax");
+        P.sun = U("uSunUV"); P.rayCol = U("uRayCol"); P.rays = U("uRays");
+    }
+    {
+        // textureGather (4 fetches for SGSR's 12 texels instead of 12) is GLES 3.1
+        GLint major = 3, minor = 0;
+        glGetIntegerv(GL_MAJOR_VERSION, &major);
+        glGetIntegerv(GL_MINOR_VERSION, &minor);
+        hasGather_ = major > 3 || (major == 3 && minor >= 1);
+        for (int v = 0; v < 2; ++v) {
+            const std::string ver = v && hasGather_ ? "#version 310 es\n" : "#version 300 es\n";
+            std::string vs = shaders::kFxaaVS;
+            vs.replace(0, vs.find('\n') + 1, ver);
+            std::string fs = ver + (v ? std::string("#define SGSR\n") + (hasGather_ ? "#define HAS_GATHER\n" : "") : "") +
+                             shaders::kUpscaleFS;
+            UpProg& P = up_[v];
+            P.id = linkProgram(vs, fs);
+            if (!P.id) return false;
+            P.src = glGetUniformLocation(P.id, "uSrc");
+            P.srcInfo = glGetUniformLocation(P.id, "uSrcInfo");
+            P.srcScale = glGetUniformLocation(P.id, "uSrcScale");
+            P.invOut = glGetUniformLocation(P.id, "uInvOut");
+        }
+    }
+    hasTimer_ = ext && std::string(ext).find("GL_EXT_disjoint_timer_query") != std::string::npos;
+    if (hasTimer_) glGenQueries(4, gpuQ_);
+    gpuQIssued_ = gpuQRead_ = 0;
+    gpuMs_ = 0.f;
+    sceneFbo_ = sceneTex_ = sceneDepth_ = postFbo_ = postTex_ = 0;  // ids of a previous context
     glGenVertexArrays(1, &fxaaVao_);
     glBindVertexArray(0);
     glowProg_ = linkProgram(shaders::kGlowVS, shaders::kGlowFS);
@@ -461,7 +496,13 @@ void Renderer::freeChunk(ChunkGpu& c) {
 
 void Renderer::setQuality(const Quality& q) {
     bool rebuild = q.shadowSize != quality_.shadowSize;
+    if ((q.shadowTaps > 0) != (quality_.shadowTaps > 0)) shadowDirty_ = true;  // not drawn while off
+    const bool resized = q.renderShort != quality_.renderShort || (q.dynFps > 0) != (quality_.dynFps > 0);
     quality_ = q;
+    if (resized && fxaa_[0].id) {
+        updateSceneSize();
+        makeSceneTarget();
+    }
     if (litVar_[0].id && (q.shadowTaps != litShadowTaps_ || q.normalMaps != litNormalMaps_)) buildLit(litDebug_);
     if (hasAniso_) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
@@ -556,7 +597,7 @@ void Renderer::renderShadows(Vec3 centre) {
     }
     glDisable(GL_POLYGON_OFFSET_FILL);
     glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget());
-    glViewport(0, 0, width_, height_);
+    glViewport(0, 0, sceneW_, sceneH_);
 }
 
 void Renderer::drawShadowCaster(GLint modelLoc, const Batch& b, const Mat4& model, GLsizei first, GLsizei count) {
@@ -757,16 +798,35 @@ void Renderer::resize(int w, int h) {
     width_ = std::max(1, w);
     height_ = std::max(1, h);
     glViewport(0, 0, width_, height_);
+    updateSceneSize();
     makeSceneTarget();
 }
 
+// The scene buffer's size from the window and the render resolution. Dynamic resolution then draws
+// into part of it, so it never reallocates while you play.
+void Renderer::updateSceneSize() {
+    const int shortSide = std::min(width_, height_);
+    const float s = quality_.renderShort > 0 ? std::min(1.f, quality_.renderShort / (float)shortSide) : 1.f;
+    sceneMaxW_ = std::max(1, (int)std::lround(width_ * s));
+    sceneMaxH_ = std::max(1, (int)std::lround(height_ * s));
+    if (quality_.dynFps <= 0) dynScale_ = 1.f;
+    sceneW_ = std::max(1, (int)std::lround(sceneMaxW_ * dynScale_));
+    sceneH_ = std::max(1, (int)std::lround(sceneMaxH_ * dynScale_));
+}
+
 void Renderer::makeSceneTarget() {
-    if (!fxaaProg_) return;  // called from resize before init on some paths
+    if (!fxaa_[0].id) return;  // called from resize before init on some paths
     if (sceneFbo_) {
         glDeleteFramebuffers(1, &sceneFbo_);
         glDeleteTextures(1, &sceneTex_);
         glDeleteRenderbuffers(1, &sceneDepth_);
     }
+    if (postFbo_) {
+        glDeleteFramebuffers(1, &postFbo_);
+        glDeleteTextures(1, &postTex_);
+        postFbo_ = postTex_ = 0;
+    }
+    const int width_ = sceneMaxW_, height_ = sceneMaxH_;  // the scene buffer, not the window
     glGenTextures(1, &sceneTex_);
     glBindTexture(GL_TEXTURE_2D, sceneTex_);
     // immutable storage: Mali (and newer Adreno) only compress render targets reliably (AFBC/UBWC)
@@ -790,45 +850,68 @@ void Renderer::makeSceneTarget() {
         glDeleteRenderbuffers(1, &sceneDepth_);
         sceneFbo_ = sceneTex_ = sceneDepth_ = 0;
     }
+    // smaller than the window (now or under dynamic resolution): FXAA's output, for the upscaler
+    if (sceneFbo_ && (sceneMaxW_ != this->width_ || sceneMaxH_ != this->height_ || quality_.dynFps > 0)) {
+        glGenTextures(1, &postTex_);
+        glBindTexture(GL_TEXTURE_2D, postTex_);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, sceneMaxW_, sceneMaxH_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &postFbo_);
+        glBindFramebuffer(GL_FRAMEBUFFER, postFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, postTex_, 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            ASH_LOGE("upscale target incomplete");
+            glDeleteFramebuffers(1, &postFbo_);
+            glDeleteTextures(1, &postTex_);
+            postFbo_ = postTex_ = 0;
+        }
+    }
+    if (!postFbo_) {  // nothing to upscale from: the scene is the window's size
+        sceneMaxW_ = sceneW_ = this->width_;
+        sceneMaxH_ = sceneH_ = this->height_;
+        dynScale_ = 1.f;
+    }
+    ASH_LOGI("scene %dx%d into a %dx%d window (%s)", sceneMaxW_, sceneMaxH_, this->width_, this->height_,
+             postFbo_ ? (quality_.upscaler ? "SGSR" : "bilinear") : "native");
     glBindFramebuffer(GL_FRAMEBUFFER, target_);
 }
 
-void Renderer::drawFxaa() {
-    if (!sceneFbo_) return;  // no offscreen target: the scene is already in the window
-    glBindFramebuffer(GL_FRAMEBUFFER, target_);
-    glViewport(0, 0, width_, height_);
-    // The fullscreen triangle overwrites every pixel, and the window's depth/stencil are never used
-    // since the scene moved offscreen. Without this a tile GPU loads the old colour, depth and
-    // stencil from memory before drawing (the scene's full clear used to cover the window; it now
-    // clears the offscreen target instead). With a leftover MSAA surface that load is per sample.
-    if (target_ == 0) {
+// Binds the window and tells a tiler none of its old contents are needed (every pixel is rewritten,
+// and the window's depth/stencil are never used: the scene is drawn offscreen).
+static void bindWindow(GLuint target, int w, int h) {
+    glBindFramebuffer(GL_FRAMEBUFFER, target);
+    glViewport(0, 0, w, h);
+    if (target == 0) {
         const GLenum all[3] = {GL_COLOR, GL_DEPTH, GL_STENCIL};
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 3, all);
     } else {
         const GLenum all[2] = {GL_COLOR_ATTACHMENT0, GL_DEPTH_STENCIL_ATTACHMENT};
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, all);
     }
+}
+
+static void windowDone(GLuint target) {  // and nothing but the colour needs to be written back
+    const GLenum ds[2] = {GL_DEPTH, GL_STENCIL};
+    const GLenum dsFbo[1] = {GL_DEPTH_STENCIL_ATTACHMENT};
+    if (target == 0) glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, ds);
+    else glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, dsFbo);
+}
+
+// The post pass: FXAA and sun shafts over the scene, straight into the window when the scene is the
+// window's size; otherwise into postTex_ at the scene's size, then upscaled into the window.
+void Renderer::drawFxaa() {
+    if (!sceneFbo_) return;  // no offscreen target: the scene is already in the window
+    const bool upscale = postFbo_ && (sceneW_ != width_ || sceneH_ != height_);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
-    if (debug_ & DBG_NO_POST) {  // probe: what the fullscreen pass costs (a blit is near free)
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, sceneFbo_);
-        glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBindFramebuffer(GL_FRAMEBUFFER, target_);
-        glEnable(GL_DEPTH_TEST);
-        glEnable(GL_CULL_FACE);
-        return;
-    }
-    glUseProgram(fxaaProg_);
-    litCur_ = -1;
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, sceneTex_);
-    glUniform1i(fxaaTex_, 0);
-    glUniform2f(fxaaTexel_, 1.f / (float)width_, 1.f / (float)height_);
     // fake sun shafts: project the sun to the screen and let the post pass rake the bright pixels
     // towards it. It reads the scene, so occluders cut the shafts without any extra work.
     float sunU = 0.5f, sunV = 0.5f, rays = 0.f;
-    if (frame_) {
+    if (frame_ && quality_.shafts) {
         const Mat4 vp = frame_->proj * frame_->view;
         const Vec3 p = frame_->camPos + sunDir_ * 500.f;
         const float x = vp.m[0] * p.x + vp.m[4] * p.y + vp.m[8] * p.z + vp.m[12];
@@ -842,20 +925,62 @@ void Renderer::drawFxaa() {
             rays = vis * std::min(1.f, std::max({sunCol_.x, sunCol_.y, sunCol_.z}) * 1.6f);
         }
     }
-    glUniform2f(fxaaSun_, sunU, sunV);
-    glUniform3f(fxaaRayCol_, sunCol_.x * 0.30f, sunCol_.y * 0.30f, sunCol_.z * 0.30f);
-    glUniform1f(fxaaRays_, rays);
-    glBindVertexArray(fxaaVao_);
-    glDrawArrays(GL_TRIANGLES, 0, 3);
-    glBindVertexArray(0);
-    {  // and nothing but the colour needs to be written back
-        const GLenum ds[2] = {GL_DEPTH, GL_STENCIL};
-        const GLenum dsFbo[1] = {GL_DEPTH_STENCIL_ATTACHMENT};
-        if (target_ == 0) glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, ds);
-        else glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, dsFbo);
+    // probe: what the fullscreen pass costs (a blit is near free); otherwise skipped when there is
+    // nothing for it to do
+    const bool post = !(debug_ & DBG_NO_POST) && (quality_.fxaa || rays > 0.f);
+    if (!post && !upscale) {
+        bindWindow(target_, width_, height_);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, sceneFbo_);
+        glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, target_);
+    } else {
+        if (post) {
+            if (upscale) {
+                glBindFramebuffer(GL_FRAMEBUFFER, postFbo_);
+                glViewport(0, 0, sceneW_, sceneH_);
+                const GLenum c[1] = {GL_COLOR_ATTACHMENT0};
+                glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, c);
+            } else {
+                bindWindow(target_, width_, height_);
+            }
+            const FxaaProg& P = fxaa_[quality_.fxaa ? 0 : 1];
+            glUseProgram(P.id);
+            litCur_ = -1;
+            glActiveTexture(GL_TEXTURE0);
+            glBindTexture(GL_TEXTURE_2D, sceneTex_);
+            glUniform1i(P.tex, 0);
+            glUniform2f(P.texel, 1.f / sceneMaxW_, 1.f / sceneMaxH_);
+            glUniform2f(P.uvScale, (float)sceneW_ / sceneMaxW_, (float)sceneH_ / sceneMaxH_);
+            glUniform2f(P.uvMax, (sceneW_ - 0.5f) / sceneMaxW_, (sceneH_ - 0.5f) / sceneMaxH_);
+            glUniform2f(P.sun, sunU, sunV);
+            glUniform3f(P.rayCol, sunCol_.x * 0.30f, sunCol_.y * 0.30f, sunCol_.z * 0.30f);
+            glUniform1f(P.rays, rays);
+            glBindVertexArray(fxaaVao_);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+            glBindVertexArray(0);
+        }
+        if (upscale) drawUpscale(post ? postTex_ : sceneTex_, sceneMaxW_, sceneMaxH_);
+        else windowDone(target_);
     }
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
+}
+
+void Renderer::drawUpscale(GLuint tex, int texW, int texH) {
+    bindWindow(target_, width_, height_);
+    const UpProg& P = up_[quality_.upscaler ? 1 : 0];
+    glUseProgram(P.id);
+    litCur_ = -1;
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glUniform1i(P.src, 0);
+    glUniform4f(P.srcInfo, 1.f / texW, 1.f / texH, (float)texW, (float)texH);
+    glUniform2f(P.srcScale, (float)sceneW_ / texW, (float)sceneH_ / texH);
+    glUniform2f(P.invOut, 1.f / width_, 1.f / height_);
+    glBindVertexArray(fxaaVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glBindVertexArray(0);
+    windowDone(target_);
 }
 
 void Renderer::drawLit(const Batch& b, const Mat4& model, int mode, GLsizei first, GLsizei count) {
@@ -895,7 +1020,7 @@ void Renderer::frameUniforms() {
     const FrameParams& f = *frame_;
     const Atmosphere& a = atmos_;
     const Mat4 viewProj = f.proj * f.view;
-    const float invRes[2] = {1.f / width_, 1.f / height_};
+    const float invRes[2] = {1.f / sceneW_, 1.f / sceneH_};
     glUniform1i(lit_.tex, 0);
     glUniform1i(lit_.shadow, 1);
     glUniform1i(lit_.nrm, 2);
@@ -969,10 +1094,13 @@ void Renderer::render(const FrameParams& f) {
         litCel_ = f.atmos.toon > 0.999f;
         buildLit(f.debug);
     }
+    dynamicResolution();
+    const bool timing = hasTimer_ && gpuQIssued_ - gpuQRead_ < 4;
+    if (timing) glBeginQuery(kTimeElapsed, gpuQ_[gpuQIssued_ % 4]);
     lighting(f.atmos);
     const Atmosphere& atm = atmos_;
     const Mat4 viewProj = f.proj * f.view;
-    const float invRes[2] = {1.f / width_, 1.f / height_};
+    const float invRes[2] = {1.f / sceneW_, 1.f / sceneH_};
     {
         const float* m = viewProj.m;
         auto row = [&](int i, int k) { return m[k * 4 + i]; };
@@ -996,8 +1124,8 @@ void Renderer::render(const FrameParams& f) {
         storm_ = Vec3{0.86f, 0.9f, 1.0f} * (skyLum_ * 0.9f);
     }
     // the moving shadow map: redraw when we've walked off its centre or the sun has turned
-    if (shadowDirty_ || std::hypot(f.camPos.x - shadowCentre_.x, f.camPos.z - shadowCentre_.z) > kShadowHalf * 0.3f ||
-        length(sunDir_ - shadowSun_) > 0.015f)
+    if (quality_.shadowTaps > 0 && (shadowDirty_ || std::hypot(f.camPos.x - shadowCentre_.x, f.camPos.z - shadowCentre_.z) > kShadowHalf * 0.3f ||
+        length(sunDir_ - shadowSun_) > 0.015f))
         renderShadows(f.camPos), shadowRenders_++;
 
     // chunks near to far (early-Z rejects what's hidden behind nearer things), only the visible ones
@@ -1013,7 +1141,7 @@ void Renderer::render(const FrameParams& f) {
     std::sort(order_.begin(), order_.end(), [](const ChunkGpu* a, const ChunkGpu* b) { return a->dist < b->dist; });
 
     glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget());
-    glViewport(0, 0, width_, height_);
+    glViewport(0, 0, sceneW_, sceneH_);
     glDepthMask(GL_TRUE);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glClearColor(0.04f, 0.04f, 0.05f, 1.f);
@@ -1236,7 +1364,7 @@ void Renderer::render(const FrameParams& f) {
         glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         otherProgram(particleProg_);
         glUniformMatrix4fv(ptVP_, 1, GL_FALSE, viewProj.m);
-        glUniform1f(ptScale_, f.proj.m[5] * height_ * 0.5f);
+        glUniform1f(ptScale_, f.proj.m[5] * sceneH_ * 0.5f);
         glUniform1f(ptFog_, 0.f);
         glUniform1i(ptTex_, 0);
         glUniform1f(ptSoft_, (float)softLayer_);
@@ -1307,6 +1435,56 @@ void Renderer::render(const FrameParams& f) {
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, discard);
     }
     drawFxaa();
+    if (timing) {
+        glEndQuery(kTimeElapsed);
+        gpuQIssued_++;
+    }
+}
+
+// Picks this frame's scene size. Pixels cost roughly with area, so the scale moves by the square root
+// of budget / GPU time: down quickly when a frame is over, up slowly, in 1/40 steps.
+void Renderer::dynamicResolution() {
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (lastFrameT_ > 0) {
+        const float ms = (float)std::min(250.0, (now - lastFrameT_) * 1000.0);
+        frameMs_ = frameMs_ > 0 ? frameMs_ * 0.9f + ms * 0.1f : ms;
+    }
+    lastFrameT_ = now;
+    if (hasTimer_) {
+        GLint disjoint = 0;
+        glGetIntegerv(kGpuDisjoint, &disjoint);  // reading it also clears it
+        while (gpuQRead_ != gpuQIssued_) {
+            const GLuint q = gpuQ_[gpuQRead_ % 4];
+            GLuint avail = 0;
+            glGetQueryObjectuiv(q, GL_QUERY_RESULT_AVAILABLE, &avail);
+            if (!avail) break;
+            GLuint ns = 0;
+            glGetQueryObjectuiv(q, GL_QUERY_RESULT, &ns);
+            gpuQRead_++;
+            if (disjoint) continue;  // clocks changed mid-frame: the number is meaningless
+            const float ms = ns * 1e-6f;
+            gpuMs_ = gpuMs_ > 0 ? gpuMs_ * 0.85f + ms * 0.15f : ms;
+        }
+    }
+    if (quality_.dynFps <= 0 || !postFbo_) {
+        dynScale_ = 1.f;
+    } else if (++dynCalm_ >= 12) {
+        dynCalm_ = 0;
+        const float budget = 1000.f / quality_.dynFps * 0.92f;
+        float want = dynScale_;
+        if (hasTimer_ && gpuMs_ > 0) {
+            want = dynScale_ * std::sqrt(budget / std::max(gpuMs_, 0.1f));
+        } else {
+            // only the frame interval: under vsync it can't show headroom, so probe upwards slowly
+            if (frameMs_ > budget * 1.12f) want = dynScale_ * 0.95f;
+            else if (frameMs_ < budget * 1.04f) want = dynScale_ + 0.025f;
+        }
+        if (want < dynScale_ - 0.02f) dynScale_ = std::max(want, dynScale_ - 0.1f);
+        else if (want > dynScale_ + 0.04f) dynScale_ = std::min(want, dynScale_ + 0.05f);
+        dynScale_ = std::clamp(std::round(dynScale_ * 40.f) / 40.f, std::clamp(quality_.dynMin, 0.3f, 1.f), 1.f);
+    }
+    sceneW_ = std::max(1, (int)std::lround(sceneMaxW_ * dynScale_));
+    sceneH_ = std::max(1, (int)std::lround(sceneMaxH_ * dynScale_));
 }
 
 }  // namespace ash

@@ -51,7 +51,9 @@ import com.ashfall.game.GamePrefs
 import com.ashfall.game.GameSurfaceView
 import com.ashfall.game.KeyboardInput
 import com.ashfall.game.NativeEngine
+import com.ashfall.game.GraphicsSettings
 import com.ashfall.game.PerfProbe
+import com.ashfall.game.Quality
 import com.ashfall.game.PerfReport
 import com.ashfall.game.llm.LlmRouter
 import com.ashfall.game.llm.LlmStore
@@ -81,7 +83,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     val haptics = LocalHapticFeedback.current
 
     // ---- settings
-    var quality by remember { mutableStateOf(prefs.quality) }
+    var graphics by remember { mutableStateOf(prefs.graphics) }
     var weather by remember { mutableStateOf(prefs.weather) }
     var sound by remember { mutableStateOf(prefs.sound) }
     var showFps by remember { mutableStateOf(prefs.showFps) }
@@ -108,6 +110,8 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     // ---- engine state
     var flags by remember { mutableIntStateOf(0) }
     var fps by remember { mutableIntStateOf(0) }
+    var gpuMs by remember { mutableFloatStateOf(-1f) }
+    var renderScale by remember { mutableFloatStateOf(1f) }
     var stamina by remember { mutableFloatStateOf(1f) }
     var clock by remember { mutableFloatStateOf(8f) }
     var target by remember { mutableStateOf<TalkTarget?>(null) }
@@ -131,6 +135,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     var sprintOn by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var aiOpen by remember { mutableStateOf(false) }
+    var graphicsOpen by remember { mutableStateOf(false) }
     var mapOpen by remember { mutableStateOf(false) }
     var arrival by remember { mutableStateOf<String?>(null) }
     var toast by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -223,16 +228,19 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         notice = "Travelling to ${site.name}…"
     }
 
-    LaunchedEffect(quality, probe) {
-        prefs.quality = quality
-        NativeEngine.setQuality(quality.engineLevel)
-        surface.setMaxShortSide(probe.shortSide ?: quality.maxShortSide)
+    // every option goes to the engine as one set; a resolution probe overrides only the resolution
+    fun applyGraphics(g: GraphicsSettings) {
+        NativeEngine.setGraphics(g.toNative())
+        surface.applyGraphics(g)
     }
-    LaunchedEffect(probe, quality) {
+    LaunchedEffect(graphics, probe) {
+        prefs.graphics = graphics
+        applyGraphics(probe.shortSide?.let { graphics.copy(resolution = it) } ?: graphics)
+    }
+    LaunchedEffect(probe) {
         NativeEngine.setDebugFlags(probe.flags)
-        val samples = probe.samples ?: quality.msaaSamples
+        val samples = probe.samples ?: prefs.quality.msaaSamples
         if (samples != prefs.surfaceSamples) {
-            prefs.quality = quality
             prefs.surfaceSamples = samples
             activity?.recreate()  // the EGL config (and so MSAA) is fixed per surface
         }
@@ -329,6 +337,8 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 if (now - lastStats > 500_000_000L) {
                     lastStats = now
                     fps = NativeEngine.fps().roundToInt()
+                    gpuMs = NativeEngine.gpuMs()
+                    renderScale = NativeEngine.renderScale()
                 }
             }
         }
@@ -343,6 +353,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 }
                 KeyboardInput.Action.Close -> when {
                     aiOpen -> aiOpen = false
+                    graphicsOpen -> graphicsOpen = false
                     showTitle -> activity?.moveTaskToBack(true)
                     mapOpen -> mapOpen = false
                     menuOpen -> menuOpen = false
@@ -360,6 +371,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     BackHandler(enabled = true) {
         when {
             aiOpen -> aiOpen = false
+            graphicsOpen -> graphicsOpen = false
             showTitle -> activity?.moveTaskToBack(true)
             mapOpen -> mapOpen = false
             menuOpen -> menuOpen = false
@@ -427,11 +439,11 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 Spacer(Modifier.height(8.dp))
                 StatsChip(
                     fps = if (showFps) fps else 0,
-                    quality = if (!showFps) "" else if (probe == PerfProbe.OFF) quality.label else "${quality.label} · ${probe.label}",
+                    quality = if (!showFps) "" else statsLabel(graphics, gpuMs, renderScale, probe),
                     hint = "Left side: move   Right side: look\nPush the stick far, Shift, or RUN to sprint\nTalk to people: they know where the embers are",
                     hintVisible = hintVisible && !chatting,
                     notice = notice ?: reportStep,
-                    onTap = { quality = quality.next() },
+                    onTap = { graphics = nextPreset(graphics) },
                     onLongPress = { probe = probe.next() },
                 )
             }
@@ -482,15 +494,15 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 hintVisible = true
             },
         )
-        if (menuOpen && !aiOpen && !mapOpen) PauseMenu(
-            MenuState(weather, sound, quality, showFps, campaign?.title, router.current()?.label ?: "Offline",
+        if (menuOpen && !aiOpen && !mapOpen && !graphicsOpen) PauseMenu(
+            MenuState(weather, sound, graphics.label(), showFps, campaign?.title, router.current()?.label ?: "Offline",
                 journal(save, campaignStore.peopleMet())),
             MenuActions(
                 resume = { menuOpen = false },
                 map = { mapPose = pose.copyOf(); mapOpen = true },
                 weather = { weather = weather.next(); prefs.weather = weather },
                 sound = { sound = !sound; prefs.sound = sound },
-                quality = { quality = quality.next() },
+                graphics = { graphicsOpen = true },
                 fps = { showFps = !showFps; prefs.showFps = showFps },
                 ai = { aiOpen = true },
                 newStory = {
@@ -501,9 +513,9 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                     menuOpen = false
                     if (ready) scope.launch {
                         reportStep = "PERF…"
-                        val text = PerfReport.run(context, quality, surface::setMaxShortSide) { reportStep = it }
+                        val text = PerfReport.run(context, graphics, ::applyGraphics) { reportStep = it }
                         NativeEngine.setDebugFlags(probe.flags)
-                        surface.setMaxShortSide(probe.shortSide ?: quality.maxShortSide)
+                        applyGraphics(probe.shortSide?.let { graphics.copy(resolution = it) } ?: graphics)
                         reportStep = null
                         PerfReport.share(context, text)
                     }
@@ -529,6 +541,13 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 onAi = { aiOpen = true },
             )
         }
+        if (graphicsOpen) GraphicsMenu(
+            graphics,
+            screenShort = surface.screenShortSide,
+            fps = fps, gpuMs = gpuMs, renderScale = renderScale,
+            onChange = { graphics = it },
+            onClose = { graphicsOpen = false },
+        )
         if (aiOpen) AiSettings(
             llmConfig, router,
             onChange = { llmConfig = it; llmStore.save(it) },
@@ -538,6 +557,18 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         LoadingVeil(visible = !ready && !showTitle, subtitle = if (save.hasPose || !inSetup) "THE ROAD GOES ON" else "BUILDING THE WORLD")
     }
 }
+
+/** The fps chip's text: the preset (or CUSTOM), GPU time when the driver has a timer, and the
+ *  dynamic resolution's scale while it's below full. */
+private fun statsLabel(g: GraphicsSettings, gpuMs: Float, scale: Float, probe: PerfProbe): String = buildList {
+    add(g.label())
+    if (gpuMs >= 0f) add(String.format(java.util.Locale.US, "gpu %.1f ms", gpuMs))
+    if (g.dynamicFps > 0 && scale < 0.995f) add("${(scale * 100).roundToInt()}% res")
+    if (probe != PerfProbe.OFF) add(probe.label)
+}.joinToString(" · ")
+
+/** Tapping the fps chip steps through the presets (from custom settings: back to the first). */
+private fun nextPreset(g: GraphicsSettings): GraphicsSettings = (g.preset()?.next() ?: Quality.entries.first()).settings
 
 /** A few lines on how the journey stands, for the pause menu. */
 private fun journal(s: SaveState, peopleMet: Int): String {

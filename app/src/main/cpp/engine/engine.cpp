@@ -437,7 +437,8 @@ bool Engine::finishGlInit() {
     if (!assetsOk_.load()) return false;
     audio_.start();
     int level = quality_.load();
-    glReady_ = renderer_.init(textures_, qualityFor(level));
+    gfxApplied_ = gfxGen_.load();
+    glReady_ = renderer_.init(textures_, currentQuality());
     appliedQuality_ = level;
     if (!glReady_) return false;
     renderer_.setSkies(skies_);
@@ -500,12 +501,17 @@ std::string Engine::info() {
                  w.blades.verts.size() + w.clutter.verts.size() + w.clutterCut.verts.size();
         near += w.lod == 0;
     }
+    const float gms = renderer_.gpuMs();
+    char scene[160];
+    std::snprintf(scene, sizeof scene, "\nscene: %dx%d (dynamic scale %.2f)  gpu ms: %s", renderer_.sceneWidth(),
+                  renderer_.sceneHeight(), renderer_.renderScale(),
+                  gms < 0 ? "no timer" : std::to_string(gms).substr(0, 5).c_str());
     std::snprintf(buf, sizeof buf, "render: %dx%d  quality level %d\nseed %u at %.0f, %.0f\nchunks: %zu (%zu near), %zu verts\nbiome: %s",
                   width_, height_, appliedQuality_, seed_.load(), player_.x, player_.z, chunks_.size(), near, verts,
                   dominant_ >= 0 ? biomes()[dominant_].id.c_str() : "-");
     std::string stats = frameStats();
     std::lock_guard<std::mutex> lock(infoMutex_);
-    return glInfo_ + "\n" + buf + "\n" + stats;
+    return glInfo_ + "\n" + buf + scene + "\n" + stats;
 }
 
 void Engine::onDrawFrame() {
@@ -518,9 +524,11 @@ void Engine::onDrawFrame() {
     haveLast_ = true;
 
     int q = quality_.load();
-    if (q != appliedQuality_) {
-        renderer_.setQuality(qualityFor(q));
+    const int gen = gfxGen_.load();
+    if (q != appliedQuality_ || gen != gfxApplied_) {
         appliedQuality_ = q;
+        gfxApplied_ = gen;
+        renderer_.setQuality(currentQuality());
     }
     const bool wasReady = flags_.load() & STATE_READY;
     auto ms = [](std::chrono::steady_clock::time_point a) {
@@ -556,6 +564,8 @@ void Engine::onDrawFrame() {
     float cpu = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - now).count();
     cpuMs_.store(cpuMs_.load() * 0.9f + cpu * 0.1f);
     draws_.store(renderer_.drawCalls());
+    gpuMsOut_.store(renderer_.gpuMs());
+    scaleOut_.store(renderer_.renderScale());
 
     fpsFrames_++;
     fpsTime_ += raw;
@@ -581,6 +591,18 @@ void Engine::addLook(float dx, float dy) {
 
 void Engine::setDialogueOpen(bool open) { dialogueOpen_.store(open); }
 void Engine::setQuality(int level) { quality_.store(std::max(0, std::min(2, level))); }
+
+void Engine::setGraphics(const Quality& q) {
+    std::lock_guard<std::mutex> lock(gfxMutex_);
+    gfx_ = q;
+    gfxGen_.fetch_add(1);
+}
+
+Quality Engine::currentQuality() {
+    if (gfxGen_.load() == 0) return qualityFor(quality_.load());
+    std::lock_guard<std::mutex> lock(gfxMutex_);
+    return gfx_;
+}
 void Engine::setPaused(bool paused) {
     paused_.store(paused);
     if (paused) audio_.pause();

@@ -65,23 +65,43 @@ class GameSurfaceView(context: Context, msaaSamples: Int = 0) : GLSurfaceView(co
         renderMode = RENDERMODE_CONTINUOUSLY
     }
 
-    /** Caps the render buffer's short side (e.g. 720 renders 1080p panels at 720p). */
-    fun setMaxShortSide(px: Int) {
-        maxShortSide = px
+    private var engineUpscales = false
+
+    /** The screen's short side in pixels (0 before layout). */
+    val screenShortSide: Int get() = minOf(viewW, viewH)
+
+    /**
+     * Sizes the window buffer for a render resolution. When the engine upscales (SGSR), the buffer is
+     * the screen (capped at 1080p) and the engine draws its scene smaller inside; otherwise the buffer
+     * is the render resolution itself and the display hardware stretches it for free.
+     */
+    fun setResolution(renderShortSide: Int, engineUpscale: Boolean) {
+        maxShortSide = if (renderShortSide <= 0) Int.MAX_VALUE else renderShortSide
+        engineUpscales = engineUpscale
         applyBufferSize()
+    }
+
+    private var graphics: GraphicsSettings? = null
+
+    /** The settings' buffer (see setResolution); worked out again once the view knows its size. */
+    fun applyGraphics(g: GraphicsSettings) {
+        graphics = g
+        val short = screenShortSide
+        setResolution(g.resolution, short > 0 && g.engineUpscales(short))
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         viewW = w
         viewH = h
-        applyBufferSize()
+        graphics?.let { applyGraphics(it) } ?: applyBufferSize()
     }
 
     private fun applyBufferSize() {
         if (viewW <= 0 || viewH <= 0) return
         val short = minOf(viewW, viewH)
-        val scale = minOf(1f, maxShortSide.toFloat() / short)
+        val cap = if (engineUpscales) MAX_UPSCALED_SHORT else maxShortSide
+        val scale = minOf(1f, cap.toFloat() / short)
         val w = max(1, (viewW * scale).roundToInt())
         val h = max(1, (viewH * scale).roundToInt())
         holder.setFixedSize(w, h)
@@ -141,5 +161,7 @@ class GameSurfaceView(context: Context, msaaSamples: Int = 0) : GLSurfaceView(co
 
     private companion object {
         const val TAG = "Ashfall"
+        // the upscaler's output: past 1080p the extra pixels cost more than they show on a phone
+        const val MAX_UPSCALED_SHORT = 1080
     }
 }

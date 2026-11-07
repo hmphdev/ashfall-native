@@ -128,6 +128,18 @@ int main(int argc, char** argv) {
 
     ash::Engine engine;
     engine.setQuality(argc > 4 ? std::atoi(argv[4]) : ash::QUALITY_BALANCED);
+    // ASH_RENDER_SHORT=<px> draws the scene smaller and upscales it (ASH_UPSCALER: 0 bilinear, 1 SGSR);
+    // ASH_DYN_FPS=<fps> turns dynamic resolution on (ASH_DYN_MIN: its floor, percent)
+    if (std::getenv("ASH_RENDER_SHORT") || std::getenv("ASH_DYN_FPS") || std::getenv("ASH_FXAA")) {
+        ash::Quality q = ash::Engine::qualityFor(argc > 4 ? std::atoi(argv[4]) : ash::QUALITY_BALANCED);
+        auto env = [](const char* n, int d) { const char* v = std::getenv(n); return v ? std::atoi(v) : d; };
+        q.renderShort = env("ASH_RENDER_SHORT", 0);
+        q.upscaler = env("ASH_UPSCALER", 1);
+        q.dynFps = env("ASH_DYN_FPS", 0);
+        q.dynMin = env("ASH_DYN_MIN", 65) / 100.f;
+        q.fxaa = env("ASH_FXAA", 1) != 0;
+        engine.setGraphics(q);
+    }
     if (const char* dbg = std::getenv("ASH_DEBUG_FLAGS")) engine.setDebugFlags(std::atoi(dbg));
     if (const char* wx = std::getenv("ASH_WEATHER")) engine.setWeather(std::atoi(wx));  // 1 clear, 2 rain/snow
     if (const char* mood = std::getenv("ASH_MOOD")) engine.setMood("*", std::atoi(mood));  // tails: 0..3, see tail.h
@@ -374,6 +386,11 @@ int main(int argc, char** argv) {
         }
         std::printf("%-18s at %7.0f %7.0f  build %6.0f ms  %6.1f ms/frame  time %5.2fh  %s  %s\n", s.name.c_str(), bx + s.x,
                     bz + s.z, build, ms, engine.worldTime(), engine.placeInfo().c_str(), engine.frameStats().c_str());
+        {
+            const std::string inf = engine.info();
+            const size_t at = inf.find("scene:");
+            if (at != std::string::npos) std::printf("    %s\n", inf.substr(at, inf.find('\n', at) - at).c_str());
+        }
     }
     eglTerminate(dpy);
     return 0;

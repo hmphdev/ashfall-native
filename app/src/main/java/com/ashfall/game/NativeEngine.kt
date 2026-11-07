@@ -66,6 +66,14 @@ object NativeEngine {
     @JvmStatic external fun mountTarget(): String
     @JvmStatic external fun mount()
     @JvmStatic external fun setQuality(level: Int)
+    /** Every graphics option (GraphicsSettings.toNative): shadow map size, shadow taps (0 off, 1, 4),
+     *  anisotropy, normal maps, building outlines, grass metres, detail percent, FXAA, sun shafts,
+     *  render short side (0 = window), upscaler (0 bilinear, 1 SGSR), dynamic-res fps (0 off), its floor %. */
+    @JvmStatic external fun setGraphics(values: IntArray)
+    /** GPU milliseconds per frame from timer queries; negative when the driver has no timer. */
+    @JvmStatic external fun gpuMs(): Float
+    /** Dynamic resolution's current scale of the render resolution (1 = full). */
+    @JvmStatic external fun renderScale(): Float
     @JvmStatic external fun setPaused(paused: Boolean)
     @JvmStatic external fun setDebugFlags(flags: Int)
     /** 0 automatic (each biome's chance of rain or snow), 1 always clear, 2 always rain / snow. */

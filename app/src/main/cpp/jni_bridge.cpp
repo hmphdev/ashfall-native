@@ -3,6 +3,8 @@
 #include <android/asset_manager_jni.h>
 #include <jni.h>
 
+#include <algorithm>
+
 #include "engine/engine.h"
 
 namespace {
@@ -63,6 +65,30 @@ ASH_JNI(jfloat, stamina)(JNIEnv*, jclass) { return engine()->stamina(); }
 ASH_JNI(jfloat, worldTime)(JNIEnv*, jclass) { return engine()->worldTime(); }
 ASH_JNI(void, setWorldTime)(JNIEnv*, jclass, jfloat hours) { engine()->setWorldTime(hours); }
 ASH_JNI(void, setQuality)(JNIEnv*, jclass, jint level) { engine()->setQuality(level); }
+// Every graphics option: see NativeEngine.setGraphics for the order.
+ASH_JNI(void, setGraphics)(JNIEnv* env, jclass, jintArray values) {
+    const jsize n = values ? env->GetArrayLength(values) : 0;
+    if (n < 13) return;
+    jint v[13];
+    env->GetIntArrayRegion(values, 0, 13, v);
+    ash::Quality q;
+    q.shadowSize = v[0] >= 2048 ? 2048 : 1024;
+    q.shadowTaps = v[1] <= 0 ? 0 : v[1] >= 2 ? 4 : 1;
+    q.anisotropy = (float)std::max(1, v[2]);
+    q.normalMaps = v[3] != 0;
+    q.outlines = v[4] != 0;
+    q.grassFar = (float)std::max(8, v[5]);
+    q.clutterScale = std::max(25, v[6]) / 100.f;
+    q.fxaa = v[7] != 0;
+    q.shafts = v[8] != 0;
+    q.renderShort = std::max(0, v[9]);
+    q.upscaler = v[10] != 0 ? 1 : 0;
+    q.dynFps = std::max(0, v[11]);
+    q.dynMin = std::max(30, std::min(100, v[12])) / 100.f;
+    engine()->setGraphics(q);
+}
+ASH_JNI(jfloat, gpuMs)(JNIEnv*, jclass) { return engine()->gpuMs(); }
+ASH_JNI(jfloat, renderScale)(JNIEnv*, jclass) { return engine()->renderScale(); }
 ASH_JNI(void, setPaused)(JNIEnv*, jclass, jboolean paused) { engine()->setPaused(paused == JNI_TRUE); }
 ASH_JNI(void, setDebugFlags)(JNIEnv*, jclass, jint flags) { engine()->setDebugFlags(flags); }
 ASH_JNI(jint, stateFlags)(JNIEnv*, jclass) { return engine()->stateFlags(); }

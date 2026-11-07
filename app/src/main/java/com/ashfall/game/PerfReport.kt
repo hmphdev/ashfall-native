@@ -30,33 +30,37 @@ object PerfReport {
     )
 
     /** Runs the sweep; [onStep] gets a short progress label. Returns the report text. */
-    suspend fun run(context: Context, quality: Quality, setShortSide: (Int) -> Unit, onStep: (String) -> Unit): String {
+    suspend fun run(context: Context, graphics: GraphicsSettings, apply: (GraphicsSettings) -> Unit,
+                    onStep: (String) -> Unit): String {
         val rows = StringBuilder()
         for ((i, p) in probes.withIndex()) {
             onStep("PERF ${i + 1}/${probes.size}: ${p.label.ifEmpty { "baseline" }}")
             NativeEngine.setDebugFlags(p.flags)
-            setShortSide(p.shortSide ?: quality.maxShortSide)
+            apply(p.shortSide?.let { graphics.copy(resolution = it) } ?: graphics)
             delay(1500)  // settle (buffer resize, caches)
             val samples = mutableListOf<Float>()
             val cpu = mutableListOf<Float>()
+            val gpu = mutableListOf<Float>()
             val busy = mutableListOf<Int>()
             val clk = mutableListOf<Long>()
             repeat(8) {
                 delay(400)
                 samples += NativeEngine.fps()
                 cpu += NativeEngine.cpuMs()
+                NativeEngine.gpuMs().takeIf { it >= 0f }?.let { gpu += it }
                 readInt(GPU_BUSY)?.let { busy += it }
                 readLong(GPU_CLK)?.let { clk += it }
             }
             val avg = samples.average()
-            rows.append(String.format(Locale.US, "%-15s %5.1f fps %5.1f ms | cpu %4.1f ms  draws %4d | gpu %s busy %s\n",
-                p.label.ifEmpty { "baseline" }, avg, if (avg > 0) 1000 / avg else 0.0, cpu.average(),
+            rows.append(String.format(Locale.US, "%-15s %5.1f fps %5.1f ms | gpu %5s ms | cpu %4.1f ms  draws %4d | gpu %s busy %s\n",
+                p.label.ifEmpty { "baseline" }, avg, if (avg > 0) 1000 / avg else 0.0,
+                if (gpu.isEmpty()) "?" else String.format(Locale.US, "%.1f", gpu.average()), cpu.average(),
                 NativeEngine.drawCalls(),
                 if (clk.isEmpty()) "?MHz" else "${clk.average().toLong() / 1_000_000}MHz",
                 if (busy.isEmpty()) "?" else "${busy.average().toInt()}%"))
         }
         NativeEngine.setDebugFlags(0)
-        setShortSide(quality.maxShortSide)
+        apply(graphics)
 
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermal = if (Build.VERSION.SDK_INT >= 29) pm.currentThermalStatus.toString() else "n/a"
@@ -70,11 +74,12 @@ object PerfReport {
         val text = buildString {
             append("ASHFALL PERF REPORT  ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())}\n")
             append("device: ${Build.MANUFACTURER} ${Build.MODEL}  soc: $soc  android ${Build.VERSION.RELEASE}\n")
-            append("thermal status: $thermal  preset: ${quality.label}\n")
+            append("thermal status: $thermal  preset: ${graphics.label()}\n")
+            append("settings: $graphics\n")
             append(NativeEngine.info()).append("\n\n")
             append("gpu max clock: ${readLong(GPU_MAX)?.let { "${it / 1_000_000}MHz" } ?: "?"}  " +
                 "(? = not readable on this device)\n")
-            append("probe             fps   frame | cpu (submit)  draws | gpu clock  busy\n")
+            append("probe             fps   frame | gpu time (timer query) | cpu (submit)  draws | gpu clock  busy\n")
             append(rows).append("\n")
             append("---- log ----\n").append(log)
         }
