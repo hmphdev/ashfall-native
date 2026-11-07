@@ -131,7 +131,8 @@ data class CompassMark(val bearing: Float, val color: Color, val big: Boolean = 
  * heard about, home, and the places you know. Shows ±100° around where you face.
  */
 @Composable
-fun CompassStrip(yaw: Float, marks: List<CompassMark>, modifier: Modifier = Modifier) {
+fun CompassStrip(yawNow: () -> Float, marks: List<CompassMark>, modifier: Modifier = Modifier) {
+    // yaw is read inside the draw block, so turning only redraws the strip (no recomposition)
     val density = androidx.compose.ui.platform.LocalDensity.current
     val paint = remember {
         android.graphics.Paint().apply {
@@ -142,6 +143,7 @@ fun CompassStrip(yaw: Float, marks: List<CompassMark>, modifier: Modifier = Modi
     }
     androidx.compose.foundation.Canvas(modifier.width(300.dp).height(30.dp)) {
         val w = size.width
+        val yaw = yawNow()
         val cx = w / 2
         val span = (100.0 * Math.PI / 180.0).toFloat()
         fun x(rel: Float) = cx + rel / span * (w / 2)

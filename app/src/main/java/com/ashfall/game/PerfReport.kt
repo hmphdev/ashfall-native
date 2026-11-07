@@ -24,7 +24,7 @@ object PerfReport {
     private val probes = listOf(
         PerfProbe.OFF, PerfProbe.NO_FOLIAGE, PerfProbe.NO_OUTLINES, PerfProbe.NO_TERRAIN, PerfProbe.NO_CHARACTERS,
         PerfProbe.NO_SHADOWS, PerfProbe.NO_SPECULAR, PerfProbe.NO_POINT_LIGHTS, PerfProbe.ALL_FX,
-        PerfProbe.FLAT_SHADING, PerfProbe.NO_TONEMAP, PerfProbe.NO_SKY, PerfProbe.NO_SORT, PerfProbe.NO_PREPASS,
+        PerfProbe.FLAT_SHADING, PerfProbe.NO_TONEMAP, PerfProbe.NO_POST, PerfProbe.NO_SKY, PerfProbe.NO_SORT, PerfProbe.NO_PREPASS,
         PerfProbe.NO_WATER,
         PerfProbe.RES_540, PerfProbe.ALL_OFF, PerfProbe.OFF,  // baseline again: shows thermal drift
     )

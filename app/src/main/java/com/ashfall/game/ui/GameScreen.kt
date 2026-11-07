@@ -113,7 +113,15 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     var target by remember { mutableStateOf<TalkTarget?>(null) }
     var ride by remember { mutableStateOf("") }
     var place by remember { mutableStateOf(Place("", "", "")) }
-    var pose by remember { mutableStateOf(floatArrayOf(0f, 0f, 0f)) }
+    // The pose is pulled every frame, so it stays out of Compose state: storing a fresh array each
+    // frame recomposed this whole screen 60 times a second. Only what the UI shows is state: the
+    // heading (read in the compass's draw pass only), a 4 m cell for the compass marks, and the
+    // full pose while the map is open.
+    val pose = remember { FloatArray(3) }
+    val yaw = remember { mutableFloatStateOf(0f) }
+    var poseCellX by remember { mutableIntStateOf(0) }
+    var poseCellZ by remember { mutableIntStateOf(0) }
+    var mapPose by remember { mutableStateOf(floatArrayOf(0f, 0f, 0f)) }
     var notice by remember { mutableStateOf<String?>(null) }
     var reportStep by remember { mutableStateOf<String?>(null) }
     var hintVisible by remember { mutableStateOf(true) }
@@ -289,7 +297,11 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                     if (sprintOn && now - idleSince > 600_000_000L) sprintOn = false
                 } else idleSince = 0L
                 NativeEngine.setSprint(!blocked && (sprintOn || stick.overpush || keyboard.sprint))
-                pose = NativeEngine.pose()
+                NativeEngine.pose().copyInto(pose)
+                yaw.floatValue = pose[2]
+                poseCellX = pose[0].roundToInt() / 4
+                poseCellZ = pose[1].roundToInt() / 4
+                if (mapOpen) mapPose = pose.copyOf()
 
                 if (now - lastTalk > 250_000_000L) {
                     lastTalk = now
@@ -358,7 +370,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     }
 
     // compass marks: embers you've heard of, home, places you know nearby
-    val marks = remember(pose[0].roundToInt() / 4, pose[1].roundToInt() / 4, save.revealed, save.embers, save.sites.size, save.beacon) {
+    val marks = remember(poseCellX, poseCellZ, save.revealed, save.embers, save.sites.size, save.beacon) {
         val (x, z) = pose[0] to pose[1]
         val out = ArrayList<CompassMark>()
         for (s in landmarks.shrines)
@@ -401,7 +413,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             }
             // top centre: the compass, and where you are
             Column(Modifier.align(Alignment.TopCenter).padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                CompassStrip(pose[2], marks)
+                CompassStrip({ yaw.floatValue }, marks)
                 Spacer(Modifier.height(3.dp))
                 BasicText(listOf(place.label.uppercase(), clockText(clock)).filter { it.isNotBlank() }.joinToString("  ·  "),
                     style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.6f), fontSize = 9.sp,
@@ -410,7 +422,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             // top right: fps (tap: quality, long-press: perf probes), the map, notices
             Column(Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 12.dp), horizontalAlignment = Alignment.End) {
                 BasicText("MAP", style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.85f), fontSize = 10.sp),
-                    modifier = Modifier.background(Color(0x5508090B), RoundedCornerShape(3.dp)).clickable { mapOpen = true }
+                    modifier = Modifier.background(Color(0x5508090B), RoundedCornerShape(3.dp)).clickable { mapPose = pose.copyOf(); mapOpen = true }
                         .padding(horizontal = 12.dp, vertical = 8.dp))
                 Spacer(Modifier.height(8.dp))
                 StatsChip(
@@ -475,7 +487,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 journal(save, campaignStore.peopleMet())),
             MenuActions(
                 resume = { menuOpen = false },
-                map = { mapOpen = true },
+                map = { mapPose = pose.copyOf(); mapOpen = true },
                 weather = { weather = weather.next(); prefs.weather = weather },
                 sound = { sound = !sound; prefs.sound = sound },
                 quality = { quality = quality.next() },
@@ -498,7 +510,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 },
             ),
         )
-        if (mapOpen) MapScreen(save, landmarks, pose[0], pose[1], pose[2], onTravel = ::travel, onClose = { mapOpen = false })
+        if (mapOpen) MapScreen(save, landmarks, mapPose[0], mapPose[1], mapPose[2], onTravel = ::travel, onClose = { mapOpen = false })
         AnimatedVisibility(
             visible = showTitle,
             enter = fadeIn(tween(0)),

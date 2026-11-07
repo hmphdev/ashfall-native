@@ -167,6 +167,7 @@ private:
     float nearReqX_ = 0, nearReqZ_ = 0, nearAtX_ = 1e9f, nearAtZ_ = 1e9f;
     uint32_t nearReqGen_ = 0;
     std::unique_ptr<MeshBuilder> nearBuild_;
+    std::vector<World::Cell> nearBuildCells_;  // nearBuild_ already sorted into cells (on the near thread)
     uint32_t nearBuildGen_ = 0;
     void nearWorker();
     std::atomic<bool> loadStarted_{false};

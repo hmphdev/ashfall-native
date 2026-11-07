@@ -48,7 +48,9 @@ class TalkController(
     var bark: Pair<String, String>? by mutableStateOf(null)
         private set
 
-    private var target: TalkTarget? = null
+    // State, not a plain field: `open` is read by the UI, which used to notice the change only
+    // because the whole game screen recomposed every frame.
+    private var target: TalkTarget? by mutableStateOf(null)
     private var rumour = ""
     private var replyJob: Job? = null
     private var barkJob: Job? = null

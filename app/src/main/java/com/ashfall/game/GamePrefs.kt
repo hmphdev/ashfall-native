@@ -100,6 +100,7 @@ enum class PerfProbe(val label: String, val flags: Int, val samples: Int? = null
     NO_PREPASS("−foliage prepass", 65536),
     NO_WATER("−water", 131072),
     NO_TONEMAP("−tonemap", 262144),
+    NO_POST("−fxaa/shafts", 524288),
     RES_630("630p", 0, shortSide = 630),
     RES_540("540p", 0, shortSide = 540),
     MSAA_OFF("MSAA off", 0, 0),

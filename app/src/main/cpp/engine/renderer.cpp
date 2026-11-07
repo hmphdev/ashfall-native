@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <string>
 
 #include "shaders.h"
@@ -81,8 +82,9 @@ Renderer::Batch Renderer::uploadMesh(const MeshBuilder& mb) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b.ibo);
     // 16-bit indices whenever they fit: half the index bandwidth
     if (mb.verts.size() <= 65535) {
-        std::vector<uint16_t> small(mb.idx.begin(), mb.idx.end());
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, small.size() * 2, small.data(), GL_STATIC_DRAW);
+        // one reused scratch buffer: a chunk upload is a dozen meshes, two chunks a frame
+        idx16_.assign(mb.idx.begin(), mb.idx.end());
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx16_.size() * 2, idx16_.data(), GL_STATIC_DRAW);
         b.indexType = GL_UNSIGNED_SHORT;
     } else {
         glBufferData(GL_ELEMENT_ARRAY_BUFFER, mb.idx.size() * 4, mb.idx.data(), GL_STATIC_DRAW);
@@ -148,6 +150,10 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     const char* ext = (const char*)glGetString(GL_EXTENSIONS);
     hasAniso_ = ext && std::string(ext).find("GL_EXT_texture_filter_anisotropic") != std::string::npos;
     glGetIntegerv(GL_SAMPLES, &samples_);
+    {
+        const char* r = (const char*)glGetString(GL_RENDERER);
+        isMali_ = r && std::string(r).find("Mali") != std::string::npos;
+    }
     ASH_LOGI("GL: %s | %s | samples=%d aniso=%d", (const char*)glGetString(GL_RENDERER),
              (const char*)glGetString(GL_VERSION), samples_, hasAniso_ ? 1 : 0);
 
@@ -363,13 +369,13 @@ void Renderer::clearChunks() {
     shadowDirty_ = true;
 }
 
-void Renderer::setNearGrass(MeshBuilder& mb) {
+void Renderer::setNearGrass(MeshBuilder& mb, std::vector<World::Cell>&& cells) {
     freeBatch(nearGrass_);
     nearCells_.clear();
     if (mb.idx.empty()) return;
-    // One disc, but only a wedge of it is on screen: sorting the tufts into 4 m cells lets the
-    // frustum test drop the grass behind the player instead of vertex-shading and binning it.
-    World::sortCells(mb, nearCells_, 4.f);
+    // One disc, but only a wedge of it is on screen: the tufts come sorted into 4 m cells so the
+    // frustum test drops the grass behind the player instead of vertex-shading and binning it.
+    nearCells_ = std::move(cells);
     nearGrass_ = uploadMesh(mb);
 }
 
@@ -539,16 +545,14 @@ void Renderer::streamTails(const FrameParams& f) {
     const auto& i = *f.tailIdx;
     glBindVertexArray(tails_.vao);
     glBindBuffer(GL_ARRAY_BUFFER, tails_.vbo);
-    if (v.size() > tailVCap_) {
-        tailVCap_ = v.size() + v.size() / 2;
-        glBufferData(GL_ARRAY_BUFFER, tailVCap_ * sizeof(Vertex), nullptr, GL_STREAM_DRAW);
-    }
+    // Orphan every frame, not only on growth: rewriting a buffer the previous frame's draw still
+    // reads makes Mali/Adreno either stall the CPU or copy the whole buffer behind our back.
+    if (v.size() > tailVCap_) tailVCap_ = v.size() + v.size() / 2;
+    glBufferData(GL_ARRAY_BUFFER, tailVCap_ * sizeof(Vertex), nullptr, GL_STREAM_DRAW);
     glBufferSubData(GL_ARRAY_BUFFER, 0, v.size() * sizeof(Vertex), v.data());
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, tails_.ibo);
-    if (i.size() > tailICap_) {
-        tailICap_ = i.size() + i.size() / 2;
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, tailICap_ * 4, nullptr, GL_STREAM_DRAW);
-    }
+    if (i.size() > tailICap_) tailICap_ = i.size() + i.size() / 2;
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, tailICap_ * 4, nullptr, GL_STREAM_DRAW);
     glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, i.size() * 4, i.data());
     glBindVertexArray(0);
     tails_.count = (GLsizei)i.size();
@@ -631,11 +635,17 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     if (!b.count) return;
     const int before = tris_;
     struct Tally { Renderer& r; const Batch& b; int before; ~Tally() {
+        // which member of a ChunkGpu this batch is: chunks_ is one array, so it's address arithmetic
+        // (it used to scan every chunk on each of the few hundred drawCells calls per frame)
         int cat = 7;
-        for (const auto& c : r.chunks_) {
-            if (&b == &c.opaque) cat = 0; else if (&b == &c.clutter) cat = 1; else if (&b == &c.terrain) cat = 2;
-            else if (&b == &c.foliage) cat = 3; else if (&b == &c.clutterCut) cat = 4; else if (&b == &c.grass || &b == &c.blades) cat = 5;
-            if (cat != 7) break;
+        const char* p = reinterpret_cast<const char*>(&b);
+        const char* base = reinterpret_cast<const char*>(r.chunks_.data());
+        if (!r.chunks_.empty() && p >= base && p < base + r.chunks_.size() * sizeof(ChunkGpu)) {
+            const size_t off = (size_t)(p - base) % sizeof(ChunkGpu);
+            if (off == offsetof(ChunkGpu, opaque)) cat = 0; else if (off == offsetof(ChunkGpu, clutter)) cat = 1;
+            else if (off == offsetof(ChunkGpu, terrain)) cat = 2; else if (off == offsetof(ChunkGpu, foliage)) cat = 3;
+            else if (off == offsetof(ChunkGpu, clutterCut)) cat = 4;
+            else if (off == offsetof(ChunkGpu, grass) || off == offsetof(ChunkGpu, blades)) cat = 5;
         }
         r.catTris[cat] += r.tris_ - before;
     } } tally{*this, b, before};
@@ -693,7 +703,9 @@ void Renderer::makeSceneTarget() {
     }
     glGenTextures(1, &sceneTex_);
     glBindTexture(GL_TEXTURE_2D, sceneTex_);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width_, height_, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    // immutable storage: Mali (and newer Adreno) only compress render targets reliably (AFBC/UBWC)
+    // when the format and size can never change, and this one is written and read every frame
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, width_, height_);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -716,11 +728,31 @@ void Renderer::makeSceneTarget() {
 }
 
 void Renderer::drawFxaa() {
+    if (!sceneFbo_) return;  // no offscreen target: the scene is already in the window
     glBindFramebuffer(GL_FRAMEBUFFER, target_);
     glViewport(0, 0, width_, height_);
+    // The fullscreen triangle overwrites every pixel, and the window's depth/stencil are never used
+    // since the scene moved offscreen. Without this a tile GPU loads the old colour, depth and
+    // stencil from memory before drawing (the scene's full clear used to cover the window; it now
+    // clears the offscreen target instead). With a leftover MSAA surface that load is per sample.
+    if (target_ == 0) {
+        const GLenum all[3] = {GL_COLOR, GL_DEPTH, GL_STENCIL};
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 3, all);
+    } else {
+        const GLenum all[2] = {GL_COLOR_ATTACHMENT0, GL_DEPTH_STENCIL_ATTACHMENT};
+        glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, all);
+    }
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_BLEND);
+    if (debug_ & DBG_NO_POST) {  // probe: what the fullscreen pass costs (a blit is near free)
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, sceneFbo_);
+        glBlitFramebuffer(0, 0, width_, height_, 0, 0, width_, height_, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER, target_);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_CULL_FACE);
+        return;
+    }
     glUseProgram(fxaaProg_);
     litCur_ = -1;
     glActiveTexture(GL_TEXTURE0);
@@ -750,6 +782,12 @@ void Renderer::drawFxaa() {
     glBindVertexArray(fxaaVao_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindVertexArray(0);
+    {  // and nothing but the colour needs to be written back
+        const GLenum ds[2] = {GL_DEPTH, GL_STENCIL};
+        const GLenum dsFbo[1] = {GL_DEPTH_STENCIL_ATTACHMENT};
+        if (target_ == 0) glInvalidateFramebuffer(GL_FRAMEBUFFER, 2, ds);
+        else glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, dsFbo);
+    }
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
 }
@@ -997,11 +1035,18 @@ void Renderer::render(const FrameParams& f) {
         setFade(0.f, 0.f);
     };
     if (f.debug & DBG_NO_FOLIAGE) {
-    } else if (samples_ > 1) {
+    } else if (samples_ > 1 && !sceneFbo_) {
+        // Alpha-to-coverage only works on a multisampled target. samples_ is the window's, but the
+        // scene goes to the single-sample FXAA target, where A2C does nothing and the cards would
+        // draw as solid quads. So an MSAA window (an MSAA probe, or a sample count saved by an
+        // older build) takes the prepass path like everyone else.
         glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
         cutouts(1);
         glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-    } else if (f.debug & DBG_NO_PREPASS) {
+    } else if (((f.debug & DBG_NO_PREPASS) != 0) != isMali_) {
+        // Plain alpha test. On Mali this is the default (the probe then turns the prepass on): its
+        // hidden-surface removal already culls stacked cards, so a prepass only doubles the vertex
+        // and tiling work, which is the weak side of a G52. Same pixels either way.
         cutouts(2);
     } else {
         // depth first with a one-fetch shader, then shade only the surviving front layer once

@@ -5,6 +5,12 @@
 #include <cstdio>
 #include <set>
 
+#ifdef __linux__  // Android included
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 namespace ash {
 
 namespace {
@@ -21,6 +27,16 @@ const float kFullLod = 40.f;
 const float kFullKeep = 52.f;
 const float kNearLod = 80.f;
 const float kNearKeep = 100.f;
+
+// Background builders run below the GL thread. On Linux/Android nice is per thread. With four
+// chunk builders and the grass thread at the same priority as rendering, a 4-8 core phone hands
+// the render thread a little core (or none) whenever you walk, and the frame rate dips while
+// chunks stream in. Lower priority only matters under contention: idle cores still build at full speed.
+void lowerThreadPriority() {
+#ifdef __linux__
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+#endif
+}
 
 // Roles that look right pacing a street or yard while you are too far away to talk to them.
 bool streetWalker(const std::string& role) {
@@ -54,6 +70,7 @@ Engine::~Engine() {
 }
 
 void Engine::nearWorker() {
+    lowerThreadPriority();
     for (;;) {
         float x, z;
         uint32_t gid;
@@ -71,9 +88,14 @@ void Engine::nearWorker() {
         // so a cell must hold the same tuft every rebuild. A position-dependent seed re-rolled all
         // ~2k near tufts on every step, which reads as the whole field flickering.
         buildGrassRing(*g, meshes_, x, z, 12.f, g->seed(), *mb);
+        // Sort into 4 m cells here: done on the GL thread it was a stable sort of the whole ring
+        // (tens of thousands of triangles) every 1.5 m walked, a hitch several times a second.
+        std::vector<World::Cell> cells;
+        World::sortCells(*mb, cells, 4.f);
         std::lock_guard<std::mutex> lock(nearMutex_);
         if (nearQuit_) return;
         nearBuild_ = std::move(mb);
+        nearBuildCells_ = std::move(cells);
         nearBuildGen_ = gid;
     }
 }
@@ -152,6 +174,7 @@ void Engine::restorePose(float x, float z, float yaw) {
 // ---------------------------------------------------------------- streaming
 
 void Engine::worker() {
+    lowerThreadPriority();
     for (;;) {
         Job job;
         std::shared_ptr<const WorldGen> g;
@@ -327,11 +350,15 @@ void Engine::stream(bool all) {
     // dense grass ring: install a finished build, then ask for a new one every few metres walked
     {
         std::unique_ptr<MeshBuilder> ring;
+        std::vector<World::Cell> ringCells;
         {
             std::lock_guard<std::mutex> lock(nearMutex_);
-            if (nearBuild_ && nearBuildGen_ == gid) ring = std::move(nearBuild_);
+            if (nearBuild_ && nearBuildGen_ == gid) {
+                ring = std::move(nearBuild_);
+                ringCells = std::move(nearBuildCells_);
+            }
         }
-        if (ring && glReady_) renderer_.setNearGrass(*ring);
+        if (ring && glReady_) renderer_.setNearGrass(*ring, std::move(ringCells));
     }
     // Rebuild every 1.5 m, not every 3.5: each rebuild adds the crescent of cells that was outside
     // the old disc, and the density taper only makes that crescent sparse where it is thin. At

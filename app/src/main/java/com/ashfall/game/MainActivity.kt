@@ -28,6 +28,11 @@ class MainActivity : ComponentActivity() {
         NativeEngine.setAssetManager(applicationContext.assets)
         NativeEngine.preload()  // read the packs while Compose builds the UI
         val prefs = GamePrefs(this)
+        // A sample count that isn't the preset's is an MSAA probe, which only lives across its own
+        // recreate(). On a cold start it's a leftover (or a value saved before FXAA replaced surface
+        // MSAA), and it left the window multisampled for nothing: the scene is drawn offscreen.
+        if (savedInstanceState == null && prefs.surfaceSamples != prefs.quality.msaaSamples)
+            prefs.surfaceSamples = prefs.quality.msaaSamples
         // the world: the saved one (seed and where you stood), or a brand new one
         val saves = SaveStore(this)
         val save = saves.load() ?: SaveState.newWorld().also { saves.save(it) }

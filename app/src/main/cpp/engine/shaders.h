@@ -257,7 +257,10 @@ vec3 perturb(vec3 N, vec2 nxy, highp vec2 uv) {
 }
 
 void main() {
-    vec4 tex = uPush > 0.5 ? vec4(1.0) : texture(uTex, vUVL);
+    // Terrain blends its four layers below, so the single base fetch here was pure waste on the
+    // largest surface in the frame. uMode is a compile-time define, so mode 5 drops it entirely.
+    vec4 tex = vec4(1.0);
+    if (uMode != 5 && uPush < 0.5) tex = texture(uTex, vUVL);
     float alpha = tex.a;
     if (uMode == 2 && alpha < 0.5) discard;
     if (uMode == 3) alpha = vCol.a;
@@ -455,19 +458,21 @@ void main() {
 // this is one cheap pass over an already tonemapped buffer. Screen-space sun shafts ride along in
 // the same pass: they read the scene, so a tree or a hill crossing the sun cuts them off for free.
 inline const char* kFxaaFS = R"(#version 300 es
-precision highp float;
+// Colour maths in mediump (fp16 runs at twice the rate on Adreno/Mali and is far finer than the
+// 8-bit target); only the texture coordinates need highp, so taps land on exactly the same texels.
+precision mediump float;
 uniform sampler2D uScene;
-uniform vec2 uTexel;
-uniform vec2 uSunUV;     // sun position in screen uv (may be outside 0..1)
+uniform highp vec2 uTexel;
+uniform highp vec2 uSunUV;     // sun position in screen uv (may be outside 0..1)
 uniform vec3 uRayCol;    // sun colour, already scaled by intensity
 uniform float uRays;     // 0 when the sun is behind the camera
 out vec4 oColor;
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
-vec3 godRays(vec2 uv) {
+vec3 godRays(highp vec2 uv) {
     if (uRays <= 0.0) return vec3(0.0);
-    vec2 delta = (uSunUV - uv) * (0.9 / 6.0);
-    vec2 p = uv;
+    highp vec2 delta = (uSunUV - uv) * (0.9 / 6.0);
+    highp vec2 p = uv;
     vec3 acc = vec3(0.0);
     float w = 1.0;
     for (int i = 0; i < 6; ++i) {
@@ -480,7 +485,7 @@ vec3 godRays(vec2 uv) {
 }
 
 void main() {
-    vec2 uv = gl_FragCoord.xy * uTexel;
+    highp vec2 uv = gl_FragCoord.xy * uTexel;
     vec3 m  = texture(uScene, uv).rgb;
     vec3 nw = texture(uScene, uv + vec2(-1.0, -1.0) * uTexel).rgb;
     vec3 ne = texture(uScene, uv + vec2( 1.0, -1.0) * uTexel).rgb;
@@ -495,10 +500,10 @@ void main() {
     }
     vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
     float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
-    dir = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.0), vec2(8.0)) * uTexel;
-    vec3 a = 0.5 * (texture(uScene, uv + dir * (1.0 / 3.0 - 0.5)).rgb +
-                    texture(uScene, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
-    vec3 b = a * 0.5 + 0.25 * (texture(uScene, uv - dir * 0.5).rgb + texture(uScene, uv + dir * 0.5).rgb);
+    highp vec2 d = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.0), vec2(8.0)) * uTexel;
+    vec3 a = 0.5 * (texture(uScene, uv + d * (1.0 / 3.0 - 0.5)).rgb +
+                    texture(uScene, uv + d * (2.0 / 3.0 - 0.5)).rgb);
+    vec3 b = a * 0.5 + 0.25 * (texture(uScene, uv - d * 0.5).rgb + texture(uScene, uv + d * 0.5).rgb);
     float lB = luma(b);
     vec3 outc = (lB < lMin || lB > lMax) ? a : b;
     oColor = vec4(outc + godRays(uv) * uRayCol, 1.0);
@@ -747,8 +752,9 @@ void main() {
 
     vec3 R = reflect(-V, N);
     R.y = abs(R.y);
-    highp float el = asin(clamp(R.y, 0.0, 1.0));
-    el -= uSkyLift * cos(el);
+    highp float ry = clamp(R.y, 0.0, 1.0);
+    highp float el = asin(ry);
+    el -= uSkyLift * sqrt(1.0 - ry * ry);  // cos(asin(y)), without the second transcendental
     highp float su = atan(R.z, R.x) * 0.15915494 + 0.5 + uSkyRot;
     vec3 sky = texture(uSky, vec2(su, 0.5 - el * 0.31830989)).rgb * uSkyScale;
     if (uOvercast.a > 0.0) sky = mix(sky, uOvercast.rgb * 0.8, uOvercast.a * 0.85);

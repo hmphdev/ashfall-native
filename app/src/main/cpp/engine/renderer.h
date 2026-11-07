@@ -52,6 +52,7 @@ enum DebugFlags : int {
     DBG_NO_PREPASS = 65536,  // foliage without its depth prepass (every stacked card fully shaded)
     DBG_NO_WATER = 131072,   // skip lakes and rivers
     DBG_NO_TONEMAP = 262144, // lit shader: skip vignette, grade and ACES (straight sqrt encode)
+    DBG_NO_POST = 524288,    // copy the scene to the window instead of the FXAA + sun shaft pass
 };
 
 // The full characters are ~35k triangles: worth it face to face (talking happens within ~4 m), not
@@ -131,7 +132,8 @@ public:
     void removeChunk(const World& w);
     void clearChunks();
     // Dense player-centred grass ring, drawn opaque with the blade batches (see buildGrassRing).
-    void setNearGrass(MeshBuilder& mb);
+    // `cells` are mb sorted by World::sortCells (4 m); the caller does that off the GL thread.
+    void setNearGrass(MeshBuilder& mb, std::vector<World::Cell>&& cells);
     // Uploads the riding horse once; the engine places it every frame through FrameParams::mountModel.
     void setMount(const MeshBuilder& mb);
     void resize(int w, int h);
@@ -165,6 +167,7 @@ private:
     Batch nearGrass_;                  // player-centred dense grass ring
     Batch mount_;                      // the riding horse
     std::vector<World::Cell> nearCells_;
+    std::vector<uint16_t> idx16_;      // uploadMesh scratch (16-bit index copy)
     static constexpr int kLitModes = 9;
     LitProgram litVar_[kLitModes];
     int litCur_ = -1;
@@ -267,6 +270,7 @@ private:
 
     int width_ = 1, height_ = 1, samples_ = 0;
     bool hasAniso_ = false;
+    bool isMali_ = false;  // foliage: alpha test instead of the depth prepass (see render)
     GLuint target_ = 0;
 
     // FXAA: the scene renders to this buffer, then one fullscreen pass blends it into target_.

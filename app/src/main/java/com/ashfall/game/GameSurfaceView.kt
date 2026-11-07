@@ -3,6 +3,9 @@ package com.ashfall.game
 import android.annotation.SuppressLint
 import android.content.Context
 import android.opengl.GLSurfaceView
+import android.os.Build
+import android.os.PerformanceHintManager
+import android.os.Process
 import android.util.Log
 import javax.microedition.khronos.egl.EGL10
 import javax.microedition.khronos.egl.EGLConfig
@@ -23,6 +26,7 @@ class GameSurfaceView(context: Context, msaaSamples: Int = 0) : GLSurfaceView(co
     private var viewW = 0
     private var viewH = 0
     private var maxShortSide = 720
+    private var hint: Any? = null  // PerformanceHintManager.Session on API 31+ (typed loosely for minSdk 26)
 
     init {
         setEGLContextClientVersion(3)
@@ -30,6 +34,19 @@ class GameSurfaceView(context: Context, msaaSamples: Int = 0) : GLSurfaceView(co
         preserveEGLContextOnPause = true
         setRenderer(object : Renderer {
             override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+                // The render thread is the frame. Phones like the Redmi 12C have two fast cores and six
+                // slow ones; a display-priority thread is what the scheduler keeps on a fast one.
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+                // Android 12+: tell the CPU governor how long frames take against a 60 fps budget, so it
+                // raises the clocks before we drop frames instead of after (MediaTek ramps slowly).
+                // (a new session each time: the GL thread can be a new thread after the view is re-attached)
+                if (Build.VERSION.SDK_INT >= 31) {
+                    (hint as? PerformanceHintManager.Session)?.let { runCatching { it.close() } }
+                    hint = runCatching {
+                        context.getSystemService(PerformanceHintManager::class.java)
+                            ?.createHintSession(intArrayOf(Process.myTid()), 16_666_667L)
+                    }.getOrNull()
+                }
                 if (!NativeEngine.onSurfaceCreated()) Log.e(TAG, "native renderer failed to initialise")
             }
 
@@ -38,7 +55,11 @@ class GameSurfaceView(context: Context, msaaSamples: Int = 0) : GLSurfaceView(co
             }
 
             override fun onDrawFrame(gl: GL10?) {
+                val t0 = System.nanoTime()
                 NativeEngine.onDrawFrame()
+                if (Build.VERSION.SDK_INT >= 31) (hint as? PerformanceHintManager.Session)?.let { s ->
+                    runCatching { s.reportActualWorkDuration(maxOf(1L, System.nanoTime() - t0)) }
+                }
             }
         })
         renderMode = RENDERMODE_CONTINUOUSLY
