@@ -168,7 +168,12 @@ private:
     Batch mount_;                      // the riding horse
     std::vector<World::Cell> nearCells_;
     std::vector<uint16_t> idx16_;      // uploadMesh scratch (16-bit index copy)
-    static constexpr int kLitModes = 9;
+    // modes 0-8 (see the lit shader) plus kBladeMode: mode 0 compiled for the grass blades only
+    static constexpr int kBladeMode = 9;
+    static constexpr int kLitModes = 10;
+    bool buildLit(int debug);
+    int litDebug_ = 0, litShadowTaps_ = -1;
+    bool litNormalMaps_ = false;
     LitProgram litVar_[kLitModes];
     int litCur_ = -1;
     unsigned frameNo_ = 0, litStamp_[kLitModes] = {};

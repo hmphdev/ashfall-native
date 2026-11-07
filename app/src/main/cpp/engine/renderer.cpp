@@ -141,28 +141,22 @@ void Renderer::freeBatch(Batch& b) {
     b = Batch{};
 }
 
-bool Renderer::init(const TexturePak& tex, const Quality& q) {
-    quality_ = q;
-    chunks_.clear();
-    skies_.clear();
-    shadowTex_ = shadowFbo_ = 0;
-    shadowDirty_ = true;
-    const char* ext = (const char*)glGetString(GL_EXTENSIONS);
-    hasAniso_ = ext && std::string(ext).find("GL_EXT_texture_filter_anisotropic") != std::string::npos;
-    glGetIntegerv(GL_SAMPLES, &samples_);
-    {
-        const char* r = (const char*)glGetString(GL_RENDERER);
-        isMali_ = r && std::string(r).find("Mali") != std::string::npos;
-    }
-    ASH_LOGI("GL: %s | %s | samples=%d aniso=%d", (const char*)glGetString(GL_RENDERER),
-             (const char*)glGetString(GL_VERSION), samples_, hasAniso_ ? 1 : 0);
-
-    // ---- programs ----
+// The lit programs: one per mode (+ the blade program), each specialised at compile time on the
+// preset (shadow taps, normal maps) and the perf probe bits. Rebuilt when either changes.
+bool Renderer::buildLit(int debug) {
+    for (auto& lp : litVar_)
+        if (lp.id) glDeleteProgram(lp.id), lp.id = 0;
     std::string fsHead = shaders::kLitFSHead;
     const size_t afterVersion = fsHead.find('\n') + 1;
     for (int m = 0; m < kLitModes; ++m) {
         std::string fs = fsHead;
-        fs.insert(afterVersion, "#define FIXED_MODE " + std::to_string(m) + "\n");
+        const bool blade = m == kBladeMode;
+        std::string defs = "#define FIXED_MODE " + std::to_string(blade ? 0 : m) + "\n";
+        defs += std::string("#define FIXED_PUSH ") + (blade ? "1.0" : "0.0") + "\n";
+        defs += "#define FIXED_DEBUG " + std::to_string(debug) + "\n";
+        defs += "#define Q_SHADOW_TAPS " + std::to_string(quality_.shadowTaps >= 2 ? 4 : 1) + "\n";
+        defs += std::string("#define Q_NORMAL_MAP ") + (quality_.normalMaps ? "1" : "0") + "\n";
+        fs.insert(afterVersion, defs);
         LitProgram& lp = litVar_[m];
         lp.id = linkProgram(shaders::kLitVS, fs + shaders::kFinalize + shaders::kLitFSBody);
         if (!lp.id) return false;
@@ -183,6 +177,31 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     }
     lit_ = litVar_[0];
     litCur_ = -1;
+    litDebug_ = debug;
+    litShadowTaps_ = quality_.shadowTaps;
+    litNormalMaps_ = quality_.normalMaps;
+    return true;
+}
+
+bool Renderer::init(const TexturePak& tex, const Quality& q) {
+    quality_ = q;
+    chunks_.clear();
+    skies_.clear();
+    shadowTex_ = shadowFbo_ = 0;
+    shadowDirty_ = true;
+    const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+    hasAniso_ = ext && std::string(ext).find("GL_EXT_texture_filter_anisotropic") != std::string::npos;
+    glGetIntegerv(GL_SAMPLES, &samples_);
+    {
+        const char* r = (const char*)glGetString(GL_RENDERER);
+        isMali_ = r && std::string(r).find("Mali") != std::string::npos;
+    }
+    ASH_LOGI("GL: %s | %s | samples=%d aniso=%d", (const char*)glGetString(GL_RENDERER),
+             (const char*)glGetString(GL_VERSION), samples_, hasAniso_ ? 1 : 0);
+
+    // ---- programs ---- (ids from a previous GL context mean nothing in this one)
+    for (auto& lp : litVar_) lp.id = 0;
+    if (!buildLit(0)) return false;
     shadowProg_ = linkProgram(shaders::kShadowVS, shaders::kShadowFS);
     shadowCutProg_ = linkProgram(shaders::kShadowVS, shaders::kShadowCutFS);
     skyProg_ = linkProgram(shaders::kSkyVS, std::string(shaders::kSkyFSHead) + shaders::kFinalize + shaders::kSkyFSBody);
@@ -398,6 +417,7 @@ void Renderer::freeChunk(ChunkGpu& c) {
 void Renderer::setQuality(const Quality& q) {
     bool rebuild = q.shadowSize != quality_.shadowSize;
     quality_ = q;
+    if (litVar_[0].id && (q.shadowTaps != litShadowTaps_ || q.normalMaps != litNormalMaps_)) buildLit(litDebug_);
     if (hasAniso_) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
         glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::max(1.f, q.anisotropy));
@@ -898,6 +918,7 @@ void Renderer::render(const FrameParams& f) {
     shadowTris_ = 0;
     for (int& c : catTris) c = 0;
     debug_ = f.debug;
+    if (f.debug != litDebug_) buildLit(f.debug);  // probes are baked into the lit programs
     lighting(f.atmos);
     const Atmosphere& atm = atmos_;
     const Mat4 viewProj = f.proj * f.view;
@@ -1014,11 +1035,11 @@ void Renderer::render(const FrameParams& f) {
         setFade(lod, 1.f);
         setPush(1.f);  // blades part around the player
         glUniform1i(lit_.normalMap, 0);  // blades use the flat layer: it has no usable normal map
-        if (nearGrass_.count) drawCells(nearGrass_, nearCells_, 0, 0.f, false);
+        if (nearGrass_.count) drawCells(nearGrass_, nearCells_, kBladeMode, 0.f, false);
         const float grassFar = quality_.grassFar * lod;
         for (auto* c : order_)
             if (c->dist < grassFar)
-                drawCells(c->blades, c->w->bladeCells, 0, grassFar, c->dist <= kShadowCull);
+                drawCells(c->blades, c->w->bladeCells, kBladeMode, grassFar, c->dist <= kShadowCull);
         glUniform1i(lit_.normalMap, quality_.normalMaps ? 1 : 0);
         setPush(0.f);
         setFade(0.f, 0.f);

@@ -170,7 +170,20 @@ uniform sampler2DArray uTex;   // sRGB albedo, alpha = roughness (opaque) or cov
 uniform sampler2DArray uNrm;   // RG = tangent-space normal xy
 uniform sampler2DShadow uShadow;
 uniform highp vec3 uCam;
+// Compile-time switches (set per program by Renderer::buildLit). A switch that is a uniform still
+// costs registers for its unused side, and Mali/Adreno size every thread for the worst path, so
+// fewer pixels run at once. As defines, the dead side folds away and the rest is the same maths.
+#ifdef FIXED_PUSH
+#define uPush FIXED_PUSH       // 1.0 only in the blade program
+#else
 uniform highp float uPush;     // > 0.5: blade draw, albedo is the vertex ramp (no texture)
+#endif
+#ifndef Q_SHADOW_TAPS
+#define Q_SHADOW_TAPS 4        // the preset's tap count (1 or 4)
+#endif
+#ifndef Q_NORMAL_MAP
+#define Q_NORMAL_MAP 1         // 0: the preset has normal maps off
+#endif
 uniform vec3 uSunDir;
 uniform vec3 uSunCol;
 uniform vec3 uHemiSky;
@@ -195,7 +208,11 @@ uniform int uMode;
 uniform float uToon; // 0 = smooth (PBR-ish) lighting, 1 = anime cel lighting
 uniform float uFxAlpha;
 uniform highp float uTime;   // same world clock as the vertex stage: ground waves must match blade sway
+#ifdef FIXED_DEBUG
+#define uDebug FIXED_DEBUG  // the perf probe bits, baked in (the programs are rebuilt when they change)
+#else
 uniform highp int uDebug;   // highp: the probe bits go past 16 bits, where mediump ints are not guaranteed
+#endif
 uniform int uShadowTaps;
 uniform int uNormalMap;
 // Terrain: up to four ground layers per chunk. Weights per vertex: layer 0 in colour alpha, 1 in the
@@ -216,7 +233,7 @@ const float PI = 3.14159265;
 float shadowAt(highp vec3 s) {
     if (uShadowTaps < 1) return 1.0;  // far chunk: the haze has already faded shadows to nothing
     if (s.x <= 0.0 || s.x >= 1.0 || s.y <= 0.0 || s.y >= 1.0 || s.z >= 1.0) return 1.0;
-    if ((uDebug & 128) != 0 || uShadowTaps < 2) return texture(uShadow, s);
+    if ((uDebug & 128) != 0 || uShadowTaps < 2 || Q_SHADOW_TAPS < 2) return texture(uShadow, s);
     highp float o = uShadowTexel * 0.85;
     float sum = texture(uShadow, vec3(s.xy + vec2(-o, -o), s.z))
               + texture(uShadow, vec3(s.xy + vec2( o, -o), s.z))
@@ -296,7 +313,7 @@ void main() {
     vec3 albedo;
     float rough;
     vec2 nxy = vec2(0.0);
-    bool useNm = uNormalMap == 1 && dist < 45.0;
+    bool useNm = Q_NORMAL_MAP == 1 && uNormalMap == 1 && dist < 45.0;
     vec3 glow = vec3(0.0);
     if (uMode == 5) {
         highp vec2 uvw = vUVL.xy;
