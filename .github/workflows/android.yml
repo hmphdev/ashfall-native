@@ -24,6 +24,8 @@ jobs:
 
   apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write  # create the rolling per-branch release below
     steps:
       - uses: actions/checkout@v4
         with:
@@ -79,16 +81,27 @@ jobs:
       - if: github.ref == 'refs/heads/main'
         run: ./gradlew --no-daemon :app:assembleRelease
 
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: ashfall-debug
-          path: app/build/outputs/apk/debug/*.apk
-          retention-days: 30
+      # Actions artifacts share a 500 MB account-wide quota, which this repo blows through in a
+      # day of grass pushes. Release assets do not count against it, so branch pushes publish
+      # here instead: one rolling tag per branch, clobbered on every push.
+      - name: Publish debug APK
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="ci-${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" --title "CI ${GITHUB_REF_NAME}" \
+              --notes "Automatic build of ${GITHUB_SHA}."
+          gh release upload "$tag" app/build/outputs/apk/debug/*.apk --clobber
 
-      - uses: actions/upload-artifact@v4
-        if: github.ref == 'refs/heads/main'
-        with:
-          name: ashfall-release
-          path: app/build/outputs/apk/release/*.apk
-          retention-days: 30
+      - name: Publish release APK
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="ci-${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" --title "CI ${GITHUB_REF_NAME}" \
+              --notes "Automatic build of ${GITHUB_SHA}."
+          gh release upload "$tag" app/build/outputs/apk/release/*.apk --clobber
