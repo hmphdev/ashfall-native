@@ -161,6 +161,7 @@ private:
     struct ChunkGpu {
         const World* w = nullptr;
         Batch opaque, foliage, grass, blades, clutter, clutterCut, terrain, water, decals, characters, halos, pools;
+        bool terrainMatte = false;  // all four ground layers are rough: the terrain can't reach specular
         float dist = 0;  // to the camera this frame (near-to-far order)
     };
 
@@ -168,12 +169,22 @@ private:
     Batch mount_;                      // the riding horse
     std::vector<World::Cell> nearCells_;
     std::vector<uint16_t> idx16_;      // uploadMesh scratch (16-bit index copy)
-    // modes 0-8 (see the lit shader) plus kBladeMode: mode 0 compiled for the grass blades only
+    // modes 0-8 (see the lit shader), then the specialised extras: blades and characters
     static constexpr int kBladeMode = 9;
-    static constexpr int kLitModes = 10;
+    // characters (skinned: head weight + breathing), lit and ink; everything else is compiled without
+    static constexpr int kCharMode = 10, kCharInkMode = 11;
+    // terrain whose ground layers are all too rough for specular: the same shader with the GGX compiled
+    // out. Specular is a branch, but registers are sized for it anyway (47 vs 31 on Mali-G52, which is
+    // half vs full occupancy), and the ground covers most of the screen.
+    static constexpr int kTerrainMatteMode = 12;
+    static constexpr int kLitModes = 13;
     bool buildLit(int debug);
     int litDebug_ = 0, litShadowTaps_ = -1;
     bool litNormalMaps_ = false;
+    bool litCel_ = true;  // the programs have uToon = 1 baked in (every biome is fully cel-lit)
+    // per texture layer: its alpha (roughness) never drops below 0.75 in any mip, so nothing drawn
+    // with it alone takes the specular branch
+    std::vector<uint8_t> layerMatte_;
     LitProgram litVar_[kLitModes];
     int litCur_ = -1;
     unsigned frameNo_ = 0, litStamp_[kLitModes] = {};

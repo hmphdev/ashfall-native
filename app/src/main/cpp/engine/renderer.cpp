@@ -143,6 +143,36 @@ void Renderer::freeBatch(Batch& b) {
 
 // The lit programs: one per mode (+ the blade program), each specialised at compile time on the
 // preset (shadow taps, normal maps) and the perf probe bits. Rebuilt when either changes.
+// The lowest alpha anywhere in a layer's ETC2 mip chain (or the first one found under `floor`), read from the EAC alpha half of each block
+// without decoding the colour. Each block's floor (base + the table's most negative step) is checked
+// first; only blocks that might go below are decoded exactly.
+static int layerMinAlpha(const TextureLayerData& L, int levels, int floor) {
+    static const int8_t kEac[16][8] = {
+        {-3, -6, -9, -15, 2, 5, 8, 14}, {-3, -7, -10, -13, 2, 6, 9, 12}, {-2, -5, -8, -13, 1, 4, 7, 12},
+        {-2, -4, -6, -13, 1, 3, 5, 12}, {-3, -6, -8, -12, 2, 5, 7, 11},  {-3, -7, -9, -11, 2, 6, 8, 10},
+        {-4, -7, -8, -11, 3, 6, 7, 10}, {-3, -5, -8, -11, 2, 4, 7, 10}, {-2, -6, -8, -10, 1, 5, 7, 9},
+        {-2, -5, -8, -10, 1, 4, 7, 9},  {-2, -4, -8, -10, 1, 3, 7, 9},  {-2, -5, -7, -10, 1, 4, 6, 9},
+        {-3, -4, -7, -10, 2, 3, 6, 9},  {-1, -2, -3, -10, 0, 1, 2, 9},  {-4, -6, -8, -9, 3, 5, 7, 8},
+        {-3, -5, -7, -9, 2, 4, 6, 8}};
+    int lo = 255;
+    for (int m = 0; m < levels && m < (int)L.albedoMips.size(); ++m) {
+        const uint8_t* b = L.albedoMips[m];
+        for (uint32_t k = 0; k + 16 <= L.albedoSizes[m]; k += 16, b += 16) {
+            const int base = b[0], mul = b[1] >> 4;
+            const int8_t* t = kEac[b[1] & 15];
+            if (base + t[3] * mul >= lo) continue;  // t[3] is each table's most negative step
+            uint64_t bits = 0;
+            for (int i = 2; i < 8; ++i) bits = bits << 8 | b[i];
+            for (int i = 0; i < 16; ++i) {
+                const int v = std::clamp(base + t[(bits >> (45 - 3 * i)) & 7] * mul, 0, 255);
+                lo = std::min(lo, v);
+            }
+            if (lo < floor) return lo;  // the caller only asks whether it stays above `floor`
+        }
+    }
+    return lo;
+}
+
 bool Renderer::buildLit(int debug) {
     for (auto& lp : litVar_)
         if (lp.id) glDeleteProgram(lp.id), lp.id = 0;
@@ -150,15 +180,24 @@ bool Renderer::buildLit(int debug) {
     const size_t afterVersion = fsHead.find('\n') + 1;
     for (int m = 0; m < kLitModes; ++m) {
         std::string fs = fsHead;
-        const bool blade = m == kBladeMode;
-        std::string defs = "#define FIXED_MODE " + std::to_string(blade ? 0 : m) + "\n";
-        defs += std::string("#define FIXED_PUSH ") + (blade ? "1.0" : "0.0") + "\n";
+        const bool blade = m == kBladeMode, skin = m == kCharMode || m == kCharInkMode;
+        const int base = blade || m == kCharMode ? 0 : m == kCharInkMode ? 6 : m == kTerrainMatteMode ? 5 : m;
+        // shared by both stages
+        std::string common = "#define FIXED_MODE " + std::to_string(base) + "\n";
+        common += std::string("#define FIXED_PUSH ") + (blade ? "1.0" : "0.0") + "\n";
+        common += std::string("#define FIXED_SKIN ") + (skin ? "1" : "0") + "\n";
+        common += std::string("#define FIXED_BLADE ") + (blade ? "1" : "0") + "\n";
+        std::string vs = shaders::kLitVS;
+        vs.insert(vs.find('\n') + 1, common);
+        std::string defs = common;
         defs += "#define FIXED_DEBUG " + std::to_string(debug) + "\n";
         defs += "#define Q_SHADOW_TAPS " + std::to_string(quality_.shadowTaps >= 2 ? 4 : 1) + "\n";
         defs += std::string("#define Q_NORMAL_MAP ") + (quality_.normalMaps ? "1" : "0") + "\n";
+        if (litCel_) defs += "#define FIXED_TOON 1.0\n";
+        if (m == kTerrainMatteMode) defs += "#define FIXED_SPEC 0\n";
         fs.insert(afterVersion, defs);
         LitProgram& lp = litVar_[m];
-        lp.id = linkProgram(shaders::kLitVS, fs + shaders::kFinalize + shaders::kLitFSBody);
+        lp.id = linkProgram(vs, fs + shaders::kFinalize + shaders::kLitFSBody);
         if (!lp.id) return false;
         GLuint p = lp.id;
         auto U = [&](const char* n) { return glGetUniformLocation(p, n); };
@@ -306,6 +345,9 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     }
     softLayer_ = std::max(0, tex.find("soft"));
     rippleLayer_ = std::max(0, tex.find("water_ripple"));
+    layerMatte_.assign(tex.layers.size(), 0);
+    for (size_t l = 0; l < tex.layers.size(); ++l) layerMatte_[l] = layerMinAlpha(tex.layers[l], tex.levels, 192) >= 192;
+    ASH_LOGI("matte layers: %d of %zu", (int)std::count(layerMatte_.begin(), layerMatte_.end(), 1), layerMatte_.size());
     if (hasAniso_) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
         glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::max(1.f, q.anisotropy));
@@ -357,6 +399,9 @@ void Renderer::addChunk(const World& w, bool replacing) {
     c.clutter = uploadMesh(w.clutter);
     c.clutterCut = uploadMesh(w.clutterCut);
     c.terrain = uploadMesh(w.terrain);
+    c.terrainMatte = true;
+    for (int L : w.terrainLayers)
+        c.terrainMatte = c.terrainMatte && L >= 0 && L < (int)layerMatte_.size() && layerMatte_[L];
     c.water = uploadMesh(w.water);
     c.decals = uploadMesh(w.decals);
     c.characters = uploadMesh(w.characters);
@@ -583,7 +628,8 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
     if (f.people.empty() && !(f.mount && mount_.count)) return;
     setToon(1.f);
     setOutline(outline ? inkWidth(1.3f, f) : 0.f);
-    const int mode = outline ? 6 : 0;
+    // the character programs: mode 0 / 6 with the head-weight and breathing path compiled in
+    const int mode = outline ? kCharInkMode : kCharMode;
     useLit(mode);
     // everyone is drawn "skinned": body matrix, head matrix (head weight) and local breathing
     setSkin(1);
@@ -918,7 +964,11 @@ void Renderer::render(const FrameParams& f) {
     shadowTris_ = 0;
     for (int& c : catTris) c = 0;
     debug_ = f.debug;
-    if (f.debug != litDebug_) buildLit(f.debug);  // probes are baked into the lit programs
+    // probes are baked into the lit programs, and so is cel lighting (rebuilt if a biome ever blends below it)
+    if (f.debug != litDebug_ || (f.atmos.toon > 0.999f) != litCel_) {
+        litCel_ = f.atmos.toon > 0.999f;
+        buildLit(f.debug);
+    }
     lighting(f.atmos);
     const Atmosphere& atm = atmos_;
     const Mat4 viewProj = f.proj * f.view;
@@ -1004,13 +1054,14 @@ void Renderer::render(const FrameParams& f) {
     if (!(f.debug & DBG_NO_TERRAIN))
         for (auto* c : order_) {
             const World& w = *c->w;
-            useLit(5);
+            const int mode = c->terrainMatte ? kTerrainMatteMode : 5;
+            useLit(mode);
             glUniform4f(lit_.terrainL, (float)w.terrainLayers[0], (float)w.terrainLayers[1], (float)w.terrainLayers[2],
                         (float)w.terrainLayers[3]);
             glUniform4f(lit_.terrainT, w.terrainTile[0], w.terrainTile[1], w.terrainTile[2], w.terrainTile[3]);
             glUniform4f(lit_.terrain, w.glowSlot >= 0 ? (float)w.glowSlot : -1.f, (float)w.glowLayer, w.glowStrength, 0.f);
             setVec3(lit_.glowCol, w.glowColor);
-            drawCells(c->terrain, w.terrainCells, 5, 0.f, c->dist <= kShadowCull);
+            drawCells(c->terrain, w.terrainCells, mode, 0.f, c->dist <= kShadowCull);
         }
     if (!(f.debug & DBG_NO_FLAMES))
         for (const auto& fx : f.fires) drawLit(ember_, fx.ember, 0);

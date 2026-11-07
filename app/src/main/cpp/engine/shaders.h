@@ -45,12 +45,24 @@ uniform highp mat4 uModel;
 uniform highp mat4 uModel2;   // head matrix for skinned characters
 uniform mediump mat3 uNrmMat;
 uniform mediump mat3 uNrmMat2;
+// Like the fragment stage, each program bakes its switches in (Renderer::buildLit): FIXED_SKIN for the
+// character programs, FIXED_PUSH for the blade program, FIXED_MODE 6 for the ink pass. A world vertex
+// used to run the character, grass and outline paths' code size and registers on every draw (and
+// on Adreno twice: the binning pass runs the position part again).
+#ifdef FIXED_SKIN
+#define uSkin FIXED_SKIN
+#else
 uniform int uSkin;            // 1: aPrm.w is a head weight blending uModel -> uModel2 (no wind)
+#endif
 uniform highp mat4 uBreath;   // skinned characters: local-space breathing, weighted by aCol.a (upper body)
 uniform highp mat4 uShadowVP;
 uniform highp float uTime;
 uniform highp vec3 uCam;
+#ifdef FIXED_PUSH
+#define uPush FIXED_PUSH
+#else
 uniform highp float uPush;     // > 0.5: blade draw (part around the camera, vertex-colour albedo)
+#endif
 uniform float uOutline;       // > 0: inverted-hull ink pass (per-vertex width in the normal's w)
 // Clutter LOD: y > 0 enables it; each instance's cull distance is its vertex alpha * 510 m (scaled by
 // x, the quality preset). Beyond it the vertex is thrown outside the clip volume, so the whole
@@ -66,13 +78,17 @@ uniform mediump float uToon;
 uniform mediump int uShadowTaps;  // must match the fragment stage's precision
 uniform mediump sampler2DShadow uShadow;
 
-out highp vec3 vWorld;
-out mediump vec3 vNrm;
+// Outputs packed into full vectors: Mali stores every vertex's outputs to memory between the
+// vertex and fragment stages, a slot per output, and that store was the vertex stage's bottleneck
+// (Mali-G52: 21 -> 15 cycles per vertex). Same values, fewer slots.
+out highp vec4 vA;     // world position xyz, uv.x
+out highp vec4 vB;     // shadow-map coordinate xyz, uv.y
+out mediump vec4 vC;   // normal xyz, texture layer
 out mediump vec4 vCol;
-out highp vec3 vUVL;
 out mediump vec3 vPrm;
-out highp vec3 vShadow;
+#if FIXED_BLADE
 out mediump vec3 vBlade;   // blades only: the finished pre-tonemap colour, computed per vertex
+#endif
 
 void main() {
     highp vec4 wp;
@@ -117,28 +133,30 @@ void main() {
             wp.y -= k * wind * 0.32;
         }
     }
+#if !defined(FIXED_MODE) || FIXED_MODE == 6
     if (uOutline > 0.0) {
         // constant on-screen width: grow with distance, scaled per vertex (0 for eyes, brows, mouth)
         highp float dist = length(uCam - wp.xyz);
         wp.xyz += n * (uOutline * aNrm.w * clamp(float(dist), 0.6, 25.0));
     }
-    vWorld = wp.xyz;
-    vNrm = n;
+#endif
+    highp vec3 shadowCoord = (uShadowVP * vec4(wp.xyz + n * 0.06, 1.0)).xyz;
+    vA = vec4(wp.xyz, aUV.x);
+    vB = vec4(shadowCoord, aUV.y);
+    vC = vec4(n, floor(aPrm.x * 255.0 + 0.5));
     // sRGB -> linear (gamma 2 approximation); characters' alpha is a body weight, not metalness
     vCol = vec4(aCol.rgb * aCol.rgb, uSkin == 1 ? 0.0 : aCol.a);
-    vUVL = vec3(aUV, floor(aPrm.x * 255.0 + 0.5));
     vPrm = vec3(aPrm.yz, wind);
-    vShadow = (uShadowVP * vec4(wp.xyz + n * 0.06, 1.0)).xyz;
     // A blade is 1-3 px wide, so per-fragment lighting is detail nobody can see, paid at fill rate.
     // The sun and hemisphere terms only need the vertex normal; shadows are one fetch per vertex.
-    vBlade = vec3(0.0);
-    if (uPush > 0.5) {
+#if FIXED_BLADE
+    {
         mediump vec3 N = n;
         mediump vec3 V = normalize(uCam - wp.xyz);
         mediump float ndl = dot(N, uSunDir);
         mediump float cel = smoothstep(-0.47, -0.38, ndl) * (0.45 + 0.3 * clamp(ndl, 0.0, 1.0));
         mediump float sh = 1.0;
-        if (uShadowTaps > 0) sh = texture(uShadow, vShadow);
+        if (uShadowTaps > 0) sh = texture(uShadow, shadowCoord);
         sh = mix(sh, smoothstep(0.35, 0.65, sh), uToon);
         mediump vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5) + uSunCol * (cel * sh);
         mediump float back = max(dot(-V, uSunDir), 0.0);
@@ -147,6 +165,7 @@ void main() {
         Ld += uSunCol * (back * 0.3 * sh);
         vBlade = aCol.rgb * aCol.rgb * Ld * 0.31830989;  // 1/pi
     }
+#endif
     gl_Position = uViewProj * wp;
     if (uFade.y > 0.0 && aCol.a > 0.0 && length(uCam - wp.xyz) > aCol.a * 510.0 * uFade.x)
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -158,13 +177,18 @@ precision mediump float;
 precision mediump sampler2DArray;
 precision mediump sampler2DShadow;
 
-in highp vec3 vWorld;
-in mediump vec3 vNrm;
+in highp vec4 vA;     // packed: see the vertex stage
+in highp vec4 vB;
+in mediump vec4 vC;
+#define vWorld vA.xyz
+#define vShadow vB.xyz
+#define vNrm vC.xyz
+#define vUVL vec3(vA.w, vB.w, vC.w)
 in mediump vec4 vCol;
-in highp vec3 vUVL;
 in mediump vec3 vPrm;
-in highp vec3 vShadow;
+#if FIXED_BLADE
 in mediump vec3 vBlade;
+#endif
 
 uniform sampler2DArray uTex;   // sRGB albedo, alpha = roughness (opaque) or coverage (cutout)
 uniform sampler2DArray uNrm;   // RG = tangent-space normal xy
@@ -183,6 +207,9 @@ uniform highp float uPush;     // > 0.5: blade draw, albedo is the vertex ramp (
 #endif
 #ifndef Q_NORMAL_MAP
 #define Q_NORMAL_MAP 1         // 0: the preset has normal maps off
+#endif
+#ifndef FIXED_SPEC
+#define FIXED_SPEC 1           // 0: matte terrain, whose layers never get below the specular cutoff
 #endif
 uniform vec3 uSunDir;
 uniform vec3 uSunCol;
@@ -205,7 +232,11 @@ uniform highp float uShadowTexel;
 #else
 uniform int uMode;
 #endif
+#ifdef FIXED_TOON
+#define uToon FIXED_TOON  // every biome is fully cel-lit: the smooth side folds away
+#else
 uniform float uToon; // 0 = smooth (PBR-ish) lighting, 1 = anime cel lighting
+#endif
 uniform float uFxAlpha;
 uniform highp float uTime;   // same world clock as the vertex stage: ground waves must match blade sway
 #ifdef FIXED_DEBUG
@@ -242,7 +273,16 @@ float shadowAt(highp vec3 s) {
     return sum * 0.25;
 }
 
-vec3 specGGX(vec3 N, vec3 V, vec3 L, float rough, vec3 f0) {
+// Cel lighting has no metals, so f0 is the 0.04 dielectric grey in all three channels: one scalar
+// Fresnel is the same numbers. As vec3 the compiler can't prove that (mix(0.04, albedo, 0.0) isn't
+// folded under IEEE rules), and the three copies held across both point lights pushed the opaque
+// shader from 31 to 49 registers on Mali-G52, which halves how many pixels run at once.
+#ifdef FIXED_TOON
+#define F0T float
+#else
+#define F0T vec3
+#endif
+F0T specGGX(vec3 N, vec3 V, vec3 L, float rough, F0T f0) {
     vec3 H = normalize(V + L);
     float nh = max(dot(N, H), 0.0);
     float nv = max(dot(N, V), 0.02);
@@ -255,7 +295,7 @@ vec3 specGGX(vec3 N, vec3 V, vec3 L, float rough, vec3 f0) {
     float gv = nl * sqrt(nv * nv * (1.0 - a2) + a2);
     float gl = nv * sqrt(nl * nl * (1.0 - a2) + a2);
     float vis = 0.5 / max(gv + gl, 1e-3);
-    vec3 F = f0 + (1.0 - f0) * exp2((-5.55473 * vh - 6.98316) * vh);
+    F0T F = f0 + (1.0 - f0) * exp2((-5.55473 * vh - 6.98316) * vh);
     return F * min(D * vis, 60.0);
 }
 
@@ -292,9 +332,10 @@ void main() {
         return;
     }
 
-    highp vec3 toCam = uCam - vWorld;
-    highp float dist = length(toCam);
-    if (uPush > 0.5) {  // blade: the vertex stage already lit it
+#if FIXED_BLADE
+    {  // blade: the vertex stage already lit it
+        highp vec3 toCam = uCam - vWorld;
+        highp float dist = length(toCam);
         vec3 c = vBlade;
         float hz = smoothstep(uHaze.x, uHaze.y, float(dist));
         if (hz > 0.0) {
@@ -305,6 +346,7 @@ void main() {
         oColor = vec4(finalizeColor(c), 1.0);
         return;
     }
+#endif
     if (uMode == 7) {  // foliage depth prepass: only the cutout test, colour writes are masked off
 #if !defined(FIXED_MODE) || FIXED_MODE == 7
         if (alpha < 0.5) discard;
@@ -312,7 +354,6 @@ void main() {
         oColor = vec4(0.0);
         return;
     }
-    vec3 V = vec3(toCam / dist);
     vec3 N = normalize(vNrm);
     float foliage = vPrm.z;
     // two-sided cloth flips its normal; foliage keeps its rounded crown normals on both sides
@@ -321,7 +362,11 @@ void main() {
     vec3 albedo;
     float rough;
     vec2 nxy = vec2(0.0);
-    bool useNm = Q_NORMAL_MAP == 1 && uNormalMap == 1 && dist < 45.0;
+#if Q_NORMAL_MAP
+    bool useNm = uNormalMap == 1 && distance(uCam, vWorld) < 45.0;
+#else
+    const bool useNm = false;
+#endif
     vec3 glow = vec3(0.0);
     if (uMode == 5) {
         highp vec2 uvw = vUVL.xy;
@@ -384,6 +429,12 @@ void main() {
         rough = (uMode == 0) ? vPrm.x * tex.a : vPrm.x * 0.85;
         if (useNm && uMode != 3) nxy = texture(uNrm, vUVL).rg * 2.0 - 1.0;
     }
+    // The view vector and distance come after the texture fetches on purpose: computed at the top,
+    // Mali-G52 kept the camera vector live across all four ground fetches (+11 registers on the
+    // terrain program, which halved its occupancy). Same maths, later.
+    highp vec3 toCam = uCam - vWorld;
+    highp float dist = length(toCam);
+    vec3 V = vec3(toCam / dist);
     if (useNm) N = perturb(N, nxy * (uMode == 5 ? 0.8 : 1.0), (uMode == 5) ? vUVL.xy / uTerrainT.x : vUVL.xy);
 
     float emis = uMode == 5 ? 0.0 : vPrm.y;
@@ -399,9 +450,13 @@ void main() {
         float metal = (uMode == 3 || uMode == 5 || uToon > 0.99) ? 0.0 : vCol.a;
         rough = max(rough, 0.2);
         vec3 diff = albedo * (1.0 - metal);
+#ifdef FIXED_TOON
+        float f0 = 0.04;
+#else
         vec3 f0 = mix(vec3(0.04), albedo, metal);
+#endif
         // specular only on smooth materials: on matte ones (most of the world) it's invisible but costly
-        bool spec = (uDebug & 64) == 0 && rough < 0.75;
+        bool spec = FIXED_SPEC == 1 && (uDebug & 64) == 0 && rough < 0.75;
 
         vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
         vec3 Ls = vec3(0.0);
