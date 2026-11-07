@@ -647,21 +647,27 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, nm);
     glBindVertexArray(b.vao);
     const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
-    GLsizei runFirst = 0, runCount = 0;
-    auto flush = [&] {
-        if (runCount) glDrawElements(GL_TRIANGLES, runCount, b.indexType, (const void*)(intptr_t)(runFirst * isz)), draws_++, tris_ += runCount / 3;
-        runCount = 0;
-    };
+    // Cells are built in (x, z) grid order, not view order. Shading them in that order means a far
+    // building can be lit before the near one that covers it, so early-Z rejects almost nothing.
+    // Sort the visible cells near-to-far; it costs a few extra draw calls (ranges stop merging) but
+    // removes the overdraw, which is the expensive side on a tile GPU.
+    cellOrder_.clear();
+    cellOrder_.reserve(cells.size());
     for (const auto& c : cells) {
         float dx = std::max({c.lo.x - camPos_.x, 0.f, camPos_.x - c.hi.x});
         float dz = std::max({c.lo.z - camPos_.z, 0.f, camPos_.z - c.hi.z});
         float d = std::sqrt(dx * dx + dz * dz);
         bool show = (maxDist <= 0 || d < maxDist) && d < atmos_.hazeEnd + 10.f && visible(c.lo, c.hi);
-        if (!show) { flush(); continue; }
-        if (runCount && (GLsizei)c.first == runFirst + runCount) runCount += (GLsizei)c.count;
-        else { flush(); runFirst = (GLsizei)c.first; runCount = (GLsizei)c.count; }
+        if (show) cellOrder_.emplace_back(d, &c);
     }
-    flush();
+    std::sort(cellOrder_.begin(), cellOrder_.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (const auto& e : cellOrder_) {
+        glDrawElements(GL_TRIANGLES, e.second->count, b.indexType,
+                       (const void*)(intptr_t)(e.second->first * isz));
+        draws_++;
+        tris_ += e.second->count / 3;
+    }
     if (!shadowed) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
 }
 

@@ -239,6 +239,9 @@ private:
 
     std::vector<ChunkGpu> chunks_;
     std::vector<ChunkGpu*> order_;  // this frame's chunks, near to far
+    // Cells are stored in world-grid order; the colour passes sort this per draw so early-Z sees
+    // near surfaces first instead of shading every building behind them.
+    std::vector<std::pair<float, const World::Cell*>> cellOrder_;
     Batch ember_, flames_[3], skyDome_;
     Batch tails_;  // streamed every frame
     size_t tailVCap_ = 0, tailICap_ = 0;
