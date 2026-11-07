@@ -134,7 +134,10 @@ bool Engine::loadAssets() {
     assetsLoaded_ = true;
     ASH_LOGI("assets loaded in %.0f ms",
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-    if (!gen()) setSeed(seed_.load() ? seed_.load() : 20251029u);
+    // No default seed here. This runs on the loader thread, so `if (!gen()) setSeed(default)` raced
+    // MainActivity's setSeed(save.seed): when the loader checked before that call and seeded after
+    // it, the default world replaced the save's and the same coordinates landed in a different
+    // biome. The host always sets the seed (MainActivity before the surface, or a new story).
     return true;
 }
 
