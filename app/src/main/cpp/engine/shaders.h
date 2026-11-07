@@ -438,7 +438,7 @@ void main() {
     } else if (uMode == 4) {
         oColor = vec4(outc * uFxAlpha, 0.0);  // additive
     } else {
-        oColor = vec4(textureLod(uTex, vUVL, 0.0).rgb, 1.0);  // TEST: mip 0 explicitly
+        oColor = vec4(outc, 1.0);
     }
 }
 )";
