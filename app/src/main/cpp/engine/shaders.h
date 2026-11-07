@@ -279,7 +279,13 @@ void main() {
     vec4 tex = vec4(1.0);
     if (uMode != 5 && uPush < 0.5) tex = texture(uTex, vUVL);
     float alpha = tex.a;
+    // The discards are removed by the preprocessor, not just behind a constant-false `if`: Mali's
+    // compiler flags any shader containing `discard` as coverage-modifying, which turns off early
+    // depth writes and Forward Pixel Kill for every opaque draw (the whole world was shaded with
+    // its overdraw). Only modes 2 and 7 really cut out.
+#if !defined(FIXED_MODE) || FIXED_MODE == 2
     if (uMode == 2 && alpha < 0.5) discard;
+#endif
     if (uMode == 3) alpha = vCol.a;
     if ((uDebug & 8192) != 0 && uMode != 3 && uMode != 4) {  // probe: raw pixel cost, no shading
         oColor = vec4(sqrt(vCol.rgb * tex.rgb), uMode == 1 ? alpha : 1.0);
@@ -300,7 +306,9 @@ void main() {
         return;
     }
     if (uMode == 7) {  // foliage depth prepass: only the cutout test, colour writes are masked off
+#if !defined(FIXED_MODE) || FIXED_MODE == 7
         if (alpha < 0.5) discard;
+#endif
         oColor = vec4(0.0);
         return;
     }

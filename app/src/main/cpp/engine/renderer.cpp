@@ -1064,10 +1064,10 @@ void Renderer::render(const FrameParams& f) {
         glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
         cutouts(1);
         glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-    } else if (((f.debug & DBG_NO_PREPASS) != 0) != isMali_) {
-        // Plain alpha test. On Mali this is the default (the probe then turns the prepass on): its
-        // hidden-surface removal already culls stacked cards, so a prepass only doubles the vertex
-        // and tiling work, which is the weak side of a G52. Same pixels either way.
+    } else if (f.debug & DBG_NO_PREPASS) {
+        // Plain alpha test: every card runs the full shader with a discard (late depth on Mali).
+        // The prepass below is faster on Mali too (measured on a G52): only the tiny prepass
+        // shader discards, and the colour pass keeps early depth and Forward Pixel Kill.
         cutouts(2);
     } else {
         // depth first with a one-fetch shader, then shade only the surviving front layer once
