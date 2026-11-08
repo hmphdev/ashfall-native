@@ -63,6 +63,7 @@ enum DebugFlags : int {
     DBG_NO_WATER = 131072,   // skip lakes and rivers
     DBG_NO_TONEMAP = 262144, // lit shader: skip vignette, grade and ACES (straight sqrt encode)
     DBG_NO_POST = 524288,    // copy the scene to the window instead of the FXAA + sun shaft pass
+    DBG_NO_SOFT = 1048576,   // skip the soft-chest sim; the static mesh draws the region (perf A/B)
 };
 
 // The full characters are ~35k triangles: worth it face to face (talking happens within ~4 m), not
@@ -109,9 +110,10 @@ struct FrameParams {
     struct FireFx { Mat4 ember, flames[3]; };
     std::vector<FireFx> fires;
     // people to draw: which chunk, which of its people, and their pose
-    // tail: their living tail is in tailVerts (so the batch's static one is left out)
+    // tail / soft: their living tail / chest is in tailVerts (so the batch's static ones are left out)
     struct PersonPose {
-        const World* chunk = nullptr; int index = 0; Mat4 body, head, breath; bool tail = false;
+        const World* chunk = nullptr; int index = 0; Mat4 body, head, breath;
+        bool tail = false, soft = false;
         int level = 0;      // characterLevel() of its distance, picked once so engine and renderer agree
         float dist = 0;     // metres from the camera
     };
@@ -119,7 +121,7 @@ struct FrameParams {
     // the player's horse: one mesh, drawn wherever it stands (it is not part of any chunk)
     bool mount = false;
     Mat4 mountModel;
-    // the living tails of the people above, skinned this frame (world space, character vertices)
+    // the living tails and chest regions of the people above, skinned this frame (world space)
     const std::vector<Vertex>* tailVerts = nullptr;
     const std::vector<uint32_t>* tailIdx = nullptr;
     const std::vector<PointVertex>* particles = nullptr;

@@ -496,8 +496,13 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
     uint32_t base = (uint32_t)characters.verts.size();
     appendMesh(characters, *m, Mat4::identity());
     p.count = (uint32_t)characters.idx.size() - p.first;
-    if (rig) p.tailIdx = moveTailLast(characters.idx, p.first, p.count, base, *rig);
-    p.lodFirst = p.first, p.lodCount = p.count, p.lodTailIdx = p.tailIdx;
+    if (rig) {
+        p.tailIdx = moveTailLast(characters.idx, p.first, p.count, base, *rig);
+        // then the soft region moves to the end of what is left, so the range reads body, soft, tail
+        // (the renderer cuts both from the end: soft is gated tighter, so it must sit inside the tail)
+        p.softIdx = moveSoftLast(characters.idx, p.first, p.count - p.tailIdx, base, *rig);
+    }
+    p.lodFirst = p.first, p.lodCount = p.count, p.lodTailIdx = p.tailIdx, p.lodSoftIdx = p.softIdx;
     const std::string lodName = std::string(name) + "_lod1";
     const PakMesh* lod = c.meshes.find(lodName.c_str());
     const PakRig* lodRig = c.meshes.rig(lodName);
@@ -507,6 +512,9 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
         appendMesh(characters, *lod, Mat4::identity());
         p.lodCount = (uint32_t)characters.idx.size() - p.lodFirst;
         p.lodTailIdx = lodRig ? moveTailLast(characters.idx, p.lodFirst, p.lodCount, base, *lodRig) : 0;
+        p.lodSoftIdx = lodRig ? moveSoftLast(characters.idx, p.lodFirst, p.lodCount - p.lodTailIdx, base,
+                                             *lodRig)
+                              : 0;
     }
     // the lightest version keeps its tail in the mesh: nobody simulates a tail that far out
     p.lod2First = p.lodFirst, p.lod2Count = p.lodCount;
@@ -525,9 +533,26 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
         auto it = cache.find(name);
         if (it == cache.end()) it = cache.emplace(name, TailRig::build(*m, *rig, lod, lodRig)).first;
         p.tail = it->second;
-        if (!p.tail) p.tailIdx = p.lodTailIdx = 0;
+        // no tail rig: the soft cut is composed from the end after the tail's, so with the tail
+        // static the soft indices would cut the tail's triangles instead - fail closed, the chest
+        // draws statically too (the soft block below is skipped by p.softIdx == 0)
+        if (!p.tail) p.tailIdx = p.lodTailIdx = 0, p.softIdx = p.lodSoftIdx = 0;
         // without a simulated lod tail the light version draws its static one
         if (p.tail && !lodRig) p.lodTailIdx = 0;
+    }
+    if (rig && p.softIdx) {
+        // one soft rig per model, the same idiom as the tail cache (chunks are built on the worker thread)
+        static std::mutex mu;
+        static std::unordered_map<std::string, std::shared_ptr<const SoftRig>> cache;
+        static const MeshPak* cacheOf = nullptr;
+        std::lock_guard<std::mutex> lock(mu);
+        if (cacheOf != &c.meshes) cache.clear(), cacheOf = &c.meshes;
+        auto it = cache.find(name);
+        if (it == cache.end()) it = cache.emplace(name, SoftRig::build(*m, *rig, lod, lodRig)).first;
+        p.soft = it->second;
+        if (!p.soft) p.softIdx = p.lodSoftIdx = 0;
+        // without a simulated lod soft region the light version draws its static one
+        if (p.soft && !lodRig) p.lodSoftIdx = 0;
     }
     p.pos = {x, height(x, z), z};
     p.yaw = yaw;

@@ -692,14 +692,17 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
         glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
         glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, p.breath.m);
         // lighter versions further out: there the full one is mostly sub-pixel triangles
-        // (engine picked the level, so a simulated tail and the mesh it replaces always agree)
-        // a living tail is drawn below from the streamed batch: leave the static one (the range's end) out
+        // (engine picked the level, so a simulated tail or chest and the mesh it replaces always agree)
+        // a living tail or chest is drawn below from the streamed batch: leave the static ones (the
+        // range's end) out; the chest's triangles sit just before the tail's, so one cut composed
+        // from the end takes both, whichever of them is alive
         if (p.level == 2) {
             drawLit(cur->characters, p.body, mode, wp.lod2First, wp.lod2Count);
             continue;
         }
         const bool far = p.level == 1;
-        uint32_t cut = p.tail ? (far ? wp.lodTailIdx : wp.tailIdx) : 0;
+        uint32_t cut = (p.tail ? (far ? wp.lodTailIdx : wp.tailIdx) : 0) +
+                       (p.soft ? (far ? wp.lodSoftIdx : wp.softIdx) : 0);
         drawLit(cur->characters, p.body, mode, far ? wp.lodFirst : wp.first, (far ? wp.lodCount : wp.count) - cut);
     }
     if (f.mount && mount_.count) {

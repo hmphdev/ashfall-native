@@ -120,6 +120,12 @@ public:
     std::string peopleNear(float radius);  // build chunks on the calling thread, all at once
     void teleport(float x, float z);
     void face(float yaw, float pitch);
+    // Headless debug (soft.h): that person's largest soft-handle displacement from its anchor this
+    // frame, in metres (the film loop prints it to watch the springs move); -1: no live chest.
+    float softOffset(const std::string& key);
+    // Headless perf (soft.h): how many chests the sim stepped and skinned last frame (0 with the
+    // sim gated off). frameStats() prints it with the per-frame cost.
+    int softSimmed() const { return softSimmed_; }
     void simulate(int frames, float dt);
     void renderNow();
     void setRenderTarget(GLuint fbo) { renderer_.setTarget(fbo); }
@@ -221,6 +227,8 @@ private:
     std::atomic<float> cpuMs_{0};
     std::atomic<int> draws_{0};
     float msStream_ = 0, msUpdate_ = 0, msRender_ = 0;  // smoothed CPU ms per frame
+    float msSoft_ = 0;              // the soft-chest block inside frameParams (headless perf A/B)
+    int softSimmed_ = 0;            // chests stepped and skinned in the last frameParams()
     float phaseMs_[7] = {}, partMs_[7] = {};
     std::atomic<float> rainNow_{0};
     std::atomic<float> clockHours_{8.f};  // world time, hours; advanced by update()
@@ -263,7 +271,9 @@ private:
     struct Walker { float along = 0, dirX = 0, dirZ = 1, amp = 2, step = 0; int sign = 1; bool init = false; };
     std::unordered_map<std::string, Walker> walkers_;  // per person key: patrol offset, frozen as you come close
     std::unordered_map<std::string, TailSim> tails_;  // per person key: their tail's rope
-    std::vector<Vertex> tailVerts_;                   // this frame's skinned tails (world space)
+    std::unordered_map<std::string, SoftSim> softs_;  // per person key: their chest's handles
+    // this frame's skinned tails and chest regions (world space), one dynamic batch
+    std::vector<Vertex> tailVerts_;
     std::vector<uint32_t> tailIdx_;
     std::mutex moodMutex_;
     std::unordered_map<std::string, int> moods_;      // set by the app (setMood)

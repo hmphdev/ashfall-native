@@ -68,12 +68,14 @@ struct PakMesh {
 };
 
 // One mesh's rig from rig.json (tools/assets/rig.py): rigid parts rotating about pivots, and the part of
-// every vertex in the pack mesh's vertex order. Parts with a `swing` field are loose chains (cloth, tails).
+// every vertex in the pack mesh's vertex order. Parts with a `swing` field are loose chains (cloth, tails);
+// parts with a `soft` field are soft-body handles (the chest, soft.h).
 struct RigPart {
     std::string name;
     int parent = -1;
     Vec3 pivot;
     float swing = -1;  // < 0: not a chain
+    float soft = -1;   // >= 0: soft-body handle (softness 0 stiff .. 1 loose); pivot = attachment
 };
 struct PakRig {
     std::vector<RigPart> parts;

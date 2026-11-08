@@ -68,6 +68,15 @@ jobs:
           cmake -S tools/headless -B build/headless \
             -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
           cmake --build build/headless -j"$(nproc)"
+      - name: soft-rig selftest
+        run: |
+          mkdir -p out
+          ASH_ASSETS=app/src/main/assets ASH_SELFTEST=1 build/headless/headless out
+      - name: soft-chest film (GIF)
+        run: |
+          ASH_ASSETS=app/src/main/assets ASH_SOFT=mara:40:0.075:1.2:0.5236 build/headless/headless out 640 400
+          python tools/soft_gif.py out out/soft.gif 83 0 --frames 40
+          rm -f out/soft_*.ppm
       - name: shots
         run: |
           mkdir -p out

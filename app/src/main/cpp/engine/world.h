@@ -12,6 +12,7 @@
 #include "assets.h"
 #include "biome.h"
 #include "mesh.h"
+#include "soft.h"
 #include "tail.h"
 #include "worldgen.h"
 
@@ -116,6 +117,10 @@ struct World {
         // left out while the engine draws the simulated one
         std::shared_ptr<const TailRig> tail;
         uint32_t tailIdx = 0, lodTailIdx = 0;
+        // a living chest (soft.h): its triangles are the softIdx / lodSoftIdx indices just before the
+        // tail's, cut the same way (soft is gated tighter than the tail, so it sits inside it)
+        std::shared_ptr<const SoftRig> soft;
+        uint32_t softIdx = 0, lodSoftIdx = 0;
         Vec3 pos;
         float yaw = 0, headPivotY = 1.5f, chestPivotY = 1.1f, phase = 0;
         std::string mesh;   // pack mesh name (their look)

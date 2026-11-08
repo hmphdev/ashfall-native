@@ -478,10 +478,10 @@ void Engine::onSurfaceChanged(int w, int h) {
 }
 
 std::string Engine::frameStats() {
-    char buf[200];
+    char buf[280];
     const int* c = renderer_.catTris;
-    std::snprintf(buf, sizeof buf, "cpu ms: stream %.2f update %.2f submit %.2f | draws %d, tris %dk (op %d cl %d ter %d fol %d clc %d gr %d), shadow %dk x%d",
-                  msStream_, msUpdate_, msRender_, renderer_.drawCalls(), renderer_.triangles() / 1000, c[0] / 1000, c[1] / 1000,
+    std::snprintf(buf, sizeof buf, "cpu ms: stream %.2f update %.2f submit %.2f (soft %.3f, %d chests) | draws %d, tris %dk (op %d cl %d ter %d fol %d clc %d gr %d), shadow %dk x%d",
+                  msStream_, msUpdate_, msRender_, msSoft_, softSimmed_, renderer_.drawCalls(), renderer_.triangles() / 1000, c[0] / 1000, c[1] / 1000,
                   c[2] / 1000, c[3] / 1000, c[4] / 1000, c[5] / 1000, renderer_.shadowTriangles() / 1000, renderer_.shadowRenders());
     char b2[160];
     std::snprintf(b2, sizeof b2, "\n    update phases ms: player %.2f atmos %.2f game %.2f npc %.2f weather %.2f audio %.2f particles %.2f",
@@ -651,6 +651,14 @@ std::string Engine::peopleNear(float radius) {
         }
     }
     return out;
+}
+
+float Engine::softOffset(const std::string& key) {
+    auto it = softs_.find(key);
+    if (it == softs_.end() || !it->second.live) return -1.f;
+    float m = 0;
+    for (int h = 0; h < 2; ++h) m = std::max(m, length(it->second.pos[h] - it->second.lastAnchor[h]));
+    return m;
 }
 
 std::string Engine::structuresNear(float x, float z, float radius) {
@@ -1525,6 +1533,8 @@ FrameParams Engine::frameParams() {
     const bool dlg = dialogueOpen_.load();
     tailVerts_.clear();
     tailIdx_.clear();
+    float softMs = 0.f;  // this frame's chest sim + skin, for the perf report
+    softSimmed_ = 0;
     forNear(60.f, [&](const World& w) {
         for (size_t i = 0; i < w.people.size(); ++i) {
             const auto& p = w.people[i];
@@ -1678,12 +1688,27 @@ FrameParams Engine::frameParams() {
                 ts.skin(*p.tail, o.body, far ? 1 : 0, tailVerts_, tailIdx_);
                 o.tail = true;
             }
+            // a living chest nearby (soft.h): its triangles sit just before the tail's, so the
+            // renderer's cut composes; the same dynamic batch carries both. DBG_NO_SOFT (the perf
+            // A/B probe) leaves it to the static mesh, exactly as beyond the 12 m gate.
+            if (p.soft && o.level < 2 && d < kSoftSimDistance && !(debugFlags_.load() & DBG_NO_SOFT) &&
+                (far ? p.lodSoftIdx : p.softIdx)) {
+                auto sb = std::chrono::steady_clock::now();
+                SoftSim& ss = softs_[p.key];
+                ss.step(*p.soft, o.body, o.breath, t);
+                ss.skin(*p.soft, o.body, o.breath, far ? 1 : 0, tailVerts_, tailIdx_);
+                o.soft = true;
+                softMs += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - sb).count();
+                ++softSimmed_;
+            }
             f.people.push_back(o);
         }
     });
+    msSoft_ = msSoft_ * 0.9f + softMs * 0.1f;
     if (heads_.size() > 512) heads_.clear();
     if (walkers_.size() > 512) walkers_.clear();
     if (tails_.size() > 256) tails_.clear();
+    if (softs_.size() > 256) softs_.clear();
     f.tailVerts = &tailVerts_;
     f.tailIdx = &tailIdx_;
     for (size_t fi = 0; fi < fires_.size(); ++fi) {

@@ -14,6 +14,7 @@ import io
 import json
 import math
 import struct
+import zlib
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -396,6 +397,7 @@ class _Out:
         self.pivots = None  # rig pivots in generator space
         self.xparts = []  # extra rig parts (cloth chains, soft chest): (name, parent index, pivot, fields)
         self.extra = []  # hidden rig geometry emitted after the LOD split (each has an "emit" callable)
+        self.soft = None  # (size, [(pivot, radius, part index) x 2]) once the chest region is detected
 
     def add_part(self, name, parent, pivot, **fields):
         """A rig part beyond rig.PARTS (pivot in generator space); returns its index. fields go into
@@ -424,6 +426,8 @@ class _Out:
         the preview renderer (the engine gets the neutral layer + vertex colour instead). part: rig part
         per vertex (default: the part of the nearest body vertex)."""
         self.layer(lname, img)
+        if self.soft is not None:  # chest size morph + part re-pointing, before any part defaults
+            part = self.soft_chest(P, part)
         # wind every triangle to face along its normals: back-face culling and the inverted-hull
         # outline both depend on it (the base mesh already is; generated pieces may not be)
         tri = np.asarray(I).reshape(-1, 3).copy()
@@ -447,12 +451,42 @@ class _Out:
                                C=col if preview is None else np.ones_like(col), outline=outline, face=face,
                                part=part))
 
+    def soft_chest(self, P, part):
+        """The bust morph, run on every emitted prim while self.soft is set. Only verts on the torso
+        part within a side's support radius morph: the body's chest and the garments that default to
+        the torso part. Hair, head, caps and the limbs keep their parts and never morph. Claimed verts
+        go to the NEARER side's handle: they move outward from its pivot by (size - 1) * smoothstep(1 -
+        d / radius) — P is morphed in place, so preview items and the body reference the callers keep
+        are truthful — and their rig part becomes that side's soft part. `part` (None / scalar / array)
+        comes back as a per-vertex array when a side claims any vert."""
+        size, sides = self.soft
+        rads = np.array([rad for _, rad, _ in sides])
+        ds = np.stack([np.linalg.norm(P - pv, axis=1) for pv, _, _ in sides], 1)
+        near = ds < rads
+        if not near.any():
+            return part
+        if part is None:  # resolve the default here so the region test can use it
+            part = self.body_ref[2][self.body_ref[0].query(P)[1]] if self.body_ref else \
+                np.linalg.norm(P[:, None] - self.pivots[None], axis=2).argmin(1)
+        part = np.broadcast_to(np.asarray(part), (len(P),)).astype(np.uint8).copy()
+        best = ds.argmin(1)  # the sternum sits in both balls: it follows the nearer handle
+        for s, (pv, _, idx) in enumerate(sides):
+            m = near[:, s] & (best == s) & (part == rig.PART["torso"])
+            if not m.any():
+                continue
+            t = 1 - ds[m, s] / rads[s]
+            w = t * t * (3 - 2 * t)  # smoothstep
+            P[m] += (P[m] - pv) * (size - 1) * w[:, None]
+            part[m] = idx
+        return part
+
     def finish(self, height):
         """Scale about the feet, feet on the ground."""
         lo = min(p[0]["p"][:, 1].min() for p in self.mesh.parts)
         self.mesh.lod_parts = len(self.mesh.parts)
         for e in self.extra:  # generator space, like everything emitted so far
             e["emit"]()
+        self.soft = None  # the morph is done; what follows (joint caps) lives in final space
         for v_, _ in self.mesh.parts:
             v_["p"][:, 1] -= lo
             v_["p"] *= height
@@ -467,6 +501,49 @@ class _Out:
                              vertexPart=self.vpart, caps=caps, fields={n: f for n, _, _, f in self.xparts if f})
         print(f"  character {self.name}: {self.mesh.tris()} tris, {len(self.layers)} layers, caps {caps}")
         return self.mesh, self.layers, self.items
+
+
+# ---------------------------------------------------------------- soft-body chest (rig.py parts "soft_L"/"soft_R")
+
+SOFT_STATS = {}  # per character: the detected region (verts per side, radius, size/softness), for tests
+
+
+def _soft_region(out, v, G, morph, r, name, size, softness):
+    """Detects the chest region on the posed base body (body prims, torso part, a height band above
+    the torso pivot, in front of its z plane, within 0.16*H of the midline) and registers the two
+    handle parts: soft_L/soft_R, children of the torso, pivot = the side's region centroid pulled 35%
+    toward the chest wall plane, support radius = the farthest region vert. Returns (size, sides) for
+    _Out.soft_chest; sides is [(pivot, radius, part index), ...] in (L, R) order."""
+    torso = rig.PART["torso"]
+    chest_y, wall_z = out.pivots[torso][1], out.pivots[torso][2]
+    H = r.get("height", 1.0)
+    body = [pr for pr in v.prims if pr["mat"].startswith("Body")]
+    P = np.concatenate([v.skin(pr, G, morph)[0] for pr in body])
+    part = np.concatenate([pr["part"] for pr in body])
+    left_x = G[v.bones["leftUpperArm"]][0, 3] > 0  # which x sign is the character's left
+    lo, hi, loosened = 0.06, 0.30, False
+    while True:
+        m = (part == torso) & (P[:, 1] > chest_y + lo * H) & (P[:, 1] < chest_y + hi * H) \
+            & (P[:, 2] > wall_z) & (np.abs(P[:, 0]) < 0.16 * H)
+        masks = (m & (P[:, 0] > 0), m & (P[:, 0] < 0))
+        if min(mask.sum() for mask in masks) >= 30 or loosened:  # one retry with a loosened band
+            break
+        lo, hi, loosened = lo - 0.02, hi + 0.02, True
+    sides, stats = [], []
+    for s, mask in enumerate(masks):
+        verts = P[mask]
+        assert len(verts) >= 30, f"{name}: soft chest region has only {len(verts)} verts on side {s}"
+        c = verts.mean(0)
+        pivot = c - [0, 0, 0.35 * (c[2] - wall_z)]  # centroid pulled 35% toward the chest wall plane
+        radius = float(np.linalg.norm(verts - pivot, axis=1).max())
+        side = "soft_L" if (s == 0) == left_x else "soft_R"
+        sides.append((pivot, radius, out.add_part(side, "torso", pivot, soft=softness)))
+        stats.append(dict(name=side, verts=int(mask.sum()), radius=round(radius, 4),
+                          pivot=[round(float(x), 4) for x in pivot]))
+    SOFT_STATS[name] = dict(size=size, softness=softness, band=(lo, hi), loosened=loosened, sides=stats)
+    print(f"  {name}: soft chest {stats[0]['verts']}+{stats[1]['verts']} verts, "
+          f"radius {stats[0]['radius']:.3f}/{stats[1]['radius']:.3f}, size {size}, soft {softness}")
+    return size, sides
 
 
 # ---------------------------------------------------------------- shared garments (both base bodies)
@@ -708,6 +785,15 @@ class Generator:
 
         out = _Out(name)
         out.pivots = rig.pivots(v, G)
+
+        # soft-body chest: bust = (size, softness) per recipe; 0 opts out (child-coded recipes), an
+        # unmarked name hashes to a stable default so those characters still differ from each other
+        bust = r.get("bust")
+        if bust is None:
+            h = zlib.crc32(name.encode())
+            bust = (0.9 + (h % 31) / 100, 0.35 + ((h >> 16) % 31) / 100)
+        if bust:
+            out.soft = _soft_region(out, v, G, morph, r, name, *bust)
 
         def emit(P, N, UV, I, img, key, head_w, outline, smooth_face=False, color="#ffffff", body_w=None, part=None):
             if isinstance(key, int):
@@ -1174,10 +1260,12 @@ RECIPES = {
     "mara": dict(skin="#f1cdb5", eyes=("#7b8a5a", "#3d4a2a"), brow="#8f8a86", hair="#c9c4bf", top="#46573e",
                  bottom="#5a4636", shoes="#3a2c22", bun=True, hair_back=False, hair_cut=0.13,
                  skirt=(0.06, 0.30, "#6b5640"), scarf="#a8492e", height=1.0, head=0.95, arm_down=63, elbow=28, tilt=-5,
+                 bust=(1.0, 0.5),
                  morph={"Fcl_EYE_Natural": 0.6, "Fcl_MTH_Fun": 0.25, "Fcl_BRW_Sorrow": 0.25},
                  face=dict(blush=0.3, freckles=True)),
     "pip": dict(skin="#ffe0cf", eyes=("#e2965c", "#8a3f2a"), brow="#a0523d", hair="#e3874f", top="#f1e4c8",
                 bottom="#a1544a", shoes="#6a3b2a", ponytail=0.3, hair_back=False, hair_cut=0.1, height=0.93, head=1.06, tilt=4, turn=-10, arm_down=64,
+                bust=0,
                 morph={"Fcl_ALL_Joy": 0.85}, face=dict(blush=1.0, freckles=True), tie="#3f6e8c"),
     "rook": dict(skin="#e9c2a6", eyes=("#c23b3b", "#3b0d12"), brow="#1c1a1f", hair="#232029", top="#2d2a30",
                  bottom="#3a3238", shoes="#1d1a1c", hair_back=True, height=1.0, head=0.97, blood=1.0, arm_down=74, lean=4, tilt=-7,
@@ -1185,7 +1273,8 @@ RECIPES = {
                  face=dict(scar=True, blood=1.0, seed=3)),
     "sael": dict(skin="#9b6a4e", eyes=("#f2c14e", "#a8641c"), brow="#e8e4dc", hair="#ecebe6", top="#2f5d6b",
                  bottom="#2a3340", shoes="#4a3426", iris="slit", ponytail=0.5, hair_back=False, hair_cut=0.16,
-                 height=1.03, head=0.95, turn=12, elbow=12, lean=-2, morph={"Fcl_EYE_Natural": 0.3}, face=dict(blush=0.15, paint="#e8e4dc"),
+                 height=1.03, head=0.95, turn=12, elbow=12, lean=-2, bust=(1.0, 0.5), morph={"Fcl_EYE_Natural": 0.3},
+                 face=dict(blush=0.15, paint="#e8e4dc"),
                  tie="#c9a34a"),
     # the quiet transfer student: messy ash-brown hair, half-lidded eyes, navy blazer with gold piping
     "kai": dict(base="seed", skin="#f3d6c3", eyes="#5d5a6e", hair="#4f4038", top="#2b3550", bottom="#2f3038",
@@ -1223,35 +1312,35 @@ RECIPES = {
     # innkeeper: warm plump-looking matron, auburn bun, rose blouse and long apron-brown skirt
     "odile": dict(skin="#efc3a2", eyes=("#7a4a2a", "#3a2010"), brow="#6a3a24", hair="#8a4a2a", top="#c0706a",
                   bottom="#5a4636", shoes="#4a3022", bun=True, hair_back=False, hair_cut=0.12, skirt=(0.08, 0.34, "#7a5a3e"),
-                  height=0.99, head=1.0, arm_down=60, elbow=30, tilt=3,
+                  height=0.99, head=1.0, arm_down=60, elbow=30, tilt=3, bust=(1.25, 0.6),
                   morph={"Fcl_ALL_Joy": 0.55}, face=dict(blush=0.7, freckles=False)),
     # priestess: serene, very long pale-gold hair, white vestments, gold sash scarf, closed calm eyes
     "ysolde": dict(skin="#f8e4d6", eyes=("#a8c4e0", "#5a78a0"), brow="#d8c890", hair="#efe1a8", top="#f2efe6",
                    bottom="#e6e2d6", shoes="#c8b890", skirt=(0.04, 0.30, "#f0ede4"), scarf="#d6a845", height=1.02, head=0.97,
-                   arm_down=66, elbow=34, tilt=5, morph={"Fcl_EYE_Natural": 0.5, "Fcl_MTH_Fun": 0.2, "Fcl_BRW_Sorrow": 0.15},
+                   arm_down=66, elbow=34, tilt=5, bust=(1.0, 0.45), morph={"Fcl_EYE_Natural": 0.5, "Fcl_MTH_Fun": 0.2, "Fcl_BRW_Sorrow": 0.15},
                    face=dict(blush=0.2)),
     # scholar/librarian: dark hair in a tight bun, olive skin, plum-ink long skirt, sharp violet eyes
     "ines": dict(skin="#c8956e", eyes=("#8a5ab0", "#3a1a5a"), brow="#1c1620", hair="#2a2030", top="#4a3a6a",
                  bottom="#3a2a4a", shoes="#2a2028", bun=True, hair_back=False, hair_cut=0.1, skirt=(0.05, 0.28, "#2e3a5a"),
-                 height=1.03, head=0.94, arm_down=62, elbow=40, tilt=-6, turn=8,
+                 height=1.03, head=0.94, arm_down=62, elbow=40, tilt=-6, turn=8, bust=(0.95, 0.4),
                  morph={"Fcl_BRW_Angry": 0.25, "Fcl_EYE_Natural": 0.4}, face=dict(blush=0.05)),
     # bard: bright teal hair in a long ponytail, magenta tunic, short red cloak, grin
     "lyra": dict(skin="#f0c8a8", eyes=("#e0509a", "#7a1a4a"), brow="#1a7a7a", hair="#2aa6a0", top="#b03a7a",
                  bottom="#3a3a5a", shoes="#7a2a3a", ponytail=0.42, hair_back=False, hair_cut=0.13, tie="#f2c84a",
-                 cloak=("#a02a3a", 0.85), height=1.0, head=1.03, arm_down=55, elbow=22, turn=-14, tilt=6, sway=1.5,
+                 cloak=("#a02a3a", 0.85), height=1.0, head=1.03, arm_down=55, elbow=22, turn=-14, tilt=6, sway=1.5, bust=(1.05, 0.55),
                  morph={"Fcl_ALL_Joy": 0.7}, face=dict(blush=0.6, freckles=True, seed=5)),
     # hunter: lean, short chestnut hair, forest-green hooded cloak, moss shorts, wary look
     "tamsin": dict(skin="#d9a780", eyes=("#c8a040", "#6a4a14"), brow="#3a2618", hair="#5a3a22", top="#4a5a3a",
                    bottom="#5a4a34", shoes="#3a2a1c", hair_back=False, hair_cut=0.09, ponytail=0.18, tie="#2a3a22",
-                   cloak=("#3a4a30", 0.62), height=1.04, head=0.96, arm_down=72, lean=3, turn=10, tilt=-3,
+                   cloak=("#3a4a30", 0.62), height=1.04, head=0.96, arm_down=72, lean=3, turn=10, tilt=-3, bust=(0.9, 0.35),
                    morph={"Fcl_EYE_Natural": 0.5, "Fcl_BRW_Angry": 0.2}, face=dict(freckles=True, scar=True, seed=9)),
     # healer/herbalist: gentle, long moss-green hair, sage dress with leaf-brown skirt and cream scarf
     "brigid": dict(skin="#f1d0b4", eyes=("#6ab07a", "#2a5a3a"), brow="#4a6a3a", hair="#7aa05a", top="#e8e2c4",
                    bottom="#6a8a5a", shoes="#6a4a30", skirt=(0.10, 0.32, "#5a7a4a"), scarf="#d8cfa8", height=0.98, head=1.0,
-                   arm_down=58, elbow=36, tilt=7, morph={"Fcl_ALL_Joy": 0.3, "Fcl_BRW_Sorrow": 0.2}, face=dict(blush=0.5, freckles=True, seed=2)),
+                   arm_down=58, elbow=36, tilt=7, bust=(1.1, 0.5), morph={"Fcl_ALL_Joy": 0.3, "Fcl_BRW_Sorrow": 0.2}, face=dict(blush=0.5, freckles=True, seed=2)),
     # street kid: tiny, scruffy short black hair, grubby grey-brown tunic, mischievous grin, scraped cheek
     "nell": dict(skin="#b07c58", eyes=("#e8c070", "#8a5a20"), brow="#1c1814", hair="#26201c", top="#8a7a66",
-                 bottom="#4a4036", shoes="#5a4a3a", hair_back=False, hair_cut=0.08, height=0.9, head=1.08, arm_down=60, elbow=20,
+                 bottom="#4a4036", shoes="#5a4a3a", hair_back=False, hair_cut=0.08, height=0.9, head=1.08, arm_down=60, elbow=20, bust=0,
                  tilt=6, turn=12, morph={"Fcl_MTH_Fun": 0.6, "Fcl_EYE_Fun": 0.3},
                  face=dict(blush=0.4, freckles=True, scar=True, seed=14)),
     # ---- enemies: silhouettes first (hoods, masks, tabards, helmets read at 20 m), faces second ----

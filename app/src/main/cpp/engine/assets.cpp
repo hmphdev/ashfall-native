@@ -274,6 +274,7 @@ bool MeshPak::loadRigs(const std::string& file) {
                         if (f == "name") part.name = j.str();
                         else if (f == "parent") part.parent = (int)j.num();
                         else if (f == "swing") part.swing = (float)j.num();
+                        else if (f == "soft") part.soft = (float)j.num();
                         else if (f == "pivot") {
                             float v[3] = {};
                             int n = 0;
