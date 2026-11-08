@@ -303,7 +303,7 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     scModel_ = glGetUniformLocation(shadowCutProg_, "uModel");
     scTex_ = glGetUniformLocation(shadowCutProg_, "uTex");
     p = skyProg_;
-    skyVPR_ = U("uViewProjRot"); skyRot_ = U("uSkyRot"); skyLift_ = U("uSkyLift"); skyScale_ = U("uSkyScale");
+    skyVPR_ = U("uViewProjRot"); skyRot_ = U("uSkyRot"); skyLift_ = U("uSkyLift"); skyScale_ = U("uSkyScale"); skySat_ = U("uSkySat");
     skySun_ = U("uSkySunDir"); skyDisc_ = U("uSunDiscCol"); skyFog_ = U("uFogCol"); skyFogSun_ = U("uFogSunCol");
     skyExposure_ = U("uExposure"); skyGrade_ = U("uGrade"); skyInvRes_ = U("uInvRes");
     skyOvercast_ = U("uOvercast"); skyFlash_ = U("uFlash");
@@ -1076,6 +1076,11 @@ void Renderer::lighting(const Atmosphere& a) {
     hemiSky_ = skyAvg * (a.ambientSky * PI);
     hemiGround_ = a.groundBounce * (a.ambientGround * PI);
     fogCol_ = Vec3{hor.x * a.fogTint.x, hor.y * a.fogTint.y, hor.z * a.fogTint.z} * scale;
+    {   // the haze must match the sky it melts into: same saturation
+        const float l = fogCol_.x * 0.2126f + fogCol_.y * 0.7152f + fogCol_.z * 0.0722f;
+        fogCol_ = Vec3{l, l, l} + (fogCol_ - Vec3{l, l, l}) * a.skySat;
+        fogCol_ = Vec3{std::max(fogCol_.x, 0.f), std::max(fogCol_.y, 0.f), std::max(fogCol_.z, 0.f)};
+    }
     fogSunCol_ = Vec3{fogCol_.x * 1.7f, fogCol_.y * 1.2f, fogCol_.z * 0.8f};
     float intensity = std::max(0.001f, std::max({a.sunColor.x, a.sunColor.y, a.sunColor.z}) / 1.f);
     sunDisc_ = a.sunColor * (1.6f / std::max(1.f, intensity));
@@ -1281,6 +1286,7 @@ void Renderer::render(const FrameParams& f) {
     glUniform1f(skyRot_, skyA.rotation + cloudDrift);  // clouds drift slowly
     glUniform1f(skyLift_, atm.skyLiftA);
     glUniform1f(skyScale_, atm.skyScaleA);
+    glUniform1f(skySat_, atm.skySat);
     glUniform3f(skyPrm2_, skyB.rotation + cloudDrift, atm.skyLiftB, atm.skyScaleB);
     glUniform1f(skyMix_, clampf(atm.skyMix, 0.f, 1.f));
     setVec3(skySun_, skySunDir_);

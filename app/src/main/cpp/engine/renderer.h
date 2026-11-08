@@ -93,6 +93,7 @@ struct Atmosphere {
     // The world is streamed in 9 x 9 chunks, so it is guaranteed to exist out to 256 m. Haze has to
     // end inside that or you see the ground stop; it starts late enough that the midground is clear.
     float hazeStart = 190, hazeEnd = 245;  // metres: distance haze, hiding where the world stops
+    float skySat = 1;                      // sky and horizon-haze saturation (Biome::skySat)
 };
 
 struct FrameParams {
@@ -260,7 +261,7 @@ private:
     GLuint lineVao_ = 0, lineVbo_ = 0;
     size_t lineCap_ = 0;
     GLint shLightVP_ = -1, shModel_ = -1, scLightVP_ = -1, scModel_ = -1, scTex_ = -1;
-    GLint skyVPR_ = -1, skyRot_ = -1, skyLift_ = -1, skyScale_ = -1, skySun_ = -1, skyDisc_ = -1, skyFog_ = -1,
+    GLint skySat_ = -1, skyVPR_ = -1, skyRot_ = -1, skyLift_ = -1, skyScale_ = -1, skySun_ = -1, skyDisc_ = -1, skyFog_ = -1,
           skyFogSun_ = -1, skyExposure_ = -1, skyGrade_ = -1, skyInvRes_ = -1, skyTex2_ = -1, skyPrm2_ = -1, skyMix_ = -1,
           skyTex1_ = -1;
     GLint glVP_ = -1, glCam_ = -1, glRight_ = -1, glUp_ = -1, glFlick_ = -1;

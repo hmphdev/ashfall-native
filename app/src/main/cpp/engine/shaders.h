@@ -734,6 +734,7 @@ uniform sampler2D uSky;
 uniform highp float uSkyRot;
 uniform highp float uSkyLift;   // radians the painted horizon is pushed down (lifts the sun)
 uniform float uSkyScale;
+uniform float uSkySat;          // saturation (Biome::skySat)
 uniform sampler2D uSky2;        // the sky being faded to as you walk into another biome
 uniform highp vec3 uSky2Prm;    // its rotation, lift and scale
 uniform float uSkyMix;          // 0: all uSky .. 1: all uSky2
@@ -758,6 +759,7 @@ void main() {
         vec3 c2 = texture(uSky2, vec2(az + uSky2Prm.x, 0.5 - el2 * 0.31830989)).rgb * uSky2Prm.z;
         col = mix(col, c2, uSkyMix);
     }
+    col = max(mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, uSkySat), 0.0);
     float s = max(dot(vec3(d), uSkySunDir), 0.0);
     col += uSunDiscCol * (pow(s, 900.0) * 6.0 + pow(s, 60.0) * 0.35);
     // the horizon melts into the same fog the distant terrain uses, so hills never cut a hard edge

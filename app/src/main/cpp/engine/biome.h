@@ -49,6 +49,7 @@ struct Biome {
 
     std::string sky;              // sky_<sky>.sky
     float skyScale = 1.f;         // sky texture -> scene radiance
+    float skySat = 1.f;           // sky (and horizon haze) saturation: > 1 for a deeper, bluer sky
     float sunElevationDeg = 22;   // light direction (the azimuth comes from the sky's own sun)
     float skySunLiftDeg = 6;      // lifts the painted sun above the hills
     Vec3 sunColor{1.0f, 0.62f, 0.34f};

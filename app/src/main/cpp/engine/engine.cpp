@@ -933,6 +933,7 @@ void Engine::updateAtmosphere(float dt, bool snap) {
     a.groundBounce = a.fogTint = a.grade = a.waterShallow = a.waterDeep = {0, 0, 0};
     a.ambientSky = a.ambientGround = a.exposure = a.toon = a.sunElevation = 0;
     float skyScale = 0, skyLift = 0;
+    a.skySat = 0;
     float skyW[16] = {};
     for (int i = 0; i < n; ++i) {
         const float w = hereWeights_[i];
@@ -950,6 +951,7 @@ void Engine::updateAtmosphere(float dt, bool snap) {
         a.waterShallow = a.waterShallow + b.waterShallow * w;
         a.waterDeep = a.waterDeep + b.waterDeep * w;
         skyScale += b.skyScale * w;
+        a.skySat += b.skySat * w;
         skyLift += b.skySunLiftDeg * (PI / 180.f) * w;
         auto it = std::find(skyNames_.begin(), skyNames_.end(), b.sky);
         if (it != skyNames_.end() && it - skyNames_.begin() < 16) skyW[it - skyNames_.begin()] += w;
