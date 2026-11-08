@@ -35,12 +35,12 @@ std::vector<Biome> makeBiomes() {
     p.groundB = "ground_savanna";       // warm dry-grass patches between the green
     p.tileA = 2.4f;
     p.tileB = 3.0f;
-    p.tintA = {0.97f, 1.03f, 0.6f};     // saturated yellow-green
+    p.tintA = {0.88f, 1.05f, 0.55f};     // saturated yellow-green
     p.tintB = {1.06f, 0.98f, 0.66f};
     p.blendScale = 0.06f;
     p.blendBias = 0.6f;
-    p.hillAmp = 4.2f;  // a little more roll so hills stack and hide the horizon (world-fill step 3)
-    p.bumpAmp = 0.7f;
+    p.hillAmp = 9.0f;  // rolling hills that stack up and close the horizon, like the MegaKit preview
+    p.bumpAmp = 1.0f;
     p.rockLo = 5.f;
     p.rockHi = 8.f;
     p.rainChance = 0.35f;
@@ -52,7 +52,7 @@ std::vector<Biome> makeBiomes() {
         {"pine_", 14, 14, 60, 0.9f, 1.2f, 0.05f, 2.5f, 0.05f, 0.6f},
         {"rock_set_", 20, 10, 50, 0.6f, 1.3f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
         {"boulder", 10, 15, 55, 0.7f, 1.5f, 0.6f, 1.5f, 0, 0.5f, {0.85f, 0.85f, 0.82f}, W, 0.2f, 0, false, true},
-        {"grass_", 12000, 2.5f, 44, 0.55f, 1.2f, 0, 0.15f, 0.08f, 0.32f, {0.95f, 0.97f, 0.7f}, {1.12f, 1.1f, 0.8f}},  // knee-high: shows the undergrowth
+        {"grass_l", 12000, 2.5f, 44, 0.7f, 1.25f, 0, 0.15f, 0.08f, 0.2f, {0.92f, 0.95f, 0.85f}, {1.08f, 1.06f, 1.0f}},  // wide lime blades (grass_lush.py), knee-high
         nearWater({"bush_", 14, 4, 60, 0.6f, 1.0f, 0.4f, 0.6f}, 5.f),
         nearWater({"fern_", 40, 4, 60, 0.8f, 1.3f, 0, 0.3f}, 3.5f),
         // world-fill step 3 (appended; rule order above is unchanged so old seeds still line up):

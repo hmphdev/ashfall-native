@@ -130,7 +130,7 @@ def build():
             p = os.path.join(SRC, g + ".gltf")
             s = (9.5 + 1.2 * i) / _height(p)
             out.append(mk.tree_mesh(p, f"mk{colour}_{i}", "mk_bark_twisted", f"mk_leaves_{colour}",
-                                    scale=s, bark_tris=700, leaf_keep=0.55))
+                                    scale=s, bark_tris=700, leaf_keep=0.85, leaf_grow=1.06))
             out.append(mk.tree_mesh(p, f"mk{colour}_mid_{i}", "mk_bark_twisted", f"mk_leaves_{colour}",
                                     scale=s, bark_tris=160, leaf_keep=0.14, leaf_grow=1.9))
             out.append(far_tree(f"mk{colour}_far_{i}", 11 + i, g, s, "mk_bark_twisted",

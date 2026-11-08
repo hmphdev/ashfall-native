@@ -380,8 +380,9 @@ def new_content():
     import lush
     meshes, layers = megakit.build()
     far_meshes, _ = farkit.build()
+    import grass_lush
     lush_meshes, lush_layers = lush.build()
-    return meshes + far_meshes + lush_meshes, layers + lush_layers
+    return meshes + far_meshes + lush_meshes + grass_lush.build(), layers + lush_layers
 
 
 # ---------------------------------------------------------------- main
