@@ -50,12 +50,15 @@ static float grassHeightScale(float x, float z) {
 
 // The rules that make the skyline: placed identically in near and far chunks (far ones use *_far_ meshes).
 bool isSmall(const std::string& f) {
-    for (const char* p : {"grass_", "snowgrass_", "fern_", "tallgrass_", "reed_", "beachgrass_", "monstera_", "giantfern_"})
+    for (const char* p : {"grass_", "snowgrass_", "fern_", "tallgrass_", "reed_", "beachgrass_", "monstera_", "giantfern_",
+                          "flower", "clover_",   // MegaKit flower/clover patches: grass-batch cutout clumps
+                          "mkfern_", "mkplant_", "mushroom_", "mkgrass"})  // MegaKit undergrowth
         if (startsWith(f, p)) return true;
     return false;
 }
 bool isClutter(const std::string& f) {
     return startsWith(f, "bush_") || startsWith(f, "scrub_") || startsWith(f, "sage_") || startsWith(f, "rock_set_") || startsWith(f, "rock_moss_") ||
+           startsWith(f, "pebble_") || startsWith(f, "mkbush") ||
            f == "log" || f == "stump" || f == "branches";
 }
 }  // namespace
@@ -837,15 +840,13 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
     // Ground cover goes to the grass batch and thins out with distance (each clump gets its own cull
     // distance between 12 and 30 m). Clutter (bushes, small rocks, logs, stumps, scrub) goes to the
     // clutter batches and is culled at 35-60 m. Trees, boulders and cacti shape the skyline: they're
-    // placed the same way in far chunks, which draw their cheap *_far_ versions.
+    // placed the same way in far chunks, which draw their cheap *_far_ versions. Clutter with a far
+    // set (bush_far_, rock_set_far_) is placed in far chunks too, into the skyline batches.
     const std::string& f = r.family;
     const bool small = isSmall(f), clut = !small && isClutter(f);
     // solid thin-blade grass: opaque, two-sided, no cutout (cheap on a fill-bound GPU)
     const bool blade = startsWith(f, "grass_") || startsWith(f, "snowgrass_");
-    if (lod > 0 && (small || clut)) return;
-    cutoutTarget_ = blade ? &blades : small ? &grass : clut ? &clutterCut : &foliage;
-    opaqueTarget_ = blade ? &blades : (small || clut) ? &clutter : &opaque;
-    struct Restore { World& w; ~Restore() { w.cutoutTarget_ = &w.foliage; w.opaqueTarget_ = &w.opaque; } } restore{*this};
+    if (lod > 0 && small) return;
     auto fam = c.meshes.family(f);
     if (fam.empty()) return;
     std::vector<const PakMesh*> far;
@@ -855,6 +856,14 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         std::string base = f.back() == '_' ? f : f + "_";
         far = c.meshes.family(base + "far_");
     }
+    // clutter joins the skyline once it has a "<family>far_" set; without one it still drops out
+    if (lod > 0 && clut && far.empty()) return;
+    // far clutter draws with the skyline batches: the clutter batches are gated by kClutterFar
+    // and would never be drawn for a far chunk
+    const bool farClut = lod > 0 && clut;
+    cutoutTarget_ = blade ? &blades : small ? &grass : (clut && !farClut) ? &clutterCut : &foliage;
+    opaqueTarget_ = blade ? &blades : (small || clut) && !farClut ? &clutter : &opaque;
+    struct Restore { World& w; ~Restore() { w.cutoutTarget_ = &w.foliage; w.opaqueTarget_ = &w.opaque; } } restore{*this};
     Rng rng(hash4(gen->seed(), (uint32_t)cx, (uint32_t)cz, (uint32_t)(biome * 64 + ruleIndex)));
     const float expected = r.density() * kChunk * kChunk;
     const int count = (int)expected + (rng.next() < expected - std::floor(expected) ? 1 : 0);
@@ -923,8 +932,10 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         }
         if (small || clut) {
             // Tall seed-head grass and reeds carry the silhouette farthest; ferns next; short grass last.
-            const bool tall = startsWith(f, "tallgrass_") || startsWith(f, "reed_") || startsWith(f, "beachgrass_");
-            const bool fern = startsWith(f, "fern_") || startsWith(f, "monstera_") || startsWith(f, "giantfern_");
+            const bool tall = startsWith(f, "tallgrass_") || startsWith(f, "reed_") || startsWith(f, "beachgrass_") ||
+                              startsWith(f, "mkgrass");
+            const bool fern = startsWith(f, "fern_") || startsWith(f, "monstera_") || startsWith(f, "giantfern_") ||
+                              startsWith(f, "mkfern_");
             float farD = small
                 ? (tall ? lerpf(30.f, 55.f, std::sqrt(farU))
                         : fern ? lerpf(22.f, 45.f, std::sqrt(farU))

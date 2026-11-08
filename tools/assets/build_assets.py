@@ -6,7 +6,9 @@
   sky_<name>.sky equirect skies (ETC2 sRGB) with measured sun direction and sky colours
   rig.json       rigid-part rigs of the characters (parts, pivots, one part byte per vertex; see rig.py)
 
-Sources: procedural painting (surfaces, vegetation, skies), Poly Haven (CC0 props) and two VRM sample
+Sources: procedural painting (surfaces, vegetation, skies), Poly Haven (CC0 props), the Quaternius
+Stylized Nature MegaKit (CC0, https://opengameart.org/content/stylized-nature-megakit — merged in by
+tools/assets/merge_pak.py + megakit.py from backups/cc0_models.tgz) and two VRM sample
 bodies for the anime characters (VRM Public License 1.0; Seed-san model by VirtualCast, Inc.). Downloads are cached in tools/assets/.cache.
 Characters are recipes in anime.py; preview them with preview_characters.py (rigs: preview_rig.py).
 First-person viewmodels (vm_sword, vm_axe, vm_spear, vm_club, vm_bow + vm_bow_arrow) come from viewmodel.py; preview them with preview_viewmodel.py.

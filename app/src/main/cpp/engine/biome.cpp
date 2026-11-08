@@ -37,22 +37,47 @@ std::vector<Biome> makeBiomes() {
     p.tintA = {0.95f, 1.0f, 0.86f};
     p.blendScale = 0.06f;
     p.blendBias = 0.72f;
-    p.hillAmp = 3.5f;
-    p.bumpAmp = 0.6f;
+    p.hillAmp = 4.2f;  // a little more roll so hills stack and hide the horizon (world-fill step 3)
+    p.bumpAmp = 0.7f;
     p.rockLo = 5.f;
     p.rockHi = 8.f;
     p.rainChance = 0.35f;
     p.fireflies = true;
     p.ember = true;
     p.scatter = {
-        {"oak_", 22, 14, 60, 0.9f, 1.25f, 0.06f, 2.5f, 0.04f, 0.55f, {0.9f, 0.95f, 0.85f}, {1.05f, 1.05f, 1.0f}},
+        {"mk_oak_", 115, 14, 60, 0.9f, 1.25f, 0.06f, 2.5f, 0.04f, 0.45f, {0.84f, 0.93f, 0.78f}, {1.12f, 1.06f, 0.85f}},  // MegaKit oak (was procedural "oak_"), ~4x, softer glades, warm/cool tints
         {"bush_", 40, 6, 50, 0.7f, 1.2f, 0.4f, 0.8f, 0.07f, 0.5f},
-        {"pine_", 6, 14, 60, 0.9f, 1.2f, 0.05f, 2.5f, 0.05f, 0.6f},
-        {"rock_set_", 12, 10, 50, 0.6f, 1.3f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
-        {"boulder", 6, 15, 55, 0.7f, 1.5f, 0.6f, 1.5f, 0, 0.5f, {0.85f, 0.85f, 0.82f}, W, 0.2f, 0, false, true},
-        {"grass_", 12000, 2.5f, 44, 0.9f, 2.0f, 0, 0.15f, 0.08f, 0.32f, {0.88f, 0.95f, 0.8f}, {1.05f, 1.1f, 0.95f}},
+        {"pine_", 14, 14, 60, 0.9f, 1.2f, 0.05f, 2.5f, 0.05f, 0.6f},
+        {"rock_set_", 20, 10, 50, 0.6f, 1.3f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
+        {"boulder", 10, 15, 55, 0.7f, 1.5f, 0.6f, 1.5f, 0, 0.5f, {0.85f, 0.85f, 0.82f}, W, 0.2f, 0, false, true},
+        {"grass_", 12000, 2.5f, 44, 0.55f, 1.2f, 0, 0.15f, 0.08f, 0.32f, {0.88f, 0.95f, 0.8f}, {1.05f, 1.1f, 0.95f}},  // knee-high: shows the undergrowth
         nearWater({"bush_", 14, 4, 60, 0.6f, 1.0f, 0.4f, 0.6f}, 5.f),
         nearWater({"fern_", 40, 4, 60, 0.8f, 1.3f, 0, 0.3f}, 3.5f),
+        // world-fill step 3 (appended; rule order above is unchanged so old seeds still line up):
+        // copse undergrowth shares the oaks' cluster field (clusterScale 0.04) so bushes and ferns
+        // gather around the trunks; slightly higher bias keeps them at the copse edge.
+        {"bush_", 36, 5, 55, 0.9f, 1.5f, 0.4f, 0.5f, 0.04f, 0.57f},
+        {"fern_", 28, 4, 50, 0.8f, 1.3f, 0, 0.25f, 0.04f, 0.60f},
+        // MegaKit accents: flower patches, clover and pebbles in the near/middle band
+        {"flower3_", 110, 4, 45, 1.0f, 1.5f, 0, 0.10f, 0.085f, 0.46f},
+        {"flower4_", 60, 4, 45, 0.9f, 1.3f, 0, 0.10f, 0.085f, 0.49f},
+        {"clover_", 50, 3, 40, 1.0f, 1.8f, 0, 0.10f, 0.10f, 0.54f},
+        {"pebble_", 44, 3, 45, 0.8f, 1.6f, 0, 0.15f, 0.07f, 0.58f, W, W, 0.02f, 0, false, true},
+        // MegaKit lush pass (appended). Autumn groves use their own cluster field (0.03) so they
+        // form separate orange / red / gold stands, with matching bushes and grass under them.
+        {"mkred_", 18, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.51f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
+        {"mkorange_", 24, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.48f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
+        {"mkgold_", 18, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.50f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
+        {"mkbushau_", 30, 5, 55, 0.8f, 1.3f, 0.4f, 0.5f, 0.03f, 0.49f},
+        {"mkgrassau_", 220, 3, 45, 0.8f, 1.4f, 0, 0.1f, 0.03f, 0.44f},
+        {"mkgrassgd_", 110, 3, 45, 0.8f, 1.4f, 0, 0.1f, 0.03f, 0.50f},
+        // big mossy rocks in small groups, and the green copses' flowering bushes, ferns, mushrooms
+        {"mkrock_", 20, 15, 60, 1.0f, 3.0f, 0.6f, 1.5f, 0.05f, 0.52f, {0.9f, 0.92f, 0.88f}, {1.05f, 1.05f, 1.0f}, 0.25f, 0, false, true},
+        {"mkbush_", 40, 5, 55, 0.8f, 1.3f, 0.4f, 0.5f, 0.04f, 0.44f},
+        {"mkfern_", 60, 4, 50, 0.8f, 1.3f, 0, 0.25f, 0.04f, 0.43f},
+        {"mkplant_", 40, 4, 45, 0.8f, 1.3f, 0, 0.2f, 0.06f, 0.48f},
+        {"mushroom_", 30, 3, 40, 0.8f, 1.6f, 0, 0.1f, 0.04f, 0.50f},
+        {"mkgrass_", 160, 3, 45, 0.8f, 1.4f, 0, 0.1f, 0.06f, 0.36f, {0.9f, 0.95f, 0.85f}, {1.08f, 1.08f, 1.0f}},
     };
     out.push_back(p);
 
@@ -225,7 +250,7 @@ std::vector<Biome> makeBiomes() {
     f.rainChance = 0.45f;
     f.ember = true;
     f.scatter = {
-        {"oak_", 40, 9, 55, 0.9f, 1.3f, 0.06f, 2.0f, 0, 0.5f, {0.88f, 0.92f, 0.85f}, {1.05f, 1.05f, 1.0f}},
+        {"mk_oak_", 22, 9, 55, 0.9f, 1.3f, 0.06f, 2.0f, 0, 0.5f, {0.88f, 0.92f, 0.85f}, {1.05f, 1.05f, 1.0f}},  // MegaKit oak; unclustered, so count stays low (6265 tris each)
         {"pine_", 70, 12, 60, 0.85f, 1.25f, 0.05f, 2.2f, 0, 0.5f, {0.88f, 0.9f, 0.88f}, {1.05f, 1.05f, 1.0f}},
         {"fir_", 30, 14, 60, 0.9f, 1.2f, 0.05f, 2.2f},
         {"bush_", 70, 5, 45, 0.7f, 1.3f, 0.4f, 0.8f, 0.09f, 0.45f},
@@ -492,7 +517,7 @@ std::vector<Biome> makeBiomes() {
     ch.fireflies = true;           // optional: drifting petals particle would suit it even better
     ch.scatter = {
         {"cherry_", 32, 7, 55, 0.9f, 1.3f, 0.06f, 3.5f, 0.05f, 0.45f, {0.97f, 0.97f, 0.97f}, {1.05f, 1.03f, 1.03f}},
-        {"oak_", 6, 14, 55, 0.9f, 1.2f, 0.06f, 2.5f, 0.04f, 0.55f, {0.95f, 1.0f, 0.9f}, {1.05f, 1.05f, 1.0f}},
+        {"mk_oak_", 6, 14, 55, 0.9f, 1.2f, 0.06f, 2.5f, 0.04f, 0.55f, {0.95f, 1.0f, 0.9f}, {1.05f, 1.05f, 1.0f}},
         {"bush_", 24, 5, 45, 0.7f, 1.1f, 0.4f, 0.8f, 0.07f, 0.5f},
         {"grass_", 9000, 2.5f, 40, 1.0f, 2.25f, 0, 0.15f, 0.08f, 0.35f, {0.9f, 1.0f, 0.85f}, {1.05f, 1.1f, 0.95f}},
         {"fern_", 30, 4, 40, 0.7f, 1.1f, 0, 0.4f, 0.12f, 0.5f},
