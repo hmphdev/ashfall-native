@@ -18,6 +18,8 @@ jobs:
   preview:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: write  # publish previews to the rolling per-branch release (artifacts hit the account quota)
     env:
       EGL_PLATFORM: surfaceless
       LIBGL_ALWAYS_SOFTWARE: "1"
@@ -41,16 +43,22 @@ jobs:
           python tools/assets/preview_rig.py out/rig.png
           python tools/assets/preview_weapons.py out/weapons.png
           python tools/verify_rig.py --assets app/src/main/assets
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: asset-previews
-          path: out
-          if-no-files-found: warn
+      - name: Publish previews to the rolling release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="ci-${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" --title "CI ${GITHUB_REF_NAME}" \
+              --notes "Automatic build of ${GITHUB_SHA}."
+          gh release upload "$tag" out/*.png --clobber
 
   headless:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write  # publish shots/film to the rolling per-branch release (artifacts hit the account quota)
     steps:
       - uses: actions/checkout@v4
         with:
@@ -90,9 +98,13 @@ jobs:
               Image.open(f).save(f[:-4] + ".png")
               os.remove(f)
           PY
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: headless-shots
-          path: out
-          if-no-files-found: warn
+      - name: Publish shots and the soft film to the rolling release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="ci-${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" --title "CI ${GITHUB_REF_NAME}" \
+              --notes "Automatic build of ${GITHUB_SHA}."
+          gh release upload "$tag" out/*.png out/*.gif --clobber
