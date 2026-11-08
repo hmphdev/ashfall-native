@@ -1473,7 +1473,11 @@ void Renderer::dynamicResolution() {
         const float budget = 1000.f / quality_.dynFps * 0.92f;
         float want = dynScale_;
         if (hasTimer_ && gpuMs_ > 0) {
-            want = dynScale_ * std::sqrt(budget / std::max(gpuMs_, 0.1f));
+            // Mali overlaps one frame's fragment work with the next frame's vertex work, so the
+            // elapsed-time query can span more than a frame (35 ms on frames that come every
+            // 23 ms). The GPU can't be slower than the frames it delivers: clip to the interval.
+            const float g = frameMs_ > 0 ? std::min(gpuMs_, frameMs_) : gpuMs_;
+            want = dynScale_ * std::sqrt(budget / std::max(g, 0.1f));
         } else {
             // only the frame interval: under vsync it can't show headroom, so probe upwards slowly
             if (frameMs_ > budget * 1.12f) want = dynScale_ * 0.95f;
