@@ -398,6 +398,7 @@ class _Out:
         self.xparts = []  # extra rig parts (cloth chains, soft chest): (name, parent index, pivot, fields)
         self.extra = []  # hidden rig geometry emitted after the LOD split (each has an "emit" callable)
         self.soft = None  # (size, [(pivot, radius, part index) x 2]) once the chest region is detected
+        self.body_tree = None  # cKDTree of the posed, bust-morphed skin: the cloth-fit target
 
     def add_part(self, name, parent, pivot, **fields):
         """A rig part beyond rig.PARTS (pivot in generator space); returns its index. fields go into
@@ -421,13 +422,16 @@ class _Out:
         return lname
 
     def emit(self, P, N, UV, I, lname, img, color, head_w, outline, face=False, preview=None, body_w=None,
-             part=None):
+             part=None, fit=False):
         """color: hex string or per-vertex (n, 3) sRGB array. preview: an already-coloured image for
         the preview renderer (the engine gets the neutral layer + vertex colour instead). part: rig part
-        per vertex (default: the part of the nearest body vertex)."""
+        per vertex (default: the part of the nearest body vertex). fit: seat this prim on the body
+        (cloth_fit) - the base clothes, which otherwise float at their modelled stand-off."""
         self.layer(lname, img)
         if self.soft is not None:  # chest size morph + part re-pointing, before any part defaults
             part = self.soft_chest(P, part)
+        if fit:  # after the morph, so the cloth seats on the bust it follows
+            part = self.cloth_fit(P, part)
         # wind every triangle to face along its normals: back-face culling and the inverted-hull
         # outline both depend on it (the base mesh already is; generated pieces may not be)
         tri = np.asarray(I).reshape(-1, 3).copy()
@@ -455,10 +459,12 @@ class _Out:
         """The bust morph, run on every emitted prim while self.soft is set. Only verts on the torso
         part within a side's support radius morph: the body's chest and the garments that default to
         the torso part. Hair, head, caps and the limbs keep their parts and never morph. Claimed verts
-        go to the NEARER side's handle: they move outward from its pivot by (size - 1) * smoothstep(1 -
-        d / radius) — P is morphed in place, so preview items and the body reference the callers keep
-        are truthful — and their rig part becomes that side's soft part. `part` (None / scalar / array)
-        comes back as a per-vertex array when a side claims any vert."""
+        go to the NEARER side's handle — P is morphed in place, so preview items and the body reference
+        the callers keep are truthful — and their rig part becomes that side's soft part. `part`
+        (None / scalar / array) comes back as a per-vertex array when a side claims any vert.
+        The bulge is a teardrop, not a ball: it projects along the breast's axis (out of the chest
+        wall, a little to the side and down), the upper pole melts into the collarbone instead of
+        puffing towards it, and the sternum keeps a valley between the sides."""
         size, sides = self.soft
         rads = np.array([rad for _, rad, _ in sides])
         ds = np.stack([np.linalg.norm(P - pv, axis=1) for pv, _, _ in sides], 1)
@@ -470,14 +476,61 @@ class _Out:
                 np.linalg.norm(P[:, None] - self.pivots[None], axis=2).argmin(1)
         part = np.broadcast_to(np.asarray(part), (len(P),)).astype(np.uint8).copy()
         best = ds.argmin(1)  # the sternum sits in both balls: it follows the nearer handle
-        for s, (pv, _, idx) in enumerate(sides):
+        for s, (pv, rad, idx) in enumerate(sides):
             m = near[:, s] & (best == s) & (part == rig.PART["torso"])
             if not m.any():
                 continue
             t = 1 - ds[m, s] / rads[s]
             w = t * t * (3 - 2 * t)  # smoothstep
-            P[m] += (P[m] - pv) * (size - 1) * w[:, None]
+            pm = P[m]
+            # upper pole fade: full below the pivot + a quarter radius, gone by three quarters up
+            u = np.clip((pm[:, 1] - (pv[1] + 0.25 * rad)) / (0.45 * rad), 0, 1)
+            up = 1 - u * u * (3 - 2 * u)
+            # cleavage: no displacement on the midline, full by half the pivot's own offset out
+            c = np.clip(np.abs(pm[:, 0]) / (0.45 * rads[s]), 0, 1)
+            sep = c * c * (3 - 2 * c)
+            amt = (size - 1) * w * up * sep
+            axis = np.array([np.sign(pv[0]) * 0.26, -0.16, 1.0])
+            axis /= np.linalg.norm(axis)
+            P[m] += axis[None, :] * (amt * (0.8 * rad))[:, None] + (pm - pv) * (amt * 0.25)[:, None]
             part[m] = idx
+        return part
+
+    # How much air the base clothes keep over the skin, per hugging part group: the torso and the
+    # chest handles read as cloth on skin, sleeves and legs keep a little more looseness. A vert's
+    # gap fades the fit out between _FIT_G0 and _FIT_G1, so hems, collars and modelled flares keep
+    # their looseness instead of snapping to the skin.
+    _FIT_OFF, _FIT_G0, _FIT_G1 = 0.005, 0.03, 0.065
+
+    def cloth_fit(self, P, part):
+        """Seats base-clothing verts (the Tops/Bottoms shells) on the posed body: every vert of a
+        hugging part is pulled along its offset from the nearest skin point until only a fabric
+        thickness of air times the group's looseness is left. P is morphed in place, like soft_chest,
+        so the preview items stay truthful."""
+        if self.body_tree is None:
+            return part
+        if part is None:  # resolve the default here so the region test can use it
+            part = self.body_ref[2][self.body_ref[0].query(P)[1]] if self.body_ref else \
+                np.linalg.norm(P[:, None] - self.pivots[None], axis=2).argmin(1)
+        part = np.broadcast_to(np.asarray(part), (len(P),)).astype(np.uint8).copy()
+        groups = (([rig.PART["torso"]] + ([i for _, _, i in self.soft[1]] if self.soft else []), 0.22),
+                  ([rig.PART["upperarm_L"], rig.PART["upperarm_R"]], 0.40),
+                  ([rig.PART["hips"], rig.PART["thigh_L"], rig.PART["thigh_R"]], 0.45))
+        ks = np.zeros(len(P))
+        m = np.zeros(len(P), bool)
+        for ids, k in groups:
+            g = np.isin(part, ids)
+            m |= g
+            ks[g] = k
+        if not m.any():
+            return part
+        d, nn = self.body_tree.query(P[m])
+        q = self.body_tree.data[nn]
+        gap = np.maximum(d, 1e-6)
+        t = np.clip((gap - self._FIT_G0) / (self._FIT_G1 - self._FIT_G0), 0, 1)
+        w = 1 - t * t * (3 - 2 * t)  # 1: the cloth hugs, 0: past the fade the shell keeps its cut
+        g_new = self._FIT_OFF + (gap - self._FIT_OFF) * ks[m]
+        P[m] = q + (P[m] - q) * (gap + (g_new - gap) * w)[:, None] / gap[:, None]
         return part
 
     def finish(self, height):
@@ -795,13 +848,24 @@ class Generator:
         if bust:
             out.soft = _soft_region(out, v, G, morph, r, name, *bust)
 
-        def emit(P, N, UV, I, img, key, head_w, outline, smooth_face=False, color="#ffffff", body_w=None, part=None):
+        # the cloth-fit target: the posed skin, bust-morphed (a copy - the real body prims morph once,
+        # at their own emit), so the base clothes seat on the chest they follow
+        from scipy.spatial import cKDTree
+        body_pr = [pr for pr in v.prims if pr["mat"].startswith("Body")]
+        body_P = np.concatenate([v.skin(pr, G, morph)[0] for pr in body_pr])
+        if out.soft is not None:
+            out.soft_chest(body_P, np.concatenate([pr["part"] for pr in body_pr]))
+        out.body_tree = cKDTree(body_P)
+
+        def emit(P, N, UV, I, img, key, head_w, outline, smooth_face=False, color="#ffffff", body_w=None, part=None,
+                 fit=False):
             if isinstance(key, int):
                 lname, limg, color = target(key, img)
                 out.emit(P, N, UV, I, lname, limg, color, head_w, outline, smooth_face, preview=img, body_w=body_w,
-                         part=part)
+                         part=part, fit=fit)
             else:
-                out.emit(P, N, UV, I, key, img, color, head_w, outline, smooth_face, body_w=body_w, part=part)
+                out.emit(P, N, UV, I, key, img, color, head_w, outline, smooth_face, body_w=body_w, part=part,
+                         fit=fit)
 
         # Texture sharing: tinted pieces use one neutral (greyscale) base layer shared by every character
         # and take their colour from the vertices; only faces, irises and blood-damaged pieces are unique.
@@ -864,7 +928,7 @@ class Generator:
                 tri = idx.reshape(-1, 3)
                 idx = tri[~hidden[tri].all(1)].reshape(-1)
             emit(P, N, uv, idx, img, pr["tex"], pr["head_w"], not pr["mat"].startswith(NO_OUTLINE), face,
-                 body_w=pr["body_w"], part=pr["part"])
+                 body_w=pr["body_w"], part=pr["part"], fit=pr["mat"].startswith(("Tops", "Bottoms")))
             ref.append((P, pr["body_w"], pr["part"]))
         _set_body_ref(out, ref)
 

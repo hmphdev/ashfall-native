@@ -91,6 +91,19 @@ def main():
     assert mo[0] > ma[0] and mo[1] > ma[1], f"odile's region verts {mo} not farther than mara's {ma}"
     ok.append(f"odile region verts farther from the pivots than mara's: {[round(x, 4) for x in mo]} vs {[round(x, 4) for x in ma]}")
 
+    # ---- 2b. cloth fit: the Tops/Bottoms shells seat on the skin (pulled in by mm-cm), never blown out
+    orig_fit = anime._Out.cloth_fit
+    anime._Out.cloth_fit = lambda self, P, part: part
+    try:
+        nofit = gen.build("mara_nofit", anime.RECIPES["mara"])[0]
+    finally:
+        anime._Out.cloth_fit = orig_fit
+    seat = np.linalg.norm(meshes["mara"][0].merged()[0]["p"] - nofit.merged()[0]["p"], axis=1)
+    assert seat.max() > 0.004, f"mara: the cloth fit moved nothing (max {seat.max()})"
+    assert (seat > 0.002).sum() > 200, f"mara: only {int((seat > 0.002).sum())} verts seated"
+    assert seat.max() < 0.05, f"mara: the cloth fit moved verts by {seat.max()} m, too far"
+    ok.append(f"mara: cloth seated on the body, max {seat.max() * 1000:.0f} mm, {int((seat > 0.002).sum())} verts")
+
     # ---- 3. kai (seed base) and nell (bust=0): no soft parts, unmorphed
     for name in ("kai", "nell"):
         e = entries[name]
