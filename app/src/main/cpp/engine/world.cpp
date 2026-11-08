@@ -39,6 +39,30 @@ static float clusterDensity(const ScatterRule& r, float x, float z) {
     return t * t * (3.f - 2.f * t);
 }
 
+// Meadow grass hue (PLAINS "grass_l" only): lime by default, turning gold / orange / red where the
+// autumn groves stand, like the MegaKit preview. The warm field is the autumn trees' own cluster noise
+// (clusterScale 0.03, bias ~0.5), broken into patches by a finer noise.
+// Returns a multiplier for the blade's vertex colour (lime tip ~ (168,235,41)).
+static Vec3 meadowHue(float x, float z, float jitter) {
+    const float cl = fbm(x * 0.03f + 11.f, z * 0.03f - 4.f);
+    float warm = clampf((cl - 0.47f) / 0.05f, 0.f, 1.f);
+    warm = warm * warm * (3.f - 2.f * warm);
+    // inside a grove the warm grass comes in patches with lime between them, not as one sheet
+    float patch = clampf((fbm(x * 0.09f + 5.f, z * 0.09f + 77.f) - 0.40f) / 0.05f, 0.f, 1.f);
+    warm *= patch * patch * (3.f - 2.f * patch);
+    // greens: yellow-lime swathes and a few deeper patches
+    const float gv = fbm(x * 0.08f - 9.f, z * 0.08f + 41.f);
+    Vec3 green = lerp(Vec3{0.88f, 0.94f, 0.85f}, Vec3{1.14f, 1.0f, 1.1f}, clampf((gv - 0.3f) / 0.4f, 0.f, 1.f));
+    if (warm <= 0.f) return green;
+    // which autumn colour: gold -> orange -> red across a finer field
+    const float k = clampf((fbm(x * 0.07f + 51.f, z * 0.07f + 23.f) - 0.15f) / 0.4f + (jitter - 0.5f) * 0.6f, 0.f, 1.f);
+    const Vec3 gold{1.34f, 0.77f, 1.2f}, orange{1.37f, 0.52f, 0.75f}, red{1.22f, 0.27f, 0.7f};
+    const Vec3 au = k < 0.5f ? lerp(gold, orange, k * 2.f) : lerp(orange, red, k * 2.f - 1.f);
+    // a few green tufts stay mixed into the warm patches
+    if (jitter < 0.15f) warm *= 0.3f;
+    return lerp(green, au, warm);
+}
+
 // Most of a meadow is ankle-to-knee grass; chest-high waves only where the noise peaks. The tall
 // swathes are what read as "Tsushima", but if every tuft is chest-high the field is a wall and you
 // cannot see anything. Shared by the ring and the scatter so both draw the same swathes.
@@ -910,6 +934,7 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         }
         float s = lerpf(r.sMin, r.sMax, su) * (blade ? grassHeightScale(x, z) : 1.f);
         Vec3 tint = lerp(r.tintLo, r.tintHi, tu);
+        if (blade && r.family == "grass_l") tint = tint * meadowHue(x, z, farU);
         float y = g.h;
         if (!small) {
             // seat it on the lowest ground under its footprint; too steep: skip it
@@ -1143,6 +1168,7 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             Vec3 tint = lerp(rule->tintLo, rule->tintHi, rng.next() * 0.5f + patch * 0.5f);
             tint *= 0.80f + 0.30f * rng.next();
             if (rng.next() < 0.07f) tint = {tint.x * 1.12f, tint.y, tint.z * 0.72f};
+            if (rule->family == "grass_l") tint = tint * meadowHue(px, pz, rng.next());
             const Mat4 xf = Mat4::translation({px, gr.h - rule->sink * s, pz}) * Mat4::rotY(rng.next() * PI * 2) *
                             Mat4::scale({s, s, s});
             const size_t v0 = out.verts.size();
