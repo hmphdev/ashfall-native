@@ -335,7 +335,8 @@ def thin_cards(prim, keep, seed=0, grow=1.2):
     return out
 
 
-def tree_mesh(gltf_path, name, bark_layer, leaf_layer, scale=1.0, bark_tris=None, leaf_keep=None):
+def tree_mesh(gltf_path, name, bark_layer, leaf_layer, scale=1.0, bark_tris=None, leaf_keep=None,
+              leaf_grow=1.2):
     """One Mesh, one part per primitive, with the engine's tree conventions.
 
     Bark keeps the glTF normals and gets an ink outline; leaves get crown-blend normals, no
@@ -348,7 +349,7 @@ def tree_mesh(gltf_path, name, bark_layer, leaf_layer, scale=1.0, bark_tris=None
     if bark_tris:
         prims = [p if _is_leaf(p) else decimate_bark(p, bark_tris) for p in prims]
     if leaf_keep:
-        prims = [thin_cards(p, leaf_keep) if _is_leaf(p) else p for p in prims]
+        prims = [thin_cards(p, leaf_keep, grow=leaf_grow) if _is_leaf(p) else p for p in prims]
     if scale != 1.0:
         for p in prims:
             p["pos"] = (p["pos"].astype(np.float64) * scale).astype(np.float32)
@@ -565,6 +566,11 @@ def build():
     mesh5 = tree_mesh(os.path.join(SRC, "CommonTree_5.gltf"), "mk_oak_2",
                       bark.name, leaves.name, bark_tris=600)
     far = [far_oak("mk_oak_far_0", 1), far_oak("mk_oak_far_1", 2)]
+    # mid versions for the 40-80 m band (World::CHUNK_MID): same shapes, quarter of the cards
+    far += [tree_mesh(os.path.join(SRC, g + ".gltf"), f"mk_oak_mid_{i}", bark.name, leaves.name,
+                      scale=sc, bark_tris=160, leaf_keep=0.25, leaf_grow=1.6)
+            for i, (g, sc) in enumerate((("CommonTree_1", 1.0), ("CommonTree_3", 7.0 / 9.18),
+                                         ("CommonTree_5", 1.0)))]
 
     plant_layers = {"Leaves": small_leaves.name, "Flowers": flowers.name}
     plants = [

@@ -847,6 +847,9 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
     // solid thin-blade grass: opaque, two-sided, no cutout (cheap on a fill-bound GPU)
     const bool blade = startsWith(f, "grass_") || startsWith(f, "snowgrass_");
     if (lod > 0 && small) return;
+    // the 40-80 m band (CHUNK_MID): undergrowth there is mostly past its own cull distance but would
+    // still cost vertex work, so only the grass blades (the meadow's colour) are built
+    if (detail == CHUNK_MID && small && !blade) return;
     auto fam = c.meshes.family(f);
     if (fam.empty()) return;
     std::vector<const PakMesh*> far;
@@ -896,6 +899,15 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         const bool useFar = !far.empty() && (lod > 0 || blade);
         const PakMesh& m = useFar ? *far[(uint32_t)(farU * 1000) % far.size()]
                                   : *fam[pick % fam.size()];
+        // in the 40-80 m band a tree draws its "<family>mid_<n>" version when there is one (same
+        // shape, a quarter of the leaf cards); placement still uses the full mesh, so a tree stays
+        // exactly where it was when its chunk changes detail
+        const PakMesh* drawM = &m;
+        if (detail == CHUNK_MID && !useFar && !small && !clut) {
+            const std::string base = f.back() == '_' ? f : f + "_";
+            if (m.name.size() > base.size() && m.name.compare(0, base.size(), base) == 0)
+                if (const PakMesh* mm = c.meshes.find(base + "mid_" + m.name.substr(base.size()))) drawM = mm;
+        }
         float s = lerpf(r.sMin, r.sMax, su) * (blade ? grassHeightScale(x, z) : 1.f);
         Vec3 tint = lerp(r.tintLo, r.tintHi, tu);
         float y = g.h;
@@ -922,7 +934,7 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         if (r.tilt) xf = xf * Mat4::rotX(t1) * Mat4::rotZ(t2);
         const size_t g0 = grass.verts.size(), c0 = clutter.verts.size(), k0 = clutterCut.verts.size(),
                      b0 = blades.verts.size();
-        place(m, xf * Mat4::scale({s, s, s}), c.L, tint, r.wind);
+        place(*drawM, xf * Mat4::scale({s, s, s}), c.L, tint, r.wind);
         if (blade) {
             // blades reach further than a card clump: their silhouette is thin, so they never bleed
             // much fill; the per-instance cull still thins them with distance.

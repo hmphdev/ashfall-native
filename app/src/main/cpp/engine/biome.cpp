@@ -45,7 +45,7 @@ std::vector<Biome> makeBiomes() {
     p.fireflies = true;
     p.ember = true;
     p.scatter = {
-        {"mk_oak_", 115, 14, 60, 0.9f, 1.25f, 0.06f, 2.5f, 0.04f, 0.45f, {0.84f, 0.93f, 0.78f}, {1.12f, 1.06f, 0.85f}},  // MegaKit oak (was procedural "oak_"), ~4x, softer glades, warm/cool tints
+        {"mk_oak_", 75, 14, 60, 0.9f, 1.25f, 0.06f, 2.5f, 0.04f, 0.45f, {0.84f, 0.93f, 0.78f}, {1.12f, 1.06f, 0.85f}},  // MegaKit oak (was procedural "oak_"), ~4x, softer glades, warm/cool tints
         {"bush_", 40, 6, 50, 0.7f, 1.2f, 0.4f, 0.8f, 0.07f, 0.5f},
         {"pine_", 14, 14, 60, 0.9f, 1.2f, 0.05f, 2.5f, 0.05f, 0.6f},
         {"rock_set_", 20, 10, 50, 0.6f, 1.3f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
@@ -65,9 +65,9 @@ std::vector<Biome> makeBiomes() {
         {"pebble_", 44, 3, 45, 0.8f, 1.6f, 0, 0.15f, 0.07f, 0.58f, W, W, 0.02f, 0, false, true},
         // MegaKit lush pass (appended). Autumn groves use their own cluster field (0.03) so they
         // form separate orange / red / gold stands, with matching bushes and grass under them.
-        {"mkred_", 18, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.51f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
-        {"mkorange_", 24, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.48f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
-        {"mkgold_", 18, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.50f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
+        {"mkred_", 11, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.51f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
+        {"mkorange_", 14, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.48f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
+        {"mkgold_", 11, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.50f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
         {"mkbushau_", 30, 5, 55, 0.8f, 1.3f, 0.4f, 0.5f, 0.03f, 0.49f},
         {"mkgrassau_", 220, 3, 45, 0.8f, 1.4f, 0, 0.1f, 0.03f, 0.44f},
         {"mkgrassgd_", 110, 3, 45, 0.8f, 1.4f, 0, 0.1f, 0.03f, 0.50f},

@@ -120,6 +120,8 @@ def build():
         p = os.path.join(SRC, g + ".gltf")
         out.append(mk.tree_mesh(p, f"mk_oak_{i}", "mk_bark_normal", "mk_leaves_normal",
                                 scale=h / _height(p), bark_tris=bark))
+        out.append(mk.tree_mesh(p, f"mk_oak_mid_{i}", "mk_bark_normal", "mk_leaves_normal",
+                                scale=h / _height(p), bark_tris=140, leaf_keep=0.25, leaf_grow=1.6))
     # autumn groves: one family per colour, two shapes each, ~10 m tall
     shapes = {"red": ("TwistedTree_1", "TwistedTree_4"), "orange": ("TwistedTree_3", "TwistedTree_2"),
               "gold": ("TwistedTree_5", "TwistedTree_1")}
@@ -129,6 +131,8 @@ def build():
             s = (9.5 + 1.2 * i) / _height(p)
             out.append(mk.tree_mesh(p, f"mk{colour}_{i}", "mk_bark_twisted", f"mk_leaves_{colour}",
                                     scale=s, bark_tris=700, leaf_keep=0.55))
+            out.append(mk.tree_mesh(p, f"mk{colour}_mid_{i}", "mk_bark_twisted", f"mk_leaves_{colour}",
+                                    scale=s, bark_tris=160, leaf_keep=0.14, leaf_grow=1.9))
             out.append(far_tree(f"mk{colour}_far_{i}", 11 + i, g, s, "mk_bark_twisted",
                                 f"mk_leaves_{colour}"))
     # big mossy rocks: skyline family, decimated copies far away
