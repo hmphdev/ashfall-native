@@ -492,28 +492,49 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
     // kept in local space: the renderer places each person with its own idle (breathing, sway, head)
     Person p;
     const PakRig* rig = c.meshes.rig(name);
+    const std::string lodName = std::string(name) + "_lod1";
+    const PakMesh* lod = c.meshes.find(lodName.c_str());
+    const PakRig* lodRig = c.meshes.rig(lodName);
+    // The cloth rig is built before anything is reordered: a region moved to the end of the range that
+    // nothing simulates would make the composed cut take the wrong triangles, so nothing moves unless
+    // something will draw it. One rig per model, shared by every chunk (chunks build on the worker
+    // thread), the tail's and the chest's cache idiom.
+    std::shared_ptr<const ClothRig> clothRig;
+    if (rig) {
+        static std::mutex mu;
+        static std::unordered_map<std::string, std::shared_ptr<const ClothRig>> cache;
+        static const MeshPak* cacheOf = nullptr;
+        std::lock_guard<std::mutex> lock(mu);
+        if (cacheOf != &c.meshes) cache.clear(), cacheOf = &c.meshes;
+        auto it = cache.find(name);
+        if (it == cache.end()) it = cache.emplace(name, ClothRig::build(*m, *rig, lod, lodRig)).first;
+        clothRig = it->second;
+    }
     p.first = (uint32_t)characters.idx.size();
     uint32_t base = (uint32_t)characters.verts.size();
     appendMesh(characters, *m, Mat4::identity());
     p.count = (uint32_t)characters.idx.size() - p.first;
     if (rig) {
         p.tailIdx = moveTailLast(characters.idx, p.first, p.count, base, *rig);
-        // then the soft region moves to the end of what is left, so the range reads body, soft, tail
-        // (the renderer cuts both from the end: soft is gated tighter, so it must sit inside the tail)
-        p.softIdx = moveSoftLast(characters.idx, p.first, p.count - p.tailIdx, base, *rig);
+        // then the garments move to the end of what is left, and the chest to the end of that, so the
+        // range reads body, soft, cloth, tail (the renderer cuts all three from the end: each is gated
+        // tighter than the one after it, so it must sit inside it)
+        p.clothIdx = clothRig ? moveClothLast(characters.idx, p.first, p.count - p.tailIdx, base, *rig) : 0;
+        p.softIdx = moveSoftLast(characters.idx, p.first, p.count - p.tailIdx - p.clothIdx, base, *rig);
     }
     p.lodFirst = p.first, p.lodCount = p.count, p.lodTailIdx = p.tailIdx, p.lodSoftIdx = p.softIdx;
-    const std::string lodName = std::string(name) + "_lod1";
-    const PakMesh* lod = c.meshes.find(lodName.c_str());
-    const PakRig* lodRig = c.meshes.rig(lodName);
+    p.lodClothIdx = p.clothIdx;
     if (lod) {
         p.lodFirst = (uint32_t)characters.idx.size();
         base = (uint32_t)characters.verts.size();
         appendMesh(characters, *lod, Mat4::identity());
         p.lodCount = (uint32_t)characters.idx.size() - p.lodFirst;
         p.lodTailIdx = lodRig ? moveTailLast(characters.idx, p.lodFirst, p.lodCount, base, *lodRig) : 0;
-        p.lodSoftIdx = lodRig ? moveSoftLast(characters.idx, p.lodFirst, p.lodCount - p.lodTailIdx, base,
-                                             *lodRig)
+        p.lodClothIdx = (lodRig && clothRig)
+                            ? moveClothLast(characters.idx, p.lodFirst, p.lodCount - p.lodTailIdx, base, *lodRig)
+                            : 0;
+        p.lodSoftIdx = lodRig ? moveSoftLast(characters.idx, p.lodFirst,
+                                             p.lodCount - p.lodTailIdx - p.lodClothIdx, base, *lodRig)
                               : 0;
     }
     // the lightest version keeps its tail in the mesh: nobody simulates a tail that far out
@@ -533,12 +554,18 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
         auto it = cache.find(name);
         if (it == cache.end()) it = cache.emplace(name, TailRig::build(*m, *rig, lod, lodRig)).first;
         p.tail = it->second;
-        // no tail rig: the soft cut is composed from the end after the tail's, so with the tail
-        // static the soft indices would cut the tail's triangles instead - fail closed, the chest
-        // draws statically too (the soft block below is skipped by p.softIdx == 0)
-        if (!p.tail) p.tailIdx = p.lodTailIdx = 0, p.softIdx = p.lodSoftIdx = 0;
+        // no tail rig: the cloth and soft cuts are composed from the end after the tail's, so with the
+        // tail static their indices would cut the tail's triangles instead - fail closed, the garments
+        // and the chest draw statically too (their blocks below are skipped by p.*Idx == 0)
+        if (!p.tail)
+            p.tailIdx = p.lodTailIdx = 0, p.clothIdx = p.lodClothIdx = 0, p.softIdx = p.lodSoftIdx = 0;
         // without a simulated lod tail the light version draws its static one
         if (p.tail && !lodRig) p.lodTailIdx = 0;
+    }
+    if (rig && p.clothIdx) {
+        p.cloth = clothRig;  // built above: nothing moved unless it exists
+        // without a simulated lod garment the light version draws its static one
+        if (p.cloth && !lodRig) p.lodClothIdx = 0;
     }
     if (rig && p.softIdx) {
         // one soft rig per model, the same idiom as the tail cache (chunks are built on the worker thread)

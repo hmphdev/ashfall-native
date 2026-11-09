@@ -24,6 +24,10 @@
 // ASH_SOFT_PERF=<mesh>[:frames]: dresses the nearest busy town in that mesh, stands the camera among >= 6 of them and
 // prints the engine's own frame costs (compare with and without ASH_DEBUG_FLAGS set to DBG_NO_SOFT, 1048576).
 //
+// ASH_SOFT_LAB=<mesh>: the debug anatomy lab - the same person search, but DBG_SOFT_ONLY draws the chest region
+// alone on a flat background from 0.7 m in front and 30 degrees to the side. Settles 60 frames, then films 60
+// shots 5 sim frames apart (83 ms) with pokes at 0.5 / 1.7 / 2.9 s (down, up, lateral); out/lab/soft_<n>.ppm.
+//
 // Renders a fixed set of camera shots to <out_dir>/<name>.ppm and prints frame timings.
 //
 // ASH_SELFTEST=1: runs the soft rig + sim selftest (soft.h) on a synthetic rig and mesh and exits,
@@ -48,6 +52,7 @@ thread_local char tlsAlignPad __attribute__((used, aligned(64)));
 }
 #endif
 
+#include "../../app/src/main/cpp/engine/cloth.h"
 #include "../../app/src/main/cpp/engine/engine.h"
 #include "../../app/src/main/cpp/engine/soft.h"
 
@@ -334,6 +339,202 @@ int softSelftest() {
     return 0;
 }
 
+// ASH_SELFTEST=1: the cloth rig, solver and skin on a synthetic skirt (cloth.h) - a closed tube of six
+// columns and six rows, its waist ring on `hips` (an anchor) and the rest on two `cloth_skirt` chains,
+// plus one body-only triangle that must not move. No pack carries cloth parts this harness can rely on,
+// so this is the exercise of the build/solve/skin path that runs in CI.
+int clothSelftest() {
+    using namespace ash;
+    int fails = 0;
+    auto expect = [&](bool ok, const char* what) {
+        if (!ok) { std::printf("FAIL cloth: %s\n", what); ++fails; }
+    };
+    constexpr int kCols = 6, kRows = 6;
+
+    PakRig rig;
+    auto part = [](const char* name, int parent, Vec3 pivot, float swing) {
+        RigPart p;
+        p.name = name, p.parent = parent, p.pivot = pivot, p.swing = swing;
+        return p;
+    };
+    rig.parts.push_back(part("hips", -1, {0, 1.0f, 0}, -1));
+    rig.parts.push_back(part("cloth_skirt_0_a", 0, {0, 0.9f, 0.13f}, 0.8f));
+    rig.parts.push_back(part("cloth_skirt_0_b", 1, {0, 0.7f, 0.19f}, 0.8f));
+    PakMesh m;
+    m.name = "cloth_selftest";
+    auto vid = [](int j, int i) { return (uint32_t)(j * kCols + i); };
+    for (int j = 0; j < kRows; ++j) {
+        const float y = 1.0f - 0.1f * j, rad = 0.10f + 0.03f * j;
+        for (int i = 0; i < kCols; ++i) {
+            const float a = 2 * PI * i / kCols;
+            Vertex v{};
+            v.px = std::sin(a) * rad, v.py = y, v.pz = std::cos(a) * rad;
+            v.nz = 127;                       // straight out: the rest normals all agree
+            v.r = v.g = v.b = 200;            // a known albedo, for the fold-shade test
+            v.nw = 127;                       // and a known ink width
+            v.a = j == 0 ? 255 : 0;           // the waist rides the breath, the rest does not
+            m.verts.push_back(v);
+            rig.vertexPart.push_back((uint8_t)(j == 0 ? 0 : (j < 3 ? 1 : 2)));
+        }
+    }
+    for (int j = 0; j + 1 < kRows; ++j)
+        for (int i = 0; i < kCols; ++i) {
+            const int i2 = (i + 1) % kCols;
+            m.idx.insert(m.idx.end(), {vid(j, i), vid(j, i2), vid(j + 1, i)});
+            m.idx.insert(m.idx.end(), {vid(j, i2), vid(j + 1, i2), vid(j + 1, i)});
+        }
+    // a body-only triangle (the legs inside the skirt): it must stay in the static part of the range
+    for (int i = 0; i < 3; ++i) {
+        Vertex v{};
+        v.px = 0.03f * (i - 1), v.py = 0.9f - 0.2f * i, v.pz = 0;
+        v.nz = 127;
+        m.verts.push_back(v);
+        rig.vertexPart.push_back(0);
+    }
+    const uint32_t bodyTri = (uint32_t)m.verts.size() - 3;
+    m.idx.insert(m.idx.end(), {bodyTri, bodyTri + 1, bodyTri + 2});
+    m.lo = {-0.3f, 0.f, -0.3f}, m.hi = {0.3f, 1.f, 0.3f};
+    const size_t nTri = m.idx.size() / 3;
+
+    // (a) moveClothLast: any vertex on a cloth part takes its triangle, so the waist band's mixed
+    // triangles move with the skirt; the body-only triangle does not, and lands first.
+    std::vector<uint32_t> idx = m.idx;
+    const uint32_t moved = moveClothLast(idx, 0, (uint32_t)idx.size(), 0, rig);
+    expect(moved == (uint32_t)(nTri - 1) * 3, "moveClothLast count");
+    expect(idx[0] == bodyTri && idx[1] == bodyTri + 1 && idx[2] == bodyTri + 2,
+           "moveClothLast leaves the body triangle in front");
+    std::vector<uint32_t> sorted = m.idx;
+    std::sort(sorted.begin(), sorted.end());
+    std::vector<uint32_t> got = idx;
+    std::sort(got.begin(), got.end());
+    expect(sorted == got, "moveClothLast only reorders");
+    // someone else's range, then the same mesh at base 1000: the base offset must be honoured
+    std::vector<uint32_t> idx2 = {900, 901, 902};
+    for (uint32_t i : m.idx) idx2.push_back(i + 1000);
+    const uint32_t moved2 = moveClothLast(idx2, 3, (uint32_t)m.idx.size(), 1000, rig);
+    expect(moved2 == moved && idx2[3] == 1000 + bodyTri, "moveClothLast count and order (base)");
+
+    // (b) the rig: one floating garment, its own proxy (36 verts is under the clustering threshold),
+    // the waist pinned, conditions on every triangle and hinge on every interior edge
+    std::shared_ptr<const ClothRig> cr = ClothRig::build(m, rig, nullptr, nullptr);
+    expect(cr != nullptr, "ClothRig::build");
+    if (!cr) { if (fails) return 1; return 1; }
+    expect(cr->garments.size() == 1, "one garment");
+    expect(cr->particles() == kCols * kRows, "the proxy is the fine mesh at this size");
+    int pinned = 0;
+    for (const auto& p : cr->part) pinned += p.invMass <= 0 ? 1 : 0;
+    expect(pinned == kCols, "the waist ring is pinned");
+    expect(cr->tris.size() == (size_t)(kRows - 1) * kCols * 2, "a stretch/shear condition set per triangle");
+    expect(cr->hinges.size() > 0, "bending hinges on the interior edges");
+    expect(cr->garmentsSkipped == 0, "nothing classified tight");
+    expect(cr->skin[0].verts.size() == (size_t)kCols * kRows && cr->skin[0].idx.size() == (nTri - 1) * 3,
+           "the region's skin");
+    expect(cr->skin[1].verts.size() == cr->skin[0].verts.size(), "no lod: skin[1] falls back");
+    bool waistPinned = true, hemFree = true;
+    for (size_t i = 0; i < cr->skin[0].verts.size(); ++i) {
+        const bool row0 = cr->skin[0].verts[i].py > 0.95f;
+        waistPinned = waistPinned && (!row0 || cr->skin[0].fine[i].pin > 0.5f);
+        hemFree = hemFree && (row0 || cr->skin[0].fine[i].pin < 0.5f);
+    }
+    expect(waistPinned, "the waist's fine vertices are anchors");
+    expect(hemFree, "the rest simulate");
+
+    const Mat4 body = Mat4::translation({2.f, 0.5f, -3.f}) * Mat4::rotY(0.7f) * Mat4::rotZ(0.1f);
+    const Mat4 br = Mat4::identity();
+
+    // (c) skinning the reseeded sim is the static mesh's formula, vertex for vertex: the seam at the
+    // waist and at the gate is invisible. Albedo and ink width are untouched (nothing is folded yet).
+    {
+        ClothSim cs;
+        cs.step(*cr, body, br, 0.f, 1.f);
+        std::vector<Vertex> verts;
+        std::vector<uint32_t> idxv;
+        verts.push_back(Vertex{});  // someone else's region is already in the buffer
+        cs.skin(*cr, body, br, 0, 1.f, verts, idxv);
+        expect(verts.size() == cr->skin[0].verts.size() + 1 && idxv.size() == cr->skin[0].idx.size(),
+               "skin size");
+        bool seam = true, clean = true, noBreath = true, remap = true;
+        for (size_t i = 0; i < cr->skin[0].verts.size(); ++i) {
+            const Vertex& x = cr->skin[0].verts[i];
+            const Vec3 rest{x.px, x.py, x.pz};
+            const Vec3 want = body.point(lerp(rest, br.point(rest), x.a / 255.f));
+            const Vertex& g = verts[i + 1];
+            seam = seam && length(Vec3{g.px, g.py, g.pz} - want) < 1e-4f;
+            clean = clean && g.r == x.r && g.g == x.g && g.b == x.b && g.nw == x.nw;
+            noBreath = noBreath && g.a == 0 && g.wind == 0;
+            remap = remap && idxv[i] == 1 + cr->skin[0].idx[i];
+        }
+        expect(seam, "skin at rest is the static mesh's formula");
+        expect(clean, "no fold shade and no ink change at rest");
+        expect(noBreath, "skin output carries no breath or head weight");
+        expect(remap, "skin idx offset by the pre-append size");
+    }
+
+    // (d) 3 s under gravity with the body turning: nothing explodes, the anchors stay exactly where
+    // the body carries them, the cloth barely stretches, and the hem has moved from its authored rest
+    {
+        ClothSim cs;
+        cs.step(*cr, body, br, 0.f, 1.f);
+        bool finite = true, anchors = true, stretch = true;
+        float peak = 0;
+        for (int n = 1; n <= 180; ++n) {
+            const float t = n / 60.f;
+            const Mat4 b = Mat4::translation({2.f + 0.4f * std::sin(t * 1.3f), 0.5f, -3.f}) * Mat4::rotY(0.7f + 0.6f * std::sin(t * 0.9f));
+            cs.step(*cr, b, br, t, 1.f);
+            peak = std::max(peak, cs.maxOff);
+            for (size_t i = 0; i < cr->part.size(); ++i) {
+                const auto& p = cr->part[i];
+                if (!std::isfinite(cs.x[i].x + cs.x[i].y + cs.x[i].z)) finite = false;
+                if (p.invMass > 0) continue;
+                const Vec3 want = b.point(lerp(p.rest, br.point(p.rest), p.breathW));
+                if (length(cs.x[i] - want) > 1e-5f) anchors = false;
+            }
+        }
+        expect(finite, "no NaN in 3 s of sim");
+        expect(anchors, "the anchors stay exactly on the body");
+        expect(peak > 0.004f, "the cloth moved");
+        expect(peak < 0.30f, "and did not fly off");
+        for (const auto& t : cr->tris) {
+            const auto& a = cr->part[t.p[0]].rest;
+            const auto& b = cr->part[t.p[1]].rest;
+            const float want = length(Vec3{b.x - a.x, b.y - a.y, b.z - a.z});
+            const Vec3 pa = cs.x[t.p[0]], pb = cs.x[t.p[1]];
+            const float got = length(pb - pa);
+            if (std::fabs(got - want) > 0.15f * want) stretch = false;
+        }
+        expect(stretch, "edges stay within 15% of their rest length");
+
+        // a shove rings out: displace every free particle and watch the offset decay, not grow
+        for (size_t i = 0; i < cs.x.size(); ++i)
+            if (cr->part[i].invMass > 0) cs.x[i] = cs.x[i] + Vec3{0.05f, 0, 0};
+        float early = 0, late = 1e9f;
+        for (int n = 1; n <= 240; ++n) {
+            cs.step(*cr, body, br, 3.f + n / 60.f, 1.f);
+            if (n <= 6) early = std::max(early, cs.maxOff);
+            if (n > 180) late = std::min(late, cs.maxOff);
+        }
+        expect(std::isfinite(early) && late < early, "a shove settles");
+    }
+
+    // (e) the gates nest, so the renderer's single cut composed from the end is always right: the
+    // range reads body, soft, cloth, tail and each region is gated tighter than the one after it
+    expect(kSoftSimDistance < kClothSimDistance && kClothSimDistance < kTailSimDistance, "gates nest");
+    {
+        const uint32_t count = 200, tailIdx = 30, clothIdx = 48, softIdx = 18;
+        auto drawn = [&](bool tail, bool cloth, bool soft) {
+            return count - ((tail ? tailIdx : 0) + (cloth ? clothIdx : 0) + (soft ? softIdx : 0));
+        };
+        expect(drawn(false, false, false) == count, "cut: none");
+        expect(drawn(true, false, false) == count - 30, "cut: tail only");
+        expect(drawn(true, true, false) == count - 78, "cut: tail and cloth");
+        expect(drawn(true, true, true) == count - 96, "cut: all three");
+    }
+
+    if (fails) return 1;
+    std::printf("CLOTH SELFTEST PASS\n");
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -344,8 +545,12 @@ int main(int argc, char** argv) {
     int W = argc > 3 ? std::atoi(argv[2]) : 1280;
     int H = argc > 3 ? std::atoi(argv[3]) : 600;
 
-    // ASH_SELFTEST=1: the soft rig and sim on a synthetic rig and mesh, before any GL or world work
-    if (std::getenv("ASH_SELFTEST")) return softSelftest();
+    // ASH_SELFTEST=1: the soft and cloth rigs and sims on synthetic rigs and meshes, before any GL
+    if (std::getenv("ASH_SELFTEST")) {
+        const int a = softSelftest();
+        const int b = clothSelftest();
+        return a || b ? 1 : 0;
+    }
 
     auto getPlatformDisplay = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
     // Android's vendor driver has no surfaceless platform; ASH_EGL_DEFAULT=1 uses the default display
@@ -749,6 +954,156 @@ int main(int argc, char** argv) {
                         c.key.c_str(), peak, last, shot, cadence, cadence * 1000.f / 60.f);
             std::printf("%s\n", engine.frameStats().c_str());
         }
+        eglTerminate(dpy);
+        return 0;
+    }
+    if (const char* labMesh = std::getenv("ASH_SOFT_LAB")) {
+        // Debug anatomy lab: the chest sim alone on a flat background (DBG_SOFT_ONLY), camera 0.7 m
+        // in front and 30 degrees to the side, aimed at the chest. Settle, then poke the handles at
+        // 0.5 / 1.7 / 2.9 s (down, up, lateral) and film each spring's ring-down. This is a test
+        // view, not the shipped look; the sim's springs and tuning are untouched.
+        char mesh[64] = {};
+        std::sscanf(labMesh, "%63s", mesh);
+        ash::World::setCastOverride(mesh);
+        engine.setSeed(seed + 1);
+        engine.setSeed(seed);
+        std::vector<ash::Structure> list;
+        gen.structuresNear(spawn.x, spawn.z, 2500, list);
+        std::vector<std::pair<float, ash::Vec3>> towns = {{0.f, {spawn.x, 0, spawn.z}}};
+        for (const auto& s : list)
+            if (s.kind == ash::StructureKind::VILLAGE || s.kind == ash::StructureKind::CITY)
+                towns.push_back({std::hypot(s.x - spawn.x, s.z - spawn.z), {s.x, 0, s.z}});
+        std::sort(towns.begin(), towns.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        struct Cand { std::string key; float x, z, yaw; };
+        std::vector<Cand> cands;
+        std::string seen;
+        for (const auto& t : towns) {
+            engine.teleport(t.second.x, t.second.z);
+            engine.simulate(2, 1.f / 60.f);
+            std::string all = engine.peopleNear(120);
+            seen += all + ";";
+            size_t at = 0;
+            while (at < all.size()) {
+                size_t end = all.find(';', at);
+                std::string item = all.substr(at, end == std::string::npos ? std::string::npos : end - at);
+                at = end == std::string::npos ? all.size() : end + 1;
+                char key[96], m[64];
+                float px, pz, pyaw;
+                if (std::sscanf(item.c_str(), "%95[^|]|%63[^|]|%f|%f|%f", key, m, &px, &pz, &pyaw) != 5 ||
+                    std::string(m) != mesh)
+                    continue;
+                cands.push_back({key, px, pz, pyaw});
+            }
+            if (!cands.empty()) break;
+        }
+        if (cands.empty()) {
+            std::printf("nobody wearing %s near the spawn; there are: %s\n", mesh, seen.c_str());
+            eglTerminate(dpy);
+            return 1;
+        }
+        // a close-up cannot follow a patrol: settle the town, then take whoever moved least
+        engine.simulate(90, 1.f / 60.f);
+        std::string all = engine.peopleNear(120);
+        Cand pick = cands[0];
+        float moved = 1e9f;
+        for (const Cand& c : cands) {
+            size_t p = all.find(c.key + "|");
+            char m[64];
+            float px, pz, pyaw;
+            if (p == std::string::npos ||
+                std::sscanf(all.c_str() + p, "%*[^|]|%63[^|]|%f|%f|%f", m, &px, &pz, &pyaw) != 4)
+                continue;
+            float d = std::hypot(px - c.x, pz - c.z);
+            if (d < moved) moved = d, pick = {c.key, px, pz, pyaw};
+        }
+        const float dist = 0.7f, side = 0.5236f;  // 0.7 m in front, ~30 degrees off her front
+        const float chestY = 1.10f;               // the soft band's centre in character space
+        auto spot = [&](const Cand& c, float& x, float& z) {
+            const float a = c.yaw + side;
+            x = c.x + std::sin(a) * dist;
+            z = c.z + std::cos(a) * dist;
+        };
+        auto aim = [&](const Cand& c, float x, float z) {
+            const float dx = c.x - x, dz = c.z - z, d = std::max(std::hypot(dx, dz), 1e-3f);
+            const float chest = gen.height(c.x, c.z) + chestY;
+            const float eye = gen.height(x, z) + 1.68f;  // Engine::teleport's camera height
+            engine.face(std::atan2(-dx, -dz), std::atan2(chest - eye, d));
+        };
+        auto subject = [&](Cand& out) {
+            std::string near = engine.peopleNear(120);
+            size_t p = near.find(pick.key + "|");
+            char m[64];
+            float px, pz, pyaw;
+            if (p == std::string::npos ||
+                std::sscanf(near.c_str() + p, "%*[^|]|%63[^|]|%f|%f|%f", m, &px, &pz, &pyaw) != 4)
+                return false;
+            out = {pick.key, px, pz, pyaw};
+            return true;
+        };
+        float camX, camZ;
+        spot(pick, camX, camZ);
+        engine.teleport(camX, camZ);
+        aim(pick, camX, camZ);
+        engine.setDebugFlags(ash::DBG_SOFT_ONLY);
+        std::printf("%s (%s) at %.1f %.1f: lab camera at %.1f %.1f, moved %.3f m over the settle\n",
+                    pick.key.c_str(), mesh, pick.x, pick.z, camX, camZ, moved);
+        auto run = [&](int n) { for (int k = 0; k < n; ++k) engine.simulate(1, 1.f / 60.f), engine.renderNow(); };
+        run(60);  // settle the springs before the first poke
+        // re-aim if she drifted during the settle, then keep the chest centred between shots
+        Cand now = pick;
+        if (subject(now)) {
+            if (std::hypot(now.x - pick.x, now.z - pick.z) > 0.01f) {
+                spot(now, camX, camZ);
+                engine.teleport(camX, camZ);
+                aim(now, camX, camZ);
+            }
+            pick = now;
+        }
+        const int frames = 60, cadence = 5;  // 5 sim frames = 83 ms between shots
+        const float pokeT[3] = {0.5f, 1.7f, 2.9f};
+        const ash::Vec3 poke[3] = {{0, -0.04f, 0}, {0, 0.03f, 0}, {0.03f, -0.02f, 0}};
+        float peak[3] = {}, last = 0;
+        int poked = 0, shot = 0;
+        for (int f = 0; f < frames * cadence; ++f) {
+            engine.simulate(1, 1.f / 60.f);
+            const float t = (f + 1) / 60.f;
+            const bool capture = (f + 1) % cadence == 0;
+            if (capture && subject(now)) {
+                // keep the 0.7 m close-up centred if she drifts between shots
+                if (std::hypot(now.x - pick.x, now.z - pick.z) > 0.02f || std::fabs(now.yaw - pick.yaw) > 0.02f) {
+                    spot(now, camX, camZ);
+                    engine.teleport(camX, camZ);
+                    aim(now, camX, camZ);
+                }
+                pick = now;
+            }
+            engine.renderNow();  // frameParams steps the chest sim and streams the batch
+            if (!capture) continue;
+            while (poked < 3 && t >= pokeT[poked] - 1e-4f) {
+                engine.softPoke(poke[poked]);
+                // the same instant again: frameParams has no substep left to run, so this skins the
+                // impulse itself (the next simulate lets the shipped springs pull it back)
+                engine.renderNow();
+                std::printf("poke %d (t=%.2f s): %+.2f %+.2f %+.2f m\n", poked, pokeT[poked], poke[poked].x,
+                            poke[poked].y, poke[poked].z);
+                ++poked;
+            }
+            const float off = engine.softOffset(pick.key);
+            if (poked > 0) peak[poked - 1] = std::max(peak[poked - 1], off);
+            last = off;
+            std::printf("lab %2d (t=%5.2f s): max |pos-anchor| %.4f m\n", shot, t, off);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, msaaFbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo);
+            glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFbo);
+            glFinish();
+            if (!writePpm(out + "/lab/soft_" + std::to_string(shot) + ".ppm", W, H))
+                std::fprintf(stderr, "cannot write %s/lab/soft_%d.ppm (make the directory?)\n", out.c_str(), shot);
+            ++shot;
+        }
+        std::printf("%s: lab peaks %.4f / %.4f / %.4f m, final %.4f m, %d shots %d sim frames apart\n",
+                    pick.key.c_str(), peak[0], peak[1], peak[2], last, shot, cadence);
+        std::printf("%s\n", engine.frameStats().c_str());
         eglTerminate(dpy);
         return 0;
     }

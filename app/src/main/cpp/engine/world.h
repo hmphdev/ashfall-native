@@ -11,6 +11,7 @@
 
 #include "assets.h"
 #include "biome.h"
+#include "cloth.h"
 #include "mesh.h"
 #include "soft.h"
 #include "tail.h"
@@ -117,8 +118,12 @@ struct World {
         // left out while the engine draws the simulated one
         std::shared_ptr<const TailRig> tail;
         uint32_t tailIdx = 0, lodTailIdx = 0;
+        // living clothes (cloth.h): their triangles are the clothIdx / lodClothIdx indices just before
+        // the tail's, cut the same way (cloth is gated tighter than the tail, looser than the chest)
+        std::shared_ptr<const ClothRig> cloth;
+        uint32_t clothIdx = 0, lodClothIdx = 0;
         // a living chest (soft.h): its triangles are the softIdx / lodSoftIdx indices just before the
-        // tail's, cut the same way (soft is gated tighter than the tail, so it sits inside it)
+        // cloth's, cut the same way (soft is gated tighter than the cloth, so it sits inside it)
         std::shared_ptr<const SoftRig> soft;
         uint32_t softIdx = 0, lodSoftIdx = 0;
         Vec3 pos;

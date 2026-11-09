@@ -693,17 +693,33 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
         glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, p.breath.m);
         // lighter versions further out: there the full one is mostly sub-pixel triangles
         // (engine picked the level, so a simulated tail or chest and the mesh it replaces always agree)
-        // a living tail or chest is drawn below from the streamed batch: leave the static ones (the
-        // range's end) out; the chest's triangles sit just before the tail's, so one cut composed
-        // from the end takes both, whichever of them is alive
+        // a living tail, chest or garment is drawn below from the streamed batch: leave the static ones
+        // out. The range reads body, soft, cloth, tail - the gates in order (12 m, 14 m, 40 m) - and
+        // while they nest the live ranges are one contiguous suffix, so one cut took them all. The
+        // debug probes can switch a middle range off (DBG_NO_CLOTH at 5 m leaves the chest live), and
+        // then the static part is two pieces: emit the merged spans, one draw in the nested case.
         if (p.level == 2) {
             drawLit(cur->characters, p.body, mode, wp.lod2First, wp.lod2Count);
             continue;
         }
         const bool far = p.level == 1;
-        uint32_t cut = (p.tail ? (far ? wp.lodTailIdx : wp.tailIdx) : 0) +
-                       (p.soft ? (far ? wp.lodSoftIdx : wp.softIdx) : 0);
-        drawLit(cur->characters, p.body, mode, far ? wp.lodFirst : wp.first, (far ? wp.lodCount : wp.count) - cut);
+        const uint32_t sSize = far ? wp.lodSoftIdx : wp.softIdx;
+        const uint32_t cSize = far ? wp.lodClothIdx : wp.clothIdx;
+        const uint32_t tSize = far ? wp.lodTailIdx : wp.tailIdx;
+        const uint32_t first = far ? wp.lodFirst : wp.first;
+        const uint32_t body = (far ? wp.lodCount : wp.count) - sSize - cSize - tSize;
+        uint32_t span[4][2];
+        int nspan = 0;
+        auto push = [&](uint32_t at, uint32_t n) {
+            if (!n) return;
+            if (nspan && span[nspan - 1][0] + span[nspan - 1][1] == at) span[nspan - 1][1] += n;
+            else { span[nspan][0] = at, span[nspan][1] = n, ++nspan; }
+        };
+        push(0, body);
+        push(body, p.soft ? 0 : sSize);
+        push(body + sSize, p.cloth ? 0 : cSize);
+        push(body + sSize + cSize, p.tail ? 0 : tSize);
+        for (int k = 0; k < nspan; ++k) drawLit(cur->characters, p.body, mode, first + span[k][0], span[k][1]);
     }
     if (f.mount && mount_.count) {
         // the horse is one rigid body: no head weight, no breathing, just its world matrix
@@ -1175,6 +1191,61 @@ void Renderer::render(const FrameParams& f) {
     setSkin(0);
     setFade(0.f, 0.f);
     setFxAlpha(1.f);
+
+    // ---- test lab (DBG_SOFT_ONLY): the dynamic batch alone, on a flat background ----
+    // Debug view for the soft-chest anatomy film (tools/headless ASH_SOFT_LAB): skip the world, the
+    // static people, sky, foliage, particles and post effects, and draw only tails_ - the streamed
+    // batch that carries the chest region - so the spring's motion is the only thing in frame. The
+    // flat neutral clear also makes the region's silhouette unambiguous in an automated crop check.
+    if (f.debug & DBG_SOFT_ONLY) {
+        // Draw straight to the target: the post pass would tint the flat background (and a blit into
+        // a multisampled target is illegal), and there is no world for FXAA to clean up anyway.
+        glBindFramebuffer(GL_FRAMEBUFFER, target_);
+        glViewport(0, 0, width_, height_);
+        glClearColor(0.11f, 0.11f, 0.12f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDisable(GL_BLEND);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+        setToon(1.f);
+        setSkin(1);
+        streamTails(f);
+        if (tails_.count) {
+            const Mat4 id = Mat4::identity();
+            // the batch is already in world space: every matrix identity, like drawCharacters' tail block
+            auto identity = [&] {
+                float nm[9];
+                id.normalMatrix(nm);
+                glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, id.m);
+                glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
+                glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, id.m);
+            };
+            useLit(kCharMode);
+            glUniform1i(lit_.shadowTaps, 0);  // no shadow pass in the lab: sample nothing
+            identity();
+            drawLit(tails_, id, kCharMode);
+            glCullFace(GL_FRONT);
+            setOutline(inkWidth(1.3f, f));
+            useLit(kCharInkMode);
+            glUniform1i(lit_.shadowTaps, 0);
+            identity();
+            drawLit(tails_, id, kCharInkMode);
+            glCullFace(GL_BACK);
+            setOutline(0.f);
+        }
+        setSkin(0);
+        {
+            const GLenum discard[1] = {GL_DEPTH_STENCIL_ATTACHMENT};
+            glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, discard);
+        }
+        if (timing) {
+            glEndQuery(kTimeElapsed);
+            gpuQIssued_++;
+        }
+        return;
+    }
 
     // big occluders first (houses, rocks, trunks), then the ground, then everything that discards
     const float lod = quality_.clutterScale;

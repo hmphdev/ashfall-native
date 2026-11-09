@@ -64,6 +64,8 @@ enum DebugFlags : int {
     DBG_NO_TONEMAP = 262144, // lit shader: skip vignette, grade and ACES (straight sqrt encode)
     DBG_NO_POST = 524288,    // copy the scene to the window instead of the FXAA + sun shaft pass
     DBG_NO_SOFT = 1048576,   // skip the soft-chest sim; the static mesh draws the region (perf A/B)
+    DBG_SOFT_ONLY = 2097152, // test lab: flat background, only the streamed dynamic batch (the chest region)
+    DBG_NO_CLOTH = 4194304,  // skip the garment sim; the static mesh draws the clothes (perf A/B)
 };
 
 // The full characters are ~35k triangles: worth it face to face (talking happens within ~4 m), not
@@ -113,7 +115,7 @@ struct FrameParams {
     // tail / soft: their living tail / chest is in tailVerts (so the batch's static ones are left out)
     struct PersonPose {
         const World* chunk = nullptr; int index = 0; Mat4 body, head, breath;
-        bool tail = false, soft = false;
+        bool tail = false, soft = false, cloth = false;
         int level = 0;      // characterLevel() of its distance, picked once so engine and renderer agree
         float dist = 0;     // metres from the camera
     };

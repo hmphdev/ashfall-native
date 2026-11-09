@@ -478,10 +478,11 @@ void Engine::onSurfaceChanged(int w, int h) {
 }
 
 std::string Engine::frameStats() {
-    char buf[280];
+    char buf[360];
     const int* c = renderer_.catTris;
-    std::snprintf(buf, sizeof buf, "cpu ms: stream %.2f update %.2f submit %.2f (soft %.3f, %d chests) | draws %d, tris %dk (op %d cl %d ter %d fol %d clc %d gr %d), shadow %dk x%d",
-                  msStream_, msUpdate_, msRender_, msSoft_, softSimmed_, renderer_.drawCalls(), renderer_.triangles() / 1000, c[0] / 1000, c[1] / 1000,
+    std::snprintf(buf, sizeof buf, "cpu ms: stream %.2f update %.2f submit %.2f (soft %.3f, %d chests; cloth %.3f, %d garments) | draws %d, tris %dk (op %d cl %d ter %d fol %d clc %d gr %d), shadow %dk x%d",
+                  msStream_, msUpdate_, msRender_, msSoft_, softSimmed_, msCloth_, clothSimmed_,
+                  renderer_.drawCalls(), renderer_.triangles() / 1000, c[0] / 1000, c[1] / 1000,
                   c[2] / 1000, c[3] / 1000, c[4] / 1000, c[5] / 1000, renderer_.shadowTriangles() / 1000, renderer_.shadowRenders());
     char b2[160];
     std::snprintf(b2, sizeof b2, "\n    update phases ms: player %.2f atmos %.2f game %.2f npc %.2f weather %.2f audio %.2f particles %.2f",
@@ -659,6 +660,25 @@ float Engine::softOffset(const std::string& key) {
     float m = 0;
     for (int h = 0; h < 2; ++h) m = std::max(m, length(it->second.pos[h] - it->second.lastAnchor[h]));
     return m;
+}
+
+// Test lab: displace every live chest from its anchor and drop its velocity. The next substep sees a
+// stretched spring, so the shipped spring/damper ring back to rest exactly as it would for a real jolt.
+void Engine::softPoke(Vec3 worldOffset) {
+    for (auto& kv : softs_) {
+        SoftSim& ss = kv.second;
+        if (!ss.live) continue;
+        for (int h = 0; h < 2; ++h) {
+            ss.pos[h] = ss.lastAnchor[h] + worldOffset;
+            ss.vel[h] = {};
+        }
+    }
+}
+
+float Engine::clothOffset(const std::string& key) {
+    auto it = cloths_.find(key);
+    if (it == cloths_.end() || !it->second.live) return -1.f;
+    return it->second.maxOff;
 }
 
 std::string Engine::structuresNear(float x, float z, float radius) {
@@ -1534,7 +1554,10 @@ FrameParams Engine::frameParams() {
     tailVerts_.clear();
     tailIdx_.clear();
     float softMs = 0.f;  // this frame's chest sim + skin, for the perf report
+    float clothMs = 0.f;  // and the garments' (cloth.h)
     softSimmed_ = 0;
+    clothSimmed_ = 0;
+    clothBudget_ = 0;
     forNear(60.f, [&](const World& w) {
         for (size_t i = 0; i < w.people.size(); ++i) {
             const auto& p = w.people[i];
@@ -1701,14 +1724,35 @@ FrameParams Engine::frameParams() {
                 softMs += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - sb).count();
                 ++softSimmed_;
             }
+            // living clothes (cloth.h): skirts, cloaks, tabards, scarves and long ponytails. Their
+            // triangles sit between the chest's and the tail's in the static range, so the same cut
+            // composes and the same dynamic batch carries all three. DBG_NO_CLOTH (the perf A/B probe)
+            // leaves them to the static mesh, exactly as beyond the 14 m gate does.
+            if (p.cloth && o.level < 2 && d < kClothSimDistance && !(debugFlags_.load() & DBG_NO_CLOTH) &&
+                (far ? p.lodClothIdx : p.clothIdx) &&
+                clothBudget_ + p.cloth->particles() <= kClothParticleBudget) {
+                auto cb = std::chrono::steady_clock::now();
+                ClothSim& cs = cloths_[p.key];
+                cs.step(*p.cloth, o.body, o.breath, t, 1.f + wx_.rain);
+                // the last metres before the gate blend the deformation out, so handing the garment
+                // back to the static mesh is a fade and not a pop
+                const float fade = 1.f - smoothstep(kClothSimDistance - kClothFade, kClothSimDistance, d);
+                cs.skin(*p.cloth, o.body, o.breath, far ? 1 : 0, fade, tailVerts_, tailIdx_);
+                o.cloth = true;
+                clothBudget_ += p.cloth->particles();
+                clothMs += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - cb).count();
+                ++clothSimmed_;
+            }
             f.people.push_back(o);
         }
     });
     msSoft_ = msSoft_ * 0.9f + softMs * 0.1f;
+    msCloth_ = msCloth_ * 0.9f + clothMs * 0.1f;
     if (heads_.size() > 512) heads_.clear();
     if (walkers_.size() > 512) walkers_.clear();
     if (tails_.size() > 256) tails_.clear();
     if (softs_.size() > 256) softs_.clear();
+    if (cloths_.size() > 256) cloths_.clear();
     f.tailVerts = &tailVerts_;
     f.tailIdx = &tailIdx_;
     for (size_t fi = 0; fi < fires_.size(); ++fi) {

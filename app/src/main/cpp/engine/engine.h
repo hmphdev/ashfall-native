@@ -123,9 +123,17 @@ public:
     // Headless debug (soft.h): that person's largest soft-handle displacement from its anchor this
     // frame, in metres (the film loop prints it to watch the springs move); -1: no live chest.
     float softOffset(const std::string& key);
+    // Test lab (soft.h): shove every live chest handle by a world-space offset and let the springs
+    // pull it back - an impulse, not an amplification of the shipped tuning. Debug-only.
+    void softPoke(Vec3 worldOffset);
     // Headless perf (soft.h): how many chests the sim stepped and skinned last frame (0 with the
     // sim gated off). frameStats() prints it with the per-frame cost.
     int softSimmed() const { return softSimmed_; }
+    // Headless debug (cloth.h): that person's largest garment displacement from the pose the body
+    // carries it in, in metres (the film loop prints it to watch a hem swing); -1: no live cloth.
+    float clothOffset(const std::string& key);
+    // Headless perf (cloth.h): how many people's garments were stepped and skinned last frame.
+    int clothSimmed() const { return clothSimmed_; }
     void simulate(int frames, float dt);
     void renderNow();
     void setRenderTarget(GLuint fbo) { renderer_.setTarget(fbo); }
@@ -229,6 +237,9 @@ private:
     float msStream_ = 0, msUpdate_ = 0, msRender_ = 0;  // smoothed CPU ms per frame
     float msSoft_ = 0;              // the soft-chest block inside frameParams (headless perf A/B)
     int softSimmed_ = 0;            // chests stepped and skinned in the last frameParams()
+    float msCloth_ = 0;             // the garment block inside frameParams (headless perf A/B)
+    int clothSimmed_ = 0;           // people whose garments were stepped and skinned
+    int clothBudget_ = 0;           // proxy particles stepped so far this frame (cloth.h's budget)
     float phaseMs_[7] = {}, partMs_[7] = {};
     std::atomic<float> rainNow_{0};
     std::atomic<float> clockHours_{8.f};  // world time, hours; advanced by update()
@@ -272,6 +283,7 @@ private:
     std::unordered_map<std::string, Walker> walkers_;  // per person key: patrol offset, frozen as you come close
     std::unordered_map<std::string, TailSim> tails_;  // per person key: their tail's rope
     std::unordered_map<std::string, SoftSim> softs_;  // per person key: their chest's handles
+    std::unordered_map<std::string, ClothSim> cloths_;  // per person key: their garments' proxy
     // this frame's skinned tails and chest regions (world space), one dynamic batch
     std::vector<Vertex> tailVerts_;
     std::vector<uint32_t> tailIdx_;
