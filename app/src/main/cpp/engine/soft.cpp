@@ -126,7 +126,10 @@ void SoftSim::step(const SoftRig& rig, const Mat4& body, const Mat4& breath, flo
     }
     acc += t - lastT;
     lastT = t;
-    while (acc >= kStep) {
+    // a frame's worth of time is a difference of two large floats, so it can land a hair under kStep
+    // and cost the chest a whole substep (it would lag the body by a frame); the sliver of debt this
+    // leaves in acc is carried and repaid next frame, so the spring does not run fast
+    while (acc >= kStep - 1e-4f) {
         acc -= kStep;
         substep(rig, anchor);
     }

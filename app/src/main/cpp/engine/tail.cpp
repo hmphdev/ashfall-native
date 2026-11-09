@@ -306,7 +306,9 @@ void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
     hold = lerpf(hold, want.hold, e);
     acc = std::min(acc + dt, 0.25f);
     const Mat4 inv = rigidInverse(body);
-    while (acc >= kStep) {
+    // dt is a difference of two large floats and can land a hair under kStep, which would skip a
+    // substep and lag the wag a frame behind the body; the sliver of debt is carried, not forgiven
+    while (acc >= kStep - 1e-4f) {
         acc -= kStep;
         clock += kStep;
         phase = std::fmod(phase + wagSpeed * kStep, 2 * PI * 64);
