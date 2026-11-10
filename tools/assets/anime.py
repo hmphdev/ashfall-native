@@ -57,6 +57,42 @@ def _quat(q):
                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
 
 
+def _hair_cut(P, y0, c):
+    """Gathers the hair below the cut line up into a soft bob, in place."""
+    below = P[:, 1] < y0
+    P[below, 1] = y0 - (y0 - P[below, 1]) * 0.12
+    inward = P[below] - c
+    inward[:, 1] = 0
+    P[below] -= inward * 0.18
+
+
+def _open_rims(P, tri):
+    """Per-vertex mask of the shell's openings - boundary loops that nothing lies alongside, like a
+    collar, a cuff or a hem. A boundary loop with a twin loop next to it is an interior seam between
+    two sheets of the same garment, and must seat on the body like the rest of the cloth."""
+    nv = len(P)
+    e = np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1)
+    uniq, cnt = np.unique(e, axis=0, return_counts=True)
+    be = uniq[cnt == 1]
+    rim = np.zeros(nv, bool)
+    if not len(be):
+        return rim
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    g = coo_matrix((np.ones(2 * len(be)), (np.r_[be[:, 0], be[:, 1]], np.r_[be[:, 1], be[:, 0]])), shape=(nv, nv))
+    _, lab = connected_components(g, directed=False)
+    bv = np.unique(be)
+    tree = cKDTree(P[bv])
+    twin = np.zeros(len(bv), bool)
+    for i, near in enumerate(tree.query_ball_point(P[bv], 0.004)):
+        twin[i] = (lab[bv[near]] != lab[bv[i]]).any()
+    seam = np.zeros(nv, bool)
+    seam[bv[twin]] = True
+    rim[bv] = ~seam[bv]
+    return rim
+
+
 class Vrm:
     """Minimal VRM 1.0 (glTF binary) reader: skinned primitives, morph targets, node hierarchy, images."""
 
@@ -399,6 +435,7 @@ class _Out:
         self.extra = []  # hidden rig geometry emitted after the LOD split (each has an "emit" callable)
         self.soft = None  # (size, [(pivot, radius, part index) x 2]) once the chest region is detected
         self.body_tree = None  # cKDTree of the posed, bust-morphed skin: the cloth-fit target
+        self.body_n = None  # that skin's normals, aligned with body_tree.data
 
     def add_part(self, name, parent, pivot, **fields):
         """A rig part beyond rig.PARTS (pivot in generator space); returns its index. fields go into
@@ -431,7 +468,7 @@ class _Out:
         if self.soft is not None:  # chest size morph + part re-pointing, before any part defaults
             part = self.soft_chest(P, part)
         if fit:  # after the morph, so the cloth seats on the bust it follows
-            part = self.cloth_fit(P, part)
+            part = self.cloth_fit(P, part, tri=np.asarray(I).reshape(-1, 3), n=N)
         # wind every triangle to face along its normals: back-face culling and the inverted-hull
         # outline both depend on it (the base mesh already is; generated pieces may not be)
         tri = np.asarray(I).reshape(-1, 3).copy()
@@ -501,12 +538,15 @@ class _Out:
     # gap fades the fit out between _FIT_G0 and _FIT_G1, so hems, collars and modelled flares keep
     # their looseness instead of snapping to the skin.
     _FIT_OFF, _FIT_G0, _FIT_G1 = 0.005, 0.03, 0.065
+    _FIT_RIM = 0.6  # share of the pull an opening (collar, cuff, hem) takes: it keeps its cut
 
-    def cloth_fit(self, P, part):
+    def cloth_fit(self, P, part, tri=None, n=None):
         """Seats base-clothing verts (the Tops/Bottoms shells) on the posed body: every vert of a
-        hugging part is pulled along its offset from the nearest skin point until only a fabric
-        thickness of air times the group's looseness is left. P is morphed in place, like soft_chest,
-        so the preview items stay truthful."""
+        hugging part is pulled in along the skin's normal until only a fabric thickness of air times
+        the group's looseness is left. P is morphed in place, like soft_chest, so the preview items
+        stay truthful. Pulling along the normal rather than to the nearest point keeps each vert's
+        tangential cut, so a collar neither slides down the neck nor a hem lifts; openings keep most
+        of their cut anyway, and a triangle the pull would still fold over keeps its cut too."""
         if self.body_tree is None:
             return part
         if part is None:  # resolve the default here so the region test can use it
@@ -524,13 +564,34 @@ class _Out:
             ks[g] = k
         if not m.any():
             return part
+        pre = P.copy()
+        rim = _open_rims(P, tri) if tri is not None else np.zeros(len(P), bool)
         d, nn = self.body_tree.query(P[m])
-        q = self.body_tree.data[nn]
-        gap = np.maximum(d, 1e-6)
+        q, nq = self.body_tree.data[nn], self.body_n[nn]
+        dn = ((P[m] - q) * nq).sum(1)  # signed air along the skin's normal, not to the nearest point
+        gap = np.maximum(np.abs(dn), 1e-6)
         t = np.clip((gap - self._FIT_G0) / (self._FIT_G1 - self._FIT_G0), 0, 1)
         w = 1 - t * t * (3 - 2 * t)  # 1: the cloth hugs, 0: past the fade the shell keeps its cut
         g_new = self._FIT_OFF + (gap - self._FIT_OFF) * ks[m]
-        P[m] = q + (P[m] - q) * (gap + (g_new - gap) * w)[:, None] / gap[:, None]
+        # Pull along the skin's normal only. The tangential part of a cloth vert's offset is what gives
+        # a collar its cut and a hem its flare: pulling to the nearest point instead slid a collar down
+        # the neck - its nearest skin point is on the chest, not beside it - and opened the neckline.
+        P[m] -= nq * (np.sign(dn) * (gap - g_new) * w)[:, None]
+        # an opening keeps most of its cut: the fit seats the cloth on the skin, it does not move the
+        # neckline down the neck (its nearest skin point is the chest, not the neck) or lift a hem
+        P[rim] = pre[rim] + (P[rim] - pre[rim]) * self._FIT_RIM
+        if tri is not None and n is not None:  # undo the pull where it folded the shell over
+            ns = n[tri[:, 0]] + n[tri[:, 1]] + n[tri[:, 2]]
+            s0 = (np.cross(pre[tri[:, 1]] - pre[tri[:, 0]], pre[tri[:, 2]] - pre[tri[:, 0]]) * ns).sum(1)
+            rev = np.zeros(len(P), bool)  # once a vert keeps its cut it stays: the set only grows
+            while True:
+                P[rev] = pre[rev]
+                s1 = (np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]]) * ns).sum(1)
+                bad = np.unique(tri[(s1 < 0) & (s0 >= 0)])
+                bad = bad[~rev[bad] & ~rim[bad]]
+                if not len(bad):
+                    break
+                rev[bad] = True
         return part
 
     def finish(self, height):
@@ -853,6 +914,7 @@ class Generator:
         from scipy.spatial import cKDTree
         body_pr = [pr for pr in v.prims if pr["mat"].startswith("Body")]
         body_P = np.concatenate([v.skin(pr, G, morph)[0] for pr in body_pr])
+        out.body_n = np.concatenate([v.skin(pr, G, morph)[1] for pr in body_pr])  # aligned with body_P
         if out.soft is not None:
             out.soft_chest(body_P, np.concatenate([pr["part"] for pr in body_pr]))
         out.body_tree = cKDTree(body_P)
@@ -895,12 +957,7 @@ class Generator:
             P, N = v.skin(pr, G, morph)
             if pr["mat"].startswith(("Hair", "HairBack")) and cut is not None:
                 # shorter cuts: everything below the line is gathered up into a soft bob
-                y0 = G[v.bones["head"]][1, 3] - cut
-                below = P[:, 1] < y0
-                P[below, 1] = y0 - (y0 - P[below, 1]) * 0.12
-                inward = P[below] - head_c
-                inward[:, 1] = 0
-                P[below] -= inward * 0.18
+                _hair_cut(P, G[v.bones["head"]][1, 3] - cut, head_c)
             face = pr["mat"].startswith(("Face_", "FaceMouth"))
             if face:  # anime faces shade as a smooth ball, not by their actual creases
                 sph = P - head_c
@@ -934,12 +991,37 @@ class Generator:
 
         hair_img = T[15]
         hair_P = np.concatenate([v.skin(pr, G, morph)[0] for pr in v.prims if pr["mat"].startswith("Hair_")])
-        top_y, back_z = hair_P[:, 1].max(), hair_P[:, 2].min()
+        if cut is not None:  # ties sit on the bob the cut leaves, not on the modelled hair
+            _hair_cut(hair_P, G[v.bones["head"]][1, 3] - cut, head_c)
+        top_y = hair_P[:, 1].max()
+
+        def back_at(y):  # the bob's back surface at this height
+            band = hair_P[np.abs(hair_P[:, 1] - y) < 0.06]
+            return band[:, 2].min() if len(band) else hair_P[:, 2].min()
+        body_pts = out.body_ref[0].data if out.body_ref else None
+
+        def body_back(y):  # the back of the body (neck, then shoulders and back) at this height
+            if body_pts is None:
+                return None
+            band = body_pts[(np.abs(body_pts[:, 1] - y) < 0.05) & (np.abs(body_pts[:, 0]) < 0.08)]
+            return band[:, 2].min() if len(band) else None
+
         if r.get("ponytail"):
             L = r["ponytail"]
-            root = np.array([0, top_y - 0.09 * hs, back_z - 0.012])
-            pts = [root + np.array([0.03 * t * t * r.get("sway", 0), -L * t, -0.07 * math.sin(t * math.pi * 0.7) - 0.03 * t])
-                   for t in np.linspace(0, 1, 14)]
+            ry = top_y - 0.09 * hs
+            root = np.array([0, ry, back_at(ry) - 0.012])
+            ts = np.linspace(0, 1, 14)
+            zs = []
+            for t in ts:  # the tie hugs the head, the length falls against whatever is behind it
+                y = ry - L * t
+                z = back_at(y) if y > hair_P[:, 1].min() else None
+                bz = body_back(y)
+                z = bz if z is None else (z if bz is None else min(z, bz))
+                zs.append(z if z is not None else hair_P[:, 2].min())
+            zs = np.array(zs)
+            zs = np.convolve(np.pad(zs, 2, mode="edge"), np.ones(5) / 5, mode="valid")  # no kinks
+            pts = [np.array([0.03 * t * t * r.get("sway", 0), ry - L * t, z - 0.012])
+                   for t, z in zip(ts, zs)]
             rad = [0.045 * hs * (1 - 0.7 * t) * (1 + 0.3 * math.sin(t * math.pi)) for t in np.linspace(0, 1, 14)]
             P, N, UV, I = tube(pts, rad, 12)
             part = None
@@ -950,7 +1032,8 @@ class Generator:
             P, N, UV, I = ellipsoid(root + np.array([0, 0, 0.005]), [0.03, 0.02, 0.03], 8, 0)
             emit(P, N, UV, I, flat("#ffffff"), "anime_white", np.ones(len(P)), True, color=r.get("tie", "#7a2d2d"))
         if r.get("bun"):
-            c = np.array([0, top_y - 0.12 * hs, back_z - 0.025])
+            by = top_y - 0.12 * hs
+            c = np.array([0, by, back_at(by) - 0.025])
             P, N, UV, I = ellipsoid(c, np.array([0.065, 0.055, 0.058]) * hs)
             emit(P, N, UV, I, hair_img, 15, np.ones(len(P)), True)
         if r.get("skirt"):

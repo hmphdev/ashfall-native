@@ -93,7 +93,7 @@ def main():
 
     # ---- 2b. cloth fit: the Tops/Bottoms shells seat on the skin (pulled in by mm-cm), never blown out
     orig_fit = anime._Out.cloth_fit
-    anime._Out.cloth_fit = lambda self, P, part: part
+    anime._Out.cloth_fit = lambda self, P, part, tri=None, n=None: part
     try:
         nofit = gen.build("mara_nofit", anime.RECIPES["mara"])[0]
     finally:
