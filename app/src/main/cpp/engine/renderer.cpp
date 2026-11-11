@@ -19,6 +19,11 @@ constexpr GLenum kGpuDisjoint = 0x8FBB;  // GL_GPU_DISJOINT_EXT
 
 namespace ash {
 
+// The sun's azimuth at solar noon (it sets behind the far end of the village road). Each biome's
+// sky texture is rotated so its own painted sun lines up with this, and the day/night arc centres
+// the sun's daily sweep on it. External linkage so engine.cpp can centre that sweep on it too.
+extern const float kSunAzimuth = std::atan2(-0.88f, -0.46f);
+
 namespace {
 
 #ifndef GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC
@@ -30,10 +35,6 @@ namespace {
 #ifndef GL_COMPRESSED_SRGB8_ETC2
 #define GL_COMPRESSED_SRGB8_ETC2 0x9275
 #endif
-
-// The sun's azimuth in the world (it sets behind the far end of the village road). Each biome's
-// sky texture is rotated so its own painted sun lines up with this.
-const float kSunAzimuth = std::atan2(-0.88f, -0.46f);
 
 GLuint compileShader(GLenum type, const std::string& src) {
     GLuint s = glCreateShader(type);
@@ -1086,8 +1087,10 @@ void Renderer::lighting(const Atmosphere& a) {
     const Sky& B = a.skyB >= 0 && a.skyB < (int)skies_.size() ? skies_[a.skyB] : A;
     const float m = clampf(a.skyMix, 0.f, 1.f);
     const float lift = lerpf(a.skyLiftA, a.skyLiftB, m);
-    skySunDir_ = dirAt(kSunAzimuth, lerpf(A.sunElevation, B.sunElevation, m) + lift);
-    sunDir_ = dirAt(kSunAzimuth, a.sunElevation);
+    // The day/night cycle supplies the azimuth and elevation; at solar noon they equal the old
+    // fixed kSunAzimuth + biome elevation, so midday renders exactly as it did before the cycle.
+    skySunDir_ = dirAt(a.sunAzimuth, a.sunElevation + lift);
+    sunDir_ = dirAt(a.sunAzimuth, a.sunElevation);
     sunCol_ = a.sunColor;
     const float scale = lerpf(a.skyScaleA, a.skyScaleB, m);
     Vec3 zen = lerp(A.zenith, B.zenith, m), hor = lerp(A.horizon, B.horizon, m);
@@ -1344,6 +1347,8 @@ void Renderer::render(const FrameParams& f) {
     const Sky& skyA = atm.skyA >= 0 && atm.skyA < (int)skies_.size() ? skies_[atm.skyA] : fallback;
     const Sky& skyB = atm.skyB >= 0 && atm.skyB < (int)skies_.size() ? skies_[atm.skyB] : skyA;
     const float cloudDrift = f.time * 0.0012f;
+    // rotate the painted sky so its baked sun tracks the live day/night azimuth, not just noon's
+    const float sunAzDelta = (kSunAzimuth - atm.sunAzimuth) * (1.f / (2.f * PI));
     glDepthFunc(GL_LEQUAL);
     glDepthMask(GL_FALSE);
     otherProgram(skyProg_);
@@ -1357,11 +1362,11 @@ void Renderer::render(const FrameParams& f) {
     glUniform1i(skyTex1_, 0);
     glUniform1i(skyTex2_, 3);
     glUniformMatrix4fv(skyVPR_, 1, GL_FALSE, vpr.m);
-    glUniform1f(skyRot_, skyA.rotation + cloudDrift);  // clouds drift slowly
+    glUniform1f(skyRot_, skyA.rotation + cloudDrift + sunAzDelta);  // clouds drift slowly
     glUniform1f(skyLift_, atm.skyLiftA);
     glUniform1f(skyScale_, atm.skyScaleA);
     glUniform1f(skySat_, atm.skySat);
-    glUniform3f(skyPrm2_, skyB.rotation + cloudDrift, atm.skyLiftB, atm.skyScaleB);
+    glUniform3f(skyPrm2_, skyB.rotation + cloudDrift + sunAzDelta, atm.skyLiftB, atm.skyScaleB);
     glUniform1f(skyMix_, clampf(atm.skyMix, 0.f, 1.f));
     setVec3(skySun_, skySunDir_);
     setVec3(skyDisc_, sunDisc_ * (1.f - clampf(f.overcast, 0.f, 1.f)));
@@ -1402,7 +1407,7 @@ void Renderer::render(const FrameParams& f) {
             setVec3(wt_.hemiSky, curHemiSky_);
             setVec3(wt_.shallow, atm.waterShallow);
             setVec3(wt_.deep, atm.waterDeep);
-            glUniform1f(wt_.skyRot, skyA.rotation + cloudDrift);
+            glUniform1f(wt_.skyRot, skyA.rotation + cloudDrift + sunAzDelta);
             glUniform1f(wt_.skyLift, atm.skyLiftA);
             glUniform1f(wt_.skyScale, atm.skyScaleA);
             glUniform4f(wt_.overcast, storm_.x, storm_.y, storm_.z, clampf(f.overcast, 0.f, 1.f));

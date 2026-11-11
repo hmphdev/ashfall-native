@@ -7,6 +7,10 @@
 
 namespace ash {
 
+// The sun's azimuth at solar noon (it sets behind the far end of the village road). The day/night
+// arc in Engine::updateAtmosphere centres the sun's daily sweep on this; defined in renderer.cpp.
+extern const float kSunAzimuth;
+
 struct PointVertex {
     float x, y, z, size;
     uint8_t r, g, b, a;   // display-space colour, straight alpha
@@ -84,7 +88,8 @@ struct Atmosphere {
     int skyA = 0, skyB = 0;      // sky textures (see setSkies); B fades in over A by skyMix
     float skyMix = 0;
     float skyScaleA = 1, skyScaleB = 1, skyLiftA = 0.08f, skyLiftB = 0.08f;  // lift in radians
-    float sunElevation = 0.6f;   // radians; the azimuth is fixed (kSunAzimuth)
+    float sunElevation = 0.6f;   // radians; set by the day/night arc in updateAtmosphere
+    float sunAzimuth = -2.0525f; // radians; == kSunAzimuth at solar noon, swings +-kSunSweep by hour
     Vec3 sunColor{3.f, 2.6f, 2.2f};  // colour * intensity
     float ambientSky = 1.3f, ambientGround = 0.5f;
     Vec3 groundBounce{0.24f, 0.19f, 0.14f};

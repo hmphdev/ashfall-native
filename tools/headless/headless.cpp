@@ -11,6 +11,9 @@
 // then offset from there), "@<kind>" (village, city, outpost, ruins, oasis, camp, shrine) by the nearest
 // structure of that kind.
 //
+// ASH_TIME=<hours 0..24> sets the world clock before the shots, to photograph the day/night arc at a
+// fixed hour (the sun sweeps +-54 deg of azimuth around solar noon and dips below the horizon to a moon).
+//
 // ASH_TAIL=<mesh>[:frames[:seconds apart[:distance[:side angle[:pitch]]]]]: finds a person wearing that mesh in the
 // villages and cities near the spawn (everyone picked from the cast wears it) and films them from behind and to the side, `frames` shots
 // (tail_<n>.ppm) `seconds apart` (default 6 x 0.25 s, 2.2 m, 0.9 rad); ASH_MOOD=<0..3> sets everyone's mood.
@@ -644,6 +647,8 @@ int main(int argc, char** argv) {
         engine.onDrawFrame();
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
     }
+    // ASH_TIME=<hours 0..24>: set the world clock so the day/night arc can be shot at a fixed hour
+    if (const char* t = std::getenv("ASH_TIME")) engine.setWorldTime((float)std::atof(t));
 
     std::vector<Shot> shots = {
         {"spawn", 0, 0, 0, -0.02f, 0.4f},

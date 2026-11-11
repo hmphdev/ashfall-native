@@ -100,6 +100,7 @@ Long-press the fps chip to cycle the perf probes. Each one removes a single cost
 
 - Thick roof slabs with eaves, bargeboards and gable infill, plus corner posts, door lintels and window sills.
 - Baked ambient occlusion on the ground around houses, trees and rocks, on wall bases and under the eaves, and inside the tree crowns.
+- A day/night cycle: the sun sweeps +-54 deg of azimuth around its fixed noon bearing and dips below the horizon to a low moon, so shadows swing through the day without the cel terminator ever going flat overhead. Night cools and dims the ambient, darkens the painted sky and lets the lanterns, windows and fires carry the read.
 - Wind sway on the grass, flowers and leaves, and light glowing through the foliage when you look towards the sun.
 - Dusk fog that warms towards the sun and thins with height, so the new ring of distant hills and pines reads as a silhouette.
 - A soft-edged dirt path decal, irregular puddles, a scorched fire bed and rounded fire-ring stones.
@@ -116,4 +117,4 @@ cmake --build build/headless
 ASH_ASSETS=app/src/main/assets build/headless/headless out/ 1280 600
 ```
 
-`ASH_BIOME=<index>` limits the shots to one biome, and `ASH_DEBUG_FLAGS=<bits>` applies the same perf probes as the in-game long-press.
+`ASH_BIOME=<index>` limits the shots to one biome, and `ASH_DEBUG_FLAGS=<bits>` applies the same perf probes as the in-game long-press. `ASH_TIME=<hours 0..24>` pins the world clock to photograph the day/night arc.

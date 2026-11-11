@@ -1000,6 +1000,50 @@ void Engine::updateAtmosphere(float dt, bool snap) {
     a.skyMix = smoothstep(0.f, 1.f, skyFade_);
     a.skyScaleA = a.skyScaleB = skyScale;
     a.skyLiftA = a.skyLiftB = skyLift;
+
+    // ---- day/night cycle: swing the sun on a constrained arc around the fixed world azimuth ----
+    // The cel terminator is a hard band on dot(N, sunDir), so a full 360 sweep would put the sun
+    // overhead at noon (flat walls) or behind the camera. Instead it oscillates +-kSunSweep around
+    // kSunAzimuth and peaks at the biome's own elevation, so solar noon == the old fixed-sun look.
+    {
+        const float kSunSweep = 0.95f;   // azimuth half-sweep (~54 deg) dawn -> noon -> dusk
+        const float kMaxSunEl = 0.96f;   // cap the peak (~55 deg) so walls never go flat
+        const float kMoonEl = 0.45f;     // moon peak elevation (~26 deg): stays raking, never overhead
+        const float kMoonInt = 0.55f;    // moonlight is much dimmer than the sun
+        const float peakEl = std::min(a.sunElevation, kMaxSunEl);
+        const float hour = clockHours_.load();
+        const float cyc = (hour - 6.f) / 12.f * PI;  // 0 at 06:00, PI/2 at noon, PI at 18:00
+        const float dayCurve = std::sin(cyc);         // +1 noon, 0 at the horizon, -1 midnight
+        const float sunEl = peakEl * dayCurve;
+        const float sunAz = kSunAzimuth + kSunSweep * std::cos(cyc);
+        const float moonEl = kMoonEl * std::max(0.f, -dayCurve);
+        const float moonAz = kSunAzimuth + PI - kSunSweep * std::cos(cyc);
+
+        // the sun fades as it dips below the horizon; the moon fades in as it rises. They cross
+        // while both are ~0, so handing the light direction from one to the other never pops.
+        const float sunVis = smoothstep(-0.06f, 0.05f, sunEl);
+        const float moonVis = smoothstep(0.02f, 0.30f, moonEl);
+        const bool moonUp = moonVis > sunVis;
+
+        const Vec3 daySun = a.sunColor;  // biome sun colour * intensity
+        const Vec3 moonCol = Vec3{0.42f, 0.55f, 0.95f} * kMoonInt;
+        a.sunColor = daySun * sunVis + moonCol * moonVis;
+        a.sunAzimuth = moonUp ? moonAz : sunAz;
+        a.sunElevation = moonUp ? std::max(moonEl, 0.02f) : sunEl;
+
+        // night response: cool + dim the ambient, darken the painted sky, lift exposure a touch and
+        // grade towards blue. Driven by the sun's depth below the horizon so twilight stays smooth.
+        const float night = smoothstep(0.06f, -0.22f, sunEl);  // 0 day, 1 deep night
+        a.ambientSky *= lerpf(1.f, 0.16f, night);
+        a.ambientGround *= lerpf(1.f, 0.26f, night);
+        a.exposure *= lerpf(1.f, 1.3f, night);
+        a.grade = a.grade * Vec3{lerpf(1.f, 0.70f, night), lerpf(1.f, 0.80f, night),
+                                 lerpf(1.f, 1.18f, night)};
+        const float skyDim = lerpf(1.f, 0.10f, night);
+        a.skyScaleA *= skyDim;
+        a.skyScaleB *= skyDim;
+    }
+
     atmos_ = a;
 
     // ambient life follows the strongest biome
