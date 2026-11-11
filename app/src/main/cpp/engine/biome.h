@@ -28,6 +28,16 @@ struct ScatterRule {
     bool onPath = false;         // allowed on roads and streets
     bool tilt = false;           // random tilt (rocks, logs)
     float nearWater = 0;         // > 0: only within this many metres of a shore
+    // Vista-site affinity: when a nearby site's recipe carries this rule's `siteGroup` bit, acceptance
+    // is multiplied by 1 + siteAff * falloff(distance / site radius). This is how the element groups of
+    // a composition co-locate: the site guarantees the core, the affinity thickens the surroundings.
+    // Appended last so the positional rule lists in biome.cpp keep their meaning.
+    int siteGroup = 0;           // recipe bit: 1 boulder/fern/mushroom, 2 flower/clover, 3 grove edge
+    float siteAff = 0;           // boost at the site centre (0 = this rule ignores sites)
+    // Trail affinity, from the distance to the nearest centreline (WorldGen::trailDistance):
+    float trailKeep = 0;         // > 0: reject inside this many metres of the road (trees, boulders)
+    float trailBand = 0;         // boost inside the fringe band (flowers and pebbles wear its edges)
+    float trailLo = 0, trailHi = 0;  // the fringe band, metres from the centreline
     // instances per square metre
     float density() const { return count / (PI * std::max(1.f, rMax * rMax - rMin * rMin)); }
 };

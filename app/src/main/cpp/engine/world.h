@@ -49,7 +49,27 @@ struct BuildContext {
     float rand(float lo, float hi) { return rng.range(lo, hi); }
 };
 
+// What a scatter rule's family resolves to in the loaded pak, and how its triangles are batched. The
+// uniform scatter and the vista-site cores share it, so both place items the same way.
+struct ScatterFamily {
+    std::vector<const PakMesh*> full, far;
+    bool small = false;    // ground cover: the grass batch, dropped in far chunks
+    bool clutter = false;  // bushes, small rocks, logs: the clutter batches, culled at 35-60 m
+    bool blade = false;    // solid thin-blade grass: opaque, two-sided, its own batch
+    bool farClutter = false;  // clutter in a far chunk, which draws with the skyline batches
+    bool empty() const { return full.empty(); }
+};
+
 struct Piece;
+
+// Clips a trail centreline (TrailEdge::poly, `y` is world z) to an axis-aligned rect - one streamed
+// chunk's square. Only the chunk's own piece is returned, and a point exactly on a border belongs to
+// the chunk that border opens into (the rect is half-open on its max side), so a border-running
+// segment is emitted by exactly one of two neighbours. A clip point is computed from its segment's
+// endpoints in the polyline's own order, so both chunks sharing that border vertex build it bit
+// identically: their ribbons meet edge to edge and no ground point is covered twice.
+std::vector<std::vector<Vec2>> clipTrailToRect(const std::vector<Vec2>& poly, float x0, float z0, float x1,
+                                               float z1);
 
 // Dense solid-blade grass in a small ring around the player: the per-chunk scatter is capped by
 // memory, this is what makes the near field read as a carpet. Built on a worker thread.
@@ -192,9 +212,23 @@ struct World {
 
 private:
     void makeTerrain(BuildContext& c);
+    // The dirt trails: seam-safe decal ribbons clipped to this chunk, junction discs and their
+    // standing stones. Called for every chunk; far chunks draw only the stones (the decal pass
+    // stops at 90 m, so distance readability is the terrain wear's job).
+    void makeTrails(BuildContext& c);
     void makeWater(BuildContext& c);
     void buildStructures(BuildContext& c);
     void scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIndex, const std::vector<Structure>& near);
+    ScatterFamily scatterFamily(const BuildContext& c, const ScatterRule& r) const;
+    bool placeScatterItem(BuildContext& c, const ScatterRule& r, const ScatterFamily& sf, float x, float z,
+                          const Ground& g, uint32_t pick, float su, float tu, float rot, float t1, float t2,
+                          float farU);
+    // Places what a vista site's recipe guarantees (the composition's core), after the uniform scatter.
+    void placeSiteCores(BuildContext& c, const std::vector<VistaSite>& sites);
+    // The two affinity factors on a scatter rule's acceptance, both pure functions of (x, z): the same
+    // item lands in the same place whether its chunk is near, mid or far.
+    float siteFactor(const ScatterRule& r, float x, float z) const;
+    float trailFactor(const ScatterRule& r, float x, float z) const;
     MeshBuilder* cutoutTarget_ = &foliage;  // where place() sends cutout triangles
     MeshBuilder* opaqueTarget_ = &opaque;   // ...and opaque ones
     static void headAndChest(const PakMesh& m, float& head, float& chest);
@@ -205,6 +239,7 @@ private:
     float cachedHeight(float x, float z) const;
     std::vector<std::pair<Vec3, Vec3>> streets_;  // street segments (for keeping scatter off them)
     float streetDistance(float x, float z) const;
+    std::vector<VistaSite> sites_;  // the vista sites reaching into this chunk (for siteFactor)
 };
 
 }  // namespace ash

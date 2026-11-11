@@ -46,43 +46,96 @@ std::vector<Biome> makeBiomes() {
     p.rainChance = 0.35f;
     p.fireflies = true;
     p.ember = true;
+    // Counts below are thinned where a vista site now guarantees the family outright (placeSiteCores)
+    // and where the site affinity in the table after the list thickens it: the meadow keeps its fill,
+    // the instances just move onto the compositions. Together they leave the expected total per chunk
+    // where it was (the WORLDTEST scatter-budget gate pins the list sum; the affinity pass below and
+    // the cores add back the ~9% taken out here).
     p.scatter = {
-        {"mk_oak_", 75, 14, 60, 0.9f, 1.25f, 0.06f, 2.5f, 0.04f, 0.45f, {0.92f, 1.0f, 0.68f}, {1.16f, 1.1f, 0.74f}},  // MegaKit oak (was procedural "oak_"), ~4x, softer glades, warm/cool tints
-        {"bush_", 40, 6, 50, 0.7f, 1.2f, 0.4f, 0.8f, 0.07f, 0.5f},
+        {"mk_oak_", 66, 14, 60, 0.9f, 1.25f, 0.06f, 2.5f, 0.04f, 0.45f, {0.92f, 1.0f, 0.68f}, {1.16f, 1.1f, 0.74f}},  // MegaKit oak (was procedural "oak_"), ~4x, softer glades, warm/cool tints
+        {"bush_", 34, 6, 50, 0.7f, 1.2f, 0.4f, 0.8f, 0.07f, 0.5f},
         {"pine_", 14, 14, 60, 0.9f, 1.2f, 0.05f, 2.5f, 0.05f, 0.6f},
-        {"rock_set_", 20, 10, 50, 0.6f, 1.3f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
-        {"boulder", 10, 15, 55, 0.7f, 1.5f, 0.6f, 1.5f, 0, 0.5f, {0.85f, 0.85f, 0.82f}, W, 0.2f, 0, false, true},
+        {"rock_set_", 16, 10, 50, 0.6f, 1.3f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
+        {"boulder", 9, 15, 55, 0.7f, 1.5f, 0.6f, 1.5f, 0, 0.5f, {0.85f, 0.85f, 0.82f}, W, 0.2f, 0, false, true},
         {"grass_l", 12000, 2.5f, 44, 0.7f, 1.25f, 0, 0.15f, 0.08f, 0.2f, {0.92f, 0.95f, 0.85f}, {1.08f, 1.06f, 1.0f}},  // wide lime blades (grass_lush.py), knee-high
         nearWater({"bush_", 14, 4, 60, 0.6f, 1.0f, 0.4f, 0.6f}, 5.f),
         nearWater({"fern_", 40, 4, 60, 0.8f, 1.3f, 0, 0.3f}, 3.5f),
         // world-fill step 3 (appended; rule order above is unchanged so old seeds still line up):
         // copse undergrowth shares the oaks' cluster field (clusterScale 0.04) so bushes and ferns
         // gather around the trunks; slightly higher bias keeps them at the copse edge.
-        {"bush_", 36, 5, 55, 0.9f, 1.5f, 0.4f, 0.5f, 0.04f, 0.57f},
-        {"fern_", 28, 4, 50, 0.8f, 1.3f, 0, 0.25f, 0.04f, 0.60f},
+        {"bush_", 32, 5, 55, 0.9f, 1.5f, 0.4f, 0.5f, 0.04f, 0.57f},
+        {"fern_", 22, 4, 50, 0.8f, 1.3f, 0, 0.25f, 0.04f, 0.60f},
         // MegaKit accents: flower patches, clover and pebbles in the near/middle band
-        {"flower3_", 110, 4, 45, 1.4f, 2.1f, 0, 0.10f, 0.085f, 0.46f},
-        {"flower4_", 60, 4, 45, 1.3f, 1.9f, 0, 0.10f, 0.085f, 0.49f},
-        {"clover_", 50, 3, 40, 1.0f, 1.8f, 0, 0.10f, 0.10f, 0.54f},
+        {"flower3_", 88, 4, 45, 1.4f, 2.1f, 0, 0.10f, 0.085f, 0.46f},
+        {"flower4_", 48, 4, 45, 1.3f, 1.9f, 0, 0.10f, 0.085f, 0.49f},
+        {"clover_", 42, 3, 40, 1.0f, 1.8f, 0, 0.10f, 0.10f, 0.54f},
         {"pebble_", 44, 3, 45, 0.8f, 1.6f, 0, 0.15f, 0.07f, 0.58f, W, W, 0.02f, 0, false, true},
         // MegaKit lush pass (appended). Autumn groves use their own cluster field (0.03) so they
         // form separate orange / red / gold stands, with matching bushes and grass under them.
-        {"mkred_", 11, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.51f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
-        {"mkorange_", 14, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.48f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
-        {"mkgold_", 11, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.50f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
-        {"mkbushau_", 30, 5, 55, 0.8f, 1.3f, 0.4f, 0.5f, 0.03f, 0.49f},
+        {"mkred_", 10, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.51f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
+        {"mkorange_", 12, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.48f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
+        {"mkgold_", 10, 14, 60, 0.85f, 1.15f, 0.06f, 2.5f, 0.03f, 0.50f, {0.92f, 0.95f, 0.92f}, {1.08f, 1.04f, 1.0f}},
+        {"mkbushau_", 25, 5, 55, 0.8f, 1.3f, 0.4f, 0.5f, 0.03f, 0.49f},
         {"mkgrassau_", 320, 3, 45, 0.8f, 1.4f, 0, 0.1f, 0.03f, 0.44f},
         {"mkgrassgd_", 110, 3, 45, 0.8f, 1.4f, 0, 0.1f, 0.03f, 0.50f},
         // big mossy rocks in small groups, and the green copses' flowering bushes, ferns, mushrooms
-        {"mkrock_", 20, 15, 60, 1.0f, 3.0f, 0.6f, 1.5f, 0.05f, 0.52f, {0.9f, 0.92f, 0.88f}, {1.05f, 1.05f, 1.0f}, 0.25f, 0, false, true},
-        {"mkbush_", 40, 5, 55, 0.8f, 1.3f, 0.4f, 0.5f, 0.04f, 0.44f},
-        {"mkfern_", 60, 4, 50, 0.8f, 1.3f, 0, 0.25f, 0.04f, 0.43f},
-        {"mkplant_", 40, 4, 45, 0.8f, 1.3f, 0, 0.2f, 0.06f, 0.48f},
-        {"mushroom_", 30, 3, 40, 0.8f, 1.6f, 0, 0.1f, 0.04f, 0.50f},
+        {"mkrock_", 15, 15, 60, 1.0f, 3.0f, 0.6f, 1.5f, 0.05f, 0.52f, {0.9f, 0.92f, 0.88f}, {1.05f, 1.05f, 1.0f}, 0.25f, 0, false, true},
+        {"mkbush_", 32, 5, 55, 0.8f, 1.3f, 0.4f, 0.5f, 0.04f, 0.44f},
+        {"mkfern_", 44, 4, 50, 0.8f, 1.3f, 0, 0.25f, 0.04f, 0.43f},
+        {"mkplant_", 32, 4, 45, 0.8f, 1.3f, 0, 0.2f, 0.06f, 0.48f},
+        {"mushroom_", 22, 3, 40, 0.8f, 1.6f, 0, 0.1f, 0.04f, 0.50f},
         {"mkgrass_", 160, 3, 45, 0.8f, 1.4f, 0, 0.1f, 0.06f, 0.36f, {0.9f, 0.95f, 0.85f}, {1.08f, 1.08f, 1.0f}},
         // a few huge mossy rock formations (the preview's big boulders): 342-522 tris each, skyline
         {"mkrock_", 5, 15, 60, 3.5f, 6.0f, 0.6f, 3.0f, 0.05f, 0.6f, {0.92f, 0.95f, 0.88f}, {1.04f, 1.04f, 0.98f}, 0.6f, 0, false, true},
     };
+    // Vista-site and trail affinity, applied as a pass so the tuned rules above keep their positional
+    // form. `group` is the recipe bit this family belongs to (1 the boulder cluster and what grows at
+    // its feet, 2 the flower drift, 3 the grove edge) and `site` the acceptance boost at a site's
+    // centre, falling to nothing at the edge of its footprint: that is what makes the element families
+    // co-locate into a composition instead of each following its own cluster field. `keep` rejects the
+    // family inside that many metres of a trail centreline (nothing big stands on the road), `band`
+    // boosts it inside [lo, hi] metres (the flowers and pebbles that wear a path's edges down).
+    struct Aff {
+        const char* family;
+        int group;
+        float site, keep, band, lo, hi;
+    };
+    static const Aff kPlainsAff[] = {
+        {"mkrock_", 1, 2.5f, 3.0f, 0.f, 0.f, 0.f},
+        {"rock_set_", 1, 2.0f, 2.5f, 0.f, 0.f, 0.f},
+        {"boulder", 1, 2.5f, 3.0f, 0.f, 0.f, 0.f},
+        {"mkfern_", 1, 2.5f, 0.f, 0.8f, 2.0f, 7.f},
+        {"fern_", 1, 2.5f, 0.f, 0.8f, 2.0f, 7.f},
+        {"mushroom_", 1, 3.0f, 0.f, 0.f, 0.f, 0.f},
+        {"mkplant_", 1, 1.5f, 0.f, 0.f, 0.f, 0.f},
+        {"flower3_", 2, 3.0f, 0.f, 1.0f, 1.8f, 6.f},
+        {"flower4_", 2, 3.0f, 0.f, 1.0f, 1.8f, 6.f},
+        {"clover_", 2, 2.5f, 0.f, 1.0f, 1.8f, 6.f},
+        {"mk_oak_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
+        {"mkred_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
+        {"mkorange_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
+        {"mkgold_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
+        {"pine_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
+        {"mkbush_", 3, 2.0f, 0.f, 0.6f, 2.0f, 7.f},
+        {"mkbushau_", 3, 2.0f, 0.f, 0.6f, 2.0f, 7.f},
+        {"bush_", 3, 2.0f, 0.f, 0.6f, 2.0f, 7.f},
+        // no site group: the meadow carpet and the path's own dressing just follow the trail
+        {"grass_l", 0, 0.f, 0.f, 0.25f, 1.8f, 6.f},
+        {"mkgrass_", 0, 0.f, 0.f, 0.6f, 1.8f, 8.f},
+        {"mkgrassau_", 0, 0.f, 0.f, 0.6f, 1.8f, 8.f},
+        {"mkgrassgd_", 0, 0.f, 0.f, 0.6f, 1.8f, 8.f},
+        {"pebble_", 0, 0.f, 0.f, 1.0f, 1.6f, 5.f},
+    };
+    for (ScatterRule& r : p.scatter)
+        for (const Aff& a : kPlainsAff)
+            if (r.family == a.family) {
+                r.siteGroup = a.group;
+                r.siteAff = a.site;
+                r.trailKeep = a.keep;
+                r.trailBand = a.band;
+                r.trailLo = a.lo;
+                r.trailHi = a.hi;
+            }
     out.push_back(p);
 
     // ---- DESERT: bleached sky, dunes and layered sandstone, saguaros, dry scrub

@@ -32,6 +32,10 @@
 //
 // ASH_SELFTEST=1: runs the soft rig + sim selftest (soft.h) on a synthetic rig and mesh and exits,
 // before any GL or world work.
+//
+// ASH_WORLDTEST=1: runs the world-generation selftest (worldgen.h worldSelftest) - the trail graph's
+// contracts over the cells around the spawn village - and exits before any GL work. Reads ASH_SEED
+// itself (default 20251029), prints WORLDTEST PASS or WORLDTEST FAIL <name>.
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
@@ -550,6 +554,13 @@ int main(int argc, char** argv) {
         const int a = softSelftest();
         const int b = clothSelftest();
         return a || b ? 1 : 0;
+    }
+
+    // ASH_WORLDTEST=1: the world generation contracts, before any GL (ASH_SEED is parsed far below,
+    // after the context exists, so this reads it itself)
+    if (std::getenv("ASH_WORLDTEST")) {
+        const uint32_t ws = std::getenv("ASH_SEED") ? (uint32_t)std::atoll(std::getenv("ASH_SEED")) : 20251029u;
+        return ash::worldSelftest(ws);
     }
 
     auto getPlatformDisplay = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
