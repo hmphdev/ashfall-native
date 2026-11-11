@@ -76,6 +76,10 @@ jobs:
           cmake -S tools/headless -B build/headless \
             -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
           cmake --build build/headless -j"$(nproc)"
+      - name: world-gen selftest
+        run: |
+          mkdir -p out
+          ASH_ASSETS=app/src/main/assets ASH_WORLDTEST=1 build/headless/headless out
       - name: soft-rig selftest
         run: |
           mkdir -p out

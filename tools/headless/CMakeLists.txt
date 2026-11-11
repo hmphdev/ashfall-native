@@ -11,6 +11,8 @@ file(GLOB ENGINE_SRC CONFIGURE_DEPENDS ${ENGINE_DIR}/*.cpp)
 add_executable(headless headless.cpp ${ENGINE_SRC})
 target_include_directories(headless SYSTEM PRIVATE ${GLES_INCLUDE})
 target_compile_options(headless PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+# ASH_WORLDTEST builds the world selftest (worldgen.cpp worldSelftest) in; the app leaves it out.
+target_compile_definitions(headless PRIVATE ASH_WORLDTEST)
 target_link_directories(headless PRIVATE ${GL_LIB_DIR})
 target_link_libraries(headless PRIVATE EGL GLESv2)
 set_target_properties(headless PROPERTIES BUILD_RPATH ${GL_LIB_DIR})

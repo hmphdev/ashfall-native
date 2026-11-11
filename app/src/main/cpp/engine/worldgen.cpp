@@ -11,6 +11,12 @@
 #include <unordered_map>
 #include <utility>
 
+// Only the world selftest below uses these; the app builds it out (see worldSelftest).
+#if defined(ASH_WORLDTEST)
+#include <chrono>
+#include <set>
+#endif
+
 namespace ash {
 
 namespace {
@@ -1395,6 +1401,7 @@ constexpr double kPlainsScatterBaseline = 8925.55;
 // is the number the count thinning has to balance against the affinity boost and the guaranteed cores.
 constexpr double kPlainsDressingBaseline = 817.99;
 
+#if defined(ASH_WORLDTEST)
 int worldSelftest(uint32_t seed) {
     const auto t0 = std::chrono::steady_clock::now();
     WorldGen gen(seed);
@@ -2230,5 +2237,14 @@ int worldSelftest(uint32_t seed) {
     std::printf("WORLDTEST PASS\n");
     return 0;
 }
+#else
+// Built out of everything but tools/headless (which defines ASH_WORLDTEST): the test drags in std::set,
+// std::sort and the only std::map instantiations in the engine, and costs ~10 s of compile time per TU.
+// Fail loudly rather than passing, so a headless build that lost the define cannot report PASS.
+int worldSelftest(uint32_t) {
+    std::printf("WORLDTEST unavailable: built without ASH_WORLDTEST\n");
+    return 1;
+}
+#endif
 
 }  // namespace ash

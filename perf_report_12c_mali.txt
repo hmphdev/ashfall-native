@@ -1,0 +1,58 @@
+ASHFALL PERF REPORT  2026-11-08 01:10:38
+device: Xiaomi 22120RN86G  soc: Mediatek MT6769V/CZ  android 17
+thermal status: 0  preset: BALANCED
+gpu: Mali-G52 MC2
+gl: OpenGL ES 3.2 v1.r32p1-01eac0.52688e0652bc37eab85ce86c674ab12f
+surface msaa: 0
+render: 1650x720  quality level 1
+seed 1452613051 at 137, 74
+chunks: 81 (13 near), 1290694 verts
+biome: cherry
+cpu ms: stream 0.09 update 0.33 submit 7.39 | draws 311, tris 336k (op 196 cl 0 ter 22 fol 54 clc 0 gr 0), shadow 0k x3
+    update phases ms: player 0.03 atmos 0.08 game 0.02 npc 0.05 weather 0.00 audio 0.01 particles 0.15
+    particle parts ms: smoke 0.08 embers 0.02 flies 0.02 ash/snow 0.00 rain 0.00 shrines 0.02 ambient 0.01
+
+gpu max clock: ?  (? = not readable on this device)
+probe             fps   frame | cpu (submit)  draws | gpu clock  busy
+baseline         20.3 fps  49.2 ms | cpu 12.4 ms  draws  308 | gpu ?MHz busy ?
+−foliage         22.7 fps  44.0 ms | cpu  8.4 ms  draws  156 | gpu ?MHz busy ?
+−outlines        20.5 fps  48.9 ms | cpu 10.6 ms  draws  303 | gpu ?MHz busy ?
+−terrain         23.1 fps  43.3 ms | cpu 10.0 ms  draws  311 | gpu ?MHz busy ?
+−characters      20.4 fps  49.0 ms | cpu 11.0 ms  draws  311 | gpu ?MHz busy ?
+−shadows         21.1 fps  47.3 ms | cpu 11.3 ms  draws  311 | gpu ?MHz busy ?
+−specular        21.3 fps  46.9 ms | cpu 21.5 ms  draws  306 | gpu ?MHz busy ?
+−point lights    30.9 fps  32.4 ms | cpu 18.6 ms  draws  311 | gpu ?MHz busy ?
+−all fx          22.7 fps  44.0 ms | cpu 32.9 ms  draws  311 | gpu ?MHz busy ?
+flat shading     28.6 fps  34.9 ms | cpu 32.3 ms  draws  310 | gpu ?MHz busy ?
+−tonemap         20.7 fps  48.4 ms | cpu 35.5 ms  draws  311 | gpu ?MHz busy ?
+−sky             20.0 fps  50.0 ms | cpu 21.1 ms  draws  278 | gpu ?MHz busy ?
+unsorted         19.5 fps  51.4 ms | cpu 37.4 ms  draws  300 | gpu ?MHz busy ?
+−foliage prepass  24.9 fps  40.1 ms | cpu 21.3 ms  draws  311 | gpu ?MHz busy ?
+−water           28.8 fps  34.7 ms | cpu 16.8 ms  draws   77 | gpu ?MHz busy ?
+540p             23.3 fps  42.9 ms | cpu 19.1 ms  draws  311 | gpu ?MHz busy ?
+−everything      37.1 fps  26.9 ms | cpu  6.9 ms  draws  311 | gpu ?MHz busy ?
+baseline         37.0 fps  27.0 ms | cpu  7.8 ms  draws  311 | gpu ?MHz busy ?
+
+---- log ----
+--------- beginning of main
+I/Ashfall (25941): map textures.pak: 106.3 MB in 0.2 ms
+I/Ashfall (25941): textures: 152 layers of 512 px (106.3 MB, parse 2 ms)
+I/Ashfall (25941): map meshes.pak: 59.5 MB in 0.1 ms
+I/Ashfall (25941): meshes: 295 (parse 98 ms)
+I/Ashfall (25941): map rig.json: 2.6 MB in 8.6 ms
+I/Ashfall (25941): rigs: 105 (0 without a matching mesh, parse 37 ms)
+I/Ashfall (25941): map sky_day.sky: 1.0 MB in 0.2 ms
+I/Ashfall (25941): map sky_arid.sky: 1.0 MB in 0.2 ms
+I/Ashfall (25941): map sky_cold.sky: 1.0 MB in 0.1 ms
+I/Ashfall (25941): map sky_golden.sky: 1.0 MB in 0.2 ms
+I/Ashfall (25941): map sky_ember.sky: 1.0 MB in 0.1 ms
+I/Ashfall (25941): map sky_tropic.sky: 1.0 MB in 0.2 ms
+I/Ashfall (25941): map sky_blossom.sky: 1.0 MB in 0.1 ms
+I/Ashfall (25941): map sky_murk.sky: 1.0 MB in 0.1 ms
+I/Ashfall (25941): assets loaded in 174 ms
+I/Ashfall (25941): surface AA: want 0, usable sample counts mask 10010001, picked 0
+I/Ashfall (25941): audio: 48000 Hz, burst 256 frames
+I/Ashfall (25941): GL: Mali-G52 MC2 | OpenGL ES 3.2 v1.r32p1-01eac0.52688e0652bc37eab85ce86c674ab12f | samples=0 aniso=1
+I/Ashfall (25941): mount vert0 p 0.20 1.26 0.40 n 122 11 32 127 col 255 255 255 0 uv 0.500 0.500 layer 41 rough 255 emis 255 wind 0
+I/Ashfall (25941): world ready in 7239 ms (last stream 8 ms, 52 chunks)
+I/Ashfall (25941): first frame in 7607 ms
