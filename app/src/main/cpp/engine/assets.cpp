@@ -78,8 +78,8 @@ AssetMap::~AssetMap() {
 }
 
 bool AssetMap::open(const std::string& name) {
-    auto t0 = std::chrono::steady_clock::now();
 #if defined(__ANDROID__)
+    auto t0 = std::chrono::steady_clock::now();
     if (gManager) {
         AAsset* a = AAssetManager_open(gManager, name.c_str(), AASSET_MODE_BUFFER);
         if (!a) { ASH_LOGE("asset %s not found", name.c_str()); return false; }
@@ -327,11 +327,82 @@ bool SkyData::load(const std::string& file) {
     return true;
 }
 
-void appendMesh(MeshBuilder& mb, const PakMesh& m, const Mat4& xf, Vec3 tint, float windScale) {
+uint8_t rigPartSlot(const std::string& n) {
+    if (n == "hips" || n == "body" || n.rfind("cloth_skirt", 0) == 0 || n.rfind("cloth_tabard", 0) == 0)
+        return RIG_HIPS;
+    if (n == "torso" || n.rfind("soft_", 0) == 0 || n.rfind("cloth_coat", 0) == 0 || n.rfind("cloth_scarf", 0) == 0)
+        return RIG_TORSO;
+    if (n == "head" || n == "beak" || n.rfind("cloth_hair", 0) == 0 || n.rfind("ear_", 0) == 0)
+        return RIG_HEAD;
+    if (n == "upperarm_L" || n == "legFL" || n == "wingL") return RIG_UPPERARM_L;
+    if (n == "forearm_L" || n == "shinFL") return RIG_FOREARM_L;
+    if (n == "hand_L" || n == "footFL") return RIG_HAND_L;
+    if (n == "upperarm_R" || n == "legFR" || n == "wingR") return RIG_UPPERARM_R;
+    if (n == "forearm_R" || n == "shinFR") return RIG_FOREARM_R;
+    if (n == "hand_R" || n == "footFR") return RIG_HAND_R;
+    if (n == "thigh_L" || n == "legBL" || n == "legL") return RIG_THIGH_L;
+    if (n == "shin_L" || n == "shinBL") return RIG_SHIN_L;
+    if (n == "foot_L" || n == "footBL") return RIG_FOOT_L;
+    if (n == "thigh_R" || n == "legBR" || n == "legR") return RIG_THIGH_R;
+    if (n == "shin_R" || n == "shinBR") return RIG_SHIN_R;
+    if (n == "foot_R" || n == "footBR") return RIG_FOOT_R;
+    if (n == "tail" || n.rfind("tail_", 0) == 0) return RIG_EXTRA;
+    return RIG_HIPS;
+}
+
+bool isRigSlotRoot(const std::string& n) {
+    return n == "hips" || n == "body" || n == "torso" || n == "head" ||
+           n == "upperarm_L" || n == "legFL" || n == "wingL" ||
+           n == "forearm_L" || n == "shinFL" || n == "hand_L" || n == "footFL" ||
+           n == "upperarm_R" || n == "legFR" || n == "wingR" ||
+           n == "forearm_R" || n == "shinFR" || n == "hand_R" || n == "footFR" ||
+           n == "thigh_L" || n == "legBL" || n == "legL" ||
+           n == "shin_L" || n == "shinBL" || n == "foot_L" || n == "footBL" ||
+           n == "thigh_R" || n == "legBR" || n == "legR" ||
+           n == "shin_R" || n == "shinBR" || n == "foot_R" || n == "footBR" ||
+           n == "tail" || n == "tail_0";
+}
+
+void evalRig(const PakRig& rig, const Mat4 local[RIG_SLOTS], Mat4 out[RIG_SLOTS]) {
+    for (int s = 0; s < RIG_SLOTS; ++s) out[s] = Mat4::identity();
+    Mat4 partG[64];
+    bool slotRootSet[RIG_SLOTS] = {};
+    bool slotAnySet[RIG_SLOTS] = {};
+    const size_t n = std::min<size_t>(rig.parts.size(), 64);
+    for (size_t k = 0; k < n; ++k) {
+        const auto& pt = rig.parts[k];
+        const uint8_t s = rigPartSlot(pt.name);
+        const bool isRoot = isRigSlotRoot(pt.name);
+        // Only the canonical root part for a slot applies local[s] around its own pivot; rigid child
+        // attachments sharing that slot (e.g. beak under head, ear_* under head) inherit their parent's
+        // world transform without re-applying local[s] around a child pivot.
+        const Mat4 L = isRoot ? (Mat4::translation(pt.pivot) * local[s] * Mat4::translation(-pt.pivot))
+                              : Mat4::identity();
+        partG[k] = (pt.parent >= 0 && pt.parent < (int)k) ? (partG[pt.parent] * L) : L;
+        if (isRoot && !slotRootSet[s]) {
+            out[s] = partG[k];
+            slotRootSet[s] = true;
+            slotAnySet[s] = true;
+        } else if (!slotAnySet[s]) {
+            out[s] = partG[k];
+            slotAnySet[s] = true;
+        }
+    }
+}
+
+void appendMesh(MeshBuilder& mb, const PakMesh& m, const Mat4& xf, Vec3 tint, float windScale, const PakRig* rig) {
     float nm[9];
     xf.normalMatrix(nm);
     uint32_t base = (uint32_t)mb.verts.size();
-    for (Vertex v : m.verts) {
+    uint8_t partSlot[64] = {};
+    if (rig && rig->vertexPart.size() == m.verts.size()) {
+        for (size_t i = 0; i < rig->parts.size() && i < 64; ++i)
+            partSlot[i] = rigPartSlot(rig->parts[i].name);
+    } else {
+        rig = nullptr;
+    }
+    for (size_t idx = 0; idx < m.verts.size(); ++idx) {
+        Vertex v = m.verts[idx];
         Vec3 p = xf.point({v.px, v.py, v.pz});
         Vec3 n{v.nx / 127.f, v.ny / 127.f, v.nz / 127.f};
         n = normalize({nm[0] * n.x + nm[3] * n.y + nm[6] * n.z, nm[1] * n.x + nm[4] * n.y + nm[7] * n.z,
@@ -343,6 +414,10 @@ void appendMesh(MeshBuilder& mb, const PakMesh& m, const Mat4& xf, Vec3 tint, fl
         v.r = (uint8_t)clampf(v.r * tint.x + 0.5f, 0, 255);
         v.g = (uint8_t)clampf(v.g * tint.y + 0.5f, 0, 255);
         v.b = (uint8_t)clampf(v.b * tint.z + 0.5f, 0, 255);
+        if (rig) {
+            uint8_t pid = rig->vertexPart[idx];
+            v.emis = pid < 64 ? partSlot[pid] : 0;
+        }
         v.wind = (uint8_t)clampf(v.wind * windScale + 0.5f, 0, 255);
         mb.verts.push_back(v);
     }

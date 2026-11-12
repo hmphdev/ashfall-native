@@ -38,13 +38,13 @@ void lowerThreadPriority() {
 #endif
 }
 
-// Roles that look right pacing a street or yard while you are too far away to talk to them.
-bool streetWalker(const std::string& role) {
-    static const char* kRoles[] = {"watchman", "guard", "scout", "child", "street kid",
-                                   "apprentice", "merchant", "farmer", "traveller", "wandering bard"};
-    for (const char* r : kRoles)
-        if (role.find(r) != std::string::npos) return true;
-    return false;
+uint32_t hashKey(const std::string& s, uint32_t salt = 0) {
+    uint32_t h = 2166136261u ^ salt;
+    for (unsigned char c : s) h = (h ^ c) * 16777619u;
+    h ^= h >> 16;
+    h *= 0x85ebca6bu;
+    h ^= h >> 13;
+    return h ? h : 1u;
 }
 }  // namespace
 
@@ -216,7 +216,14 @@ void Engine::resetWorld() {
         done_.clear();
     }
     heads_.clear();
-    walkers_.clear();
+    walkBlend_.clear();
+    npcAgents_.clear();
+    beastAgents_.clear();
+    carcassSites_.clear();
+    pathCursor_ = 0;
+    bgTickAcc_ = 0.f;
+    time_ = 0.f;
+    peopleT_ = 0.f;
     builtGen_ = genId_.load();
 }
 
@@ -342,6 +349,8 @@ void Engine::stream(bool all) {
         if (replacing) renderer_.removeChunk(*it->second.w);
         Loaded l;
         l.w = std::move(w);
+        reconcileChunkAgents(*l.w);
+        reconcileChunkBeasts(*l.w);
         if (glReady_) {
             renderer_.addChunk(*l.w, replacing);
             l.uploaded = true;
@@ -443,11 +452,11 @@ bool Engine::finishGlInit() {
     if (!glReady_) return false;
     renderer_.setSkies(skies_);
     renderer_.resize(width_, height_);
-    // the riding horse: one pack mesh, uploaded once and drawn with its own world matrix
+    // the riding horse: one pack mesh, uploaded once and drawn with its own world matrix and rig
     if (!mountBuilt_) {
         if (const PakMesh* hm = meshes_.find("horse")) {
             mountMesh_ = MeshBuilder();
-            appendMesh(mountMesh_, *hm, Mat4::identity());
+            appendMesh(mountMesh_, *hm, Mat4::identity(), {1, 1, 1}, 1.f, meshes_.rig("horse"));
             mountBuilt_ = true;
         } else {
             ASH_LOGE("horse mesh missing from the pack");
@@ -681,6 +690,88 @@ float Engine::clothOffset(const std::string& key) {
     return it->second.maxOff;
 }
 
+std::string Engine::npcReport() {
+    struct Entry {
+        std::string key;
+        const NpcAgent* ag = nullptr;
+        const World* w = nullptr;
+    };
+    std::vector<Entry> list;
+    list.reserve(npcAgents_.size());
+    for (const auto& kv : npcAgents_) {
+        const NpcAgent& ag = kv.second;
+        if (!ag.init) continue;
+        const World* foundW = nullptr;
+        for (const auto& ckv : chunks_) {
+            if (!ckv.second.w || ckv.second.w->lod > 0) continue;
+            for (const auto& p : ckv.second.w->people)
+                if (!p.beast && p.key == kv.first) {
+                    foundW = ckv.second.w.get();
+                    break;
+                }
+            if (foundW) break;
+        }
+        list.push_back({kv.first, &ag, foundW});
+    }
+    std::sort(list.begin(), list.end(), [](const Entry& a, const Entry& b) { return a.key < b.key; });
+    std::string out;
+    char buf[160];
+    for (const Entry& e : list) {
+        const NpcAgent& ag = *e.ag;
+        int valid = 1;
+        int comp = ag.homeComp;
+        if (e.w) {
+            const World& w = *e.w;
+            const NavGrid& nav = w.nav();
+            int ix = 0, iz = 0;
+            const bool onCell = nav.worldToCell(ag.pos.x, ag.pos.z, ix, iz) && nav.walkable(ix, iz);
+            const bool blk = w.blocked(ag.pos.x, ag.pos.z, 0.25f);
+            const bool wet = w.waterDepth(ag.pos.x, ag.pos.z) > 0.15f;
+            valid = (onCell && !blk && !wet) ? 1 : 0;
+            comp = nav.worldToCell(ag.pos.x, ag.pos.z, ix, iz) ? nav.component(ix, iz) : 0;
+        }
+        const float moved = std::hypot(ag.pos.x - ag.home.x, ag.pos.z - ag.home.z);
+        if (!out.empty()) out += ';';
+        std::snprintf(buf, sizeof buf, "|%s|%.2f|%.2f|%.3f|%.2f|%.2f|%d|%d",
+                      ag.tier == NpcAgent::TIER_FOREGROUND ? "fg" : "bg",
+                      ag.pos.x, ag.pos.z, ag.yaw, ag.speed, moved, valid, comp);
+        out += e.key + buf;
+    }
+    return out;
+}
+
+std::string Engine::beastReport() {
+    struct Entry {
+        std::string key;
+        std::string mesh;
+        const BeastAgent* ag = nullptr;
+    };
+    std::vector<Entry> list;
+    for (const auto& ckv : chunks_) {
+        if (!ckv.second.w || ckv.second.w->lod > 0) continue;
+        for (const auto& p : ckv.second.w->people) {
+            if (!p.beast || p.key.empty()) continue;
+            auto it = beastAgents_.find(p.key);
+            if (it != beastAgents_.end() && it->second.init)
+                list.push_back({p.key, p.mesh, &it->second});
+        }
+    }
+    std::sort(list.begin(), list.end(), [](const Entry& a, const Entry& b) { return a.key < b.key; });
+    static const char* kStates[] = {"graze", "wander", "alert", "stalk", "chase", "threaten", "flee", "feed", "dead"};
+    std::string out;
+    char buf[160];
+    for (const Entry& e : list) {
+        const BeastAgent& ag = *e.ag;
+        int st = (int)ag.state;
+        const char* sname = (st >= 0 && st < 9) ? kStates[st] : "graze";
+        if (!out.empty()) out += ';';
+        std::snprintf(buf, sizeof buf, "|%s|%s|%.2f|%.2f|%.3f|%.2f|%.2f|%.2f",
+                      e.mesh.c_str(), sname, ag.pos.x, ag.pos.z, ag.yaw, ag.speed, ag.hunger, ag.stamina);
+        out += e.key + buf;
+    }
+    return out;
+}
+
 std::string Engine::structuresNear(float x, float z, float radius) {
     auto g = gen();
     if (!g) return "";
@@ -741,6 +832,7 @@ void Engine::update(float dt) {
     updateGame(dt);
     lap(2);
     updateNpc(dt);
+    updateBeasts(dt);
     lap(3);
     updateWeather(dt);
     lap(4);
@@ -890,6 +982,15 @@ void Engine::updatePlayer(float dt) {
             if (d < mn && d > 0.0001f) {
                 player_.x = c.x + dx / d * mn;
                 player_.z = c.z + dz / d * mn;
+            }
+        }
+        for (const auto& p : w.people) {
+            if (p.beast) continue;
+            float dx = player_.x - p.pos.x, dz = player_.z - p.pos.z;
+            float d = std::hypot(dx, dz), mn = 0.6f;
+            if (d < mn && d > 0.0001f) {
+                player_.x = p.pos.x + dx / d * mn;
+                player_.z = p.pos.z + dz / d * mn;
             }
         }
     });
@@ -1148,10 +1249,436 @@ Mat4 Engine::breath(float t, float phase, float chestY) {
            Mat4::translation({0, -chestY, 0});
 }
 
+void Engine::reconcileChunkAgents(World& w) {
+    if (w.lod > 0 || w.people.empty()) return;
+    const NavGrid& nav = w.nav();
+    if (nav.empty()) return;
+
+    auto pickSpot = [&](NpcAgent& ag, float minD, float maxD) -> Vec2 {
+        for (int tries = 0; tries < 24; ++tries) {
+            const float a = ag.rng.range(0.f, 2.f * PI);
+            const float r = ag.rng.range(minD, maxD);
+            const float gx = ag.home.x + std::cos(a) * r;
+            const float gz = ag.home.z + std::sin(a) * r;
+            int ix = 0, iz = 0;
+            if (!nav.worldToCell(gx, gz, ix, iz) || !nav.walkable(ix, iz)) continue;
+            if (ag.homeComp > 0 && nav.component(ix, iz) != ag.homeComp) continue;
+            const Vec2 c = nav.cellToWorld(ix, iz);
+            if (std::hypot(c.x - ag.pos.x, c.y - ag.pos.z) < 2.f) continue;
+            if (w.blocked(c.x, c.y, NavGrid::kAgentRadius)) continue;
+            return c;
+        }
+        return {ag.home.x, ag.home.z};
+    };
+
+    for (auto& p : w.people) {
+        if (p.beast || p.key.empty()) continue;
+        NpcAgent& ag = npcAgents_[p.key];
+        if (!ag.init) {
+            ag.rng = Rng(hashKey(p.key, seed_.load()));
+            int hx = 0, hz = 0;
+            if (nav.nearestWalkable(p.pos.x, p.pos.z, hx, hz, 8)) {
+                const Vec2 hc = nav.cellToWorld(hx, hz);
+                ag.home = {hc.x, w.height(hc.x, hc.y), hc.y};
+                ag.homeComp = nav.component(hx, hz);
+            } else {
+                ag.home = p.pos;
+                ag.homeComp = 0;
+            }
+            ag.pos = ag.home;
+            ag.yaw = p.yaw;
+            ag.maxSpeed = ag.rng.range(1.1f, 1.4f);
+            ag.speed = 0.f;
+            ag.walkPhase = p.phase;
+            ag.idleUntil = time_ + ag.rng.range(0.5f, 3.0f);
+            const Vec2 sp = pickSpot(ag, 2.5f, 12.f);
+            ag.bgSpot = {sp.x, w.height(sp.x, sp.y), sp.y};
+            ag.bgFlipAt = time_ + ag.rng.range(90.f, 210.f);
+            ag.activity = NpcAgent::ACT_IDLE;
+            ag.tier = NpcAgent::TIER_BACKGROUND;
+            ag.init = true;
+        } else {
+            int ix = 0, iz = 0;
+            if (!w.owns(ag.pos.x, ag.pos.z) || !nav.worldToCell(ag.pos.x, ag.pos.z, ix, iz) ||
+                !nav.walkable(ix, iz) || w.blocked(ag.pos.x, ag.pos.z, NavGrid::kAgentRadius)) {
+                if (nav.nearestWalkable(ag.pos.x, ag.pos.z, ix, iz, 12, ag.homeComp) ||
+                    nav.nearestWalkable(ag.home.x, ag.home.z, ix, iz, 12)) {
+                    const Vec2 c = nav.cellToWorld(ix, iz);
+                    ag.pos = {c.x, w.height(c.x, c.y), c.y};
+                    ag.homeComp = nav.component(ix, iz);
+                } else {
+                    ag.pos = ag.home;
+                }
+                ag.path.clear();
+                ag.pathIndex = 0;
+                ag.speed = 0.f;
+            } else {
+                ag.pos.y = w.height(ag.pos.x, ag.pos.z);
+                if (ag.homeComp <= 0) ag.homeComp = nav.component(ix, iz);
+            }
+        }
+        p.pos = ag.pos;
+        p.yaw = ag.yaw;
+    }
+
+    if (npcAgents_.size() > 512) {
+        std::string worstKey;
+        float worstD = -1.f;
+        for (const auto& kv : npcAgents_) {
+            if (kv.second.tier == NpcAgent::TIER_FOREGROUND) continue;
+            const float d = std::hypot(kv.second.pos.x - player_.x, kv.second.pos.z - player_.z);
+            if (d > worstD) {
+                worstD = d;
+                worstKey = kv.first;
+            }
+        }
+        if (!worstKey.empty()) npcAgents_.erase(worstKey);
+    }
+}
+
 void Engine::updateNpc(float dt) {
     int f = flags_.load() & STATE_READY;
     const bool dlg = dialogueOpen_.load();
-    // the nearest person you could talk to, and the one you're talking to (by key: chunks get rebuilt)
+
+    // Mark all agents background initially; foreground loop below promotes those within 60 m.
+    for (auto& kv : npcAgents_) kv.second.tier = NpcAgent::TIER_BACKGROUND;
+
+    struct FgRef {
+        World* w;
+        size_t idx;
+        NpcAgent* ag;
+    };
+    std::vector<FgRef> fg;
+    fg.reserve(32);
+
+    const int pcx = (int)std::floor(player_.x / kChunk), pcz = (int)std::floor(player_.z / kChunk);
+    for (int dz = -2; dz <= 2; ++dz) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            auto it = chunks_.find(key(pcx + dx, pcz + dz));
+            if (it == chunks_.end() || !it->second.w || it->second.w->lod > 0) continue;
+            World& w = *it->second.w;
+            for (size_t i = 0; i < w.people.size(); ++i) {
+                auto& p = w.people[i];
+                if (p.beast || p.key.empty()) continue;
+                auto ait = npcAgents_.find(p.key);
+                if (ait == npcAgents_.end() || !ait->second.init) {
+                    reconcileChunkAgents(w);
+                    ait = npcAgents_.find(p.key);
+                    if (ait == npcAgents_.end()) continue;
+                }
+                NpcAgent& ag = ait->second;
+                const float d = std::hypot(camPos_.x - ag.pos.x, camPos_.z - ag.pos.z);
+                if (d <= 60.f) {
+                    if (ag.tier != NpcAgent::TIER_FOREGROUND) {
+                        // Entering foreground: ensure agent sits on a walkable cell.
+                        int ix = 0, iz = 0;
+                        const NavGrid& nav = w.nav();
+                        if (!nav.empty() &&
+                            (!nav.worldToCell(ag.pos.x, ag.pos.z, ix, iz) || !nav.walkable(ix, iz) ||
+                             w.blocked(ag.pos.x, ag.pos.z, NavGrid::kAgentRadius))) {
+                            if (nav.nearestWalkable(ag.pos.x, ag.pos.z, ix, iz, 12, ag.homeComp) ||
+                                nav.nearestWalkable(ag.home.x, ag.home.z, ix, iz, 12)) {
+                                const Vec2 c = nav.cellToWorld(ix, iz);
+                                ag.pos = {c.x, w.height(c.x, c.y), c.y};
+                            }
+                            ag.path.clear();
+                            ag.pathIndex = 0;
+                        }
+                    }
+                    ag.tier = NpcAgent::TIER_FOREGROUND;
+                    fg.push_back({&w, i, &ag});
+                } else {
+                    ag.speed = 0.f;
+                    p.pos = ag.pos;
+                    p.yaw = ag.yaw;
+                }
+            }
+        }
+    }
+
+    // Deterministic order for round-robin A* search budgeting.
+    std::sort(fg.begin(), fg.end(), [](const FgRef& a, const FgRef& b) {
+        return a.w->people[a.idx].key < b.w->people[b.idx].key;
+    });
+
+    // Nearest talkable person (computed before and updated after movement so talk freeze knows who's in reach).
+    nearest_ = {};
+    nearestDist_ = 1e9f;
+    for (const FgRef& r : fg) {
+        const auto& p = r.w->people[r.idx];
+        const float d = std::hypot(camPos_.x - p.pos.x, camPos_.z - p.pos.z);
+        if (d < 16.f && d < nearestDist_) {
+            nearestDist_ = d;
+            nearest_ = {r.w, (int)r.idx};
+        }
+    }
+
+    // Round-robin A* budget: at most 2 path searches per frame across all foreground agents.
+    int searchesLeft = 2;
+    const size_t nFg = fg.size();
+    if (nFg > 0) {
+        pathCursor_ %= nFg;
+        for (size_t step = 0; step < nFg && searchesLeft > 0; ++step) {
+            const FgRef& r = fg[(pathCursor_ + step) % nFg];
+            World& w = *r.w;
+            const auto& p = w.people[r.idx];
+            NpcAgent& ag = *r.ag;
+            const bool freeze = (dlg && p.key == activeKey_) ||
+                                (nearest_.chunk == &w && nearest_.index == (int)r.idx && nearestDist_ < 3.2f);
+            if (freeze || !ag.path.empty() || time_ < ag.idleUntil || time_ < ag.repathAt) continue;
+
+            const NavGrid& nav = w.nav();
+            if (nav.empty()) continue;
+            int sx = 0, sz = 0;
+            if (!nav.worldToCell(ag.pos.x, ag.pos.z, sx, sz) || !nav.walkable(sx, sz)) {
+                if (!nav.nearestWalkable(ag.pos.x, ag.pos.z, sx, sz, 6, ag.homeComp)) {
+                    ag.idleUntil = time_ + ag.rng.range(2.f, 5.f);
+                    continue;
+                }
+            }
+            const int32_t comp = nav.component(sx, sz);
+            if (comp <= 0) {
+                ag.idleUntil = time_ + ag.rng.range(2.f, 5.f);
+                continue;
+            }
+
+            // Rejection-sample a walkable goal 2-12 m from home, same connected component, >= 2 m away.
+            Vec2 candGoal{};
+            bool gotGoal = false;
+            for (int tries = 0; tries < 16; ++tries) {
+                const float ang = ag.rng.range(0.f, 2.f * PI);
+                const float rad = ag.rng.range(2.f, 12.f);
+                const float gx = ag.home.x + std::cos(ang) * rad;
+                const float gz = ag.home.z + std::sin(ang) * rad;
+                int gix = 0, giz = 0;
+                if (!nav.worldToCell(gx, gz, gix, giz) || !nav.walkable(gix, giz)) continue;
+                if (nav.component(gix, giz) != comp) continue;
+                const Vec2 gw = nav.cellToWorld(gix, giz);
+                if (std::hypot(gw.x - ag.pos.x, gw.y - ag.pos.z) < 2.f) continue;
+                if (w.blocked(gw.x, gw.y, NavGrid::kAgentRadius)) continue;
+                candGoal = gw;
+                gotGoal = true;
+                break;
+            }
+            if (!gotGoal) {
+                ag.idleUntil = time_ + ag.rng.range(2.f, 6.f);
+                continue;
+            }
+
+            --searchesLeft;
+            pathCursor_ = (pathCursor_ + step + 1) % nFg;
+            if (pathfinder_.findPath(nav, {ag.pos.x, ag.pos.z}, candGoal, ag.path)) {
+                ag.goal = candGoal;
+                ag.pathIndex = 0;
+                ag.stuckT = 0.f;
+                ag.backoff = 2.f;
+                ag.repathAt = time_ + 1.5f;
+                ag.activity = NpcAgent::ACT_WALK;
+            } else {
+                ag.path.clear();
+                ag.repathAt = time_ + ag.backoff;
+                ag.backoff = std::min(30.f, ag.backoff * 2.f);
+                ag.idleUntil = time_ + ag.rng.range(2.f, 5.f);
+                ag.activity = NpcAgent::ACT_IDLE;
+            }
+        }
+    }
+
+    // Foreground per-frame movement, separation steering, and collision resolution.
+    for (const FgRef& r : fg) {
+        World& w = *r.w;
+        auto& p = w.people[r.idx];
+        NpcAgent& ag = *r.ag;
+        const bool freeze = (dlg && p.key == activeKey_) ||
+                            (nearest_.chunk == &w && nearest_.index == (int)r.idx && nearestDist_ < 3.2f);
+        if (freeze) {
+            ag.path.clear();
+            ag.pathIndex = 0;
+            ag.speed = 0.f;
+            ag.activity = NpcAgent::ACT_IDLE;
+            ag.idleUntil = std::max(ag.idleUntil, time_ + 1.5f);
+            p.pos = ag.pos;
+            p.yaw = ag.yaw;
+            continue;
+        }
+
+        if (ag.pathIndex >= ag.path.size()) {
+            ag.path.clear();
+            ag.pathIndex = 0;
+            ag.speed = lerpf(ag.speed, 0.f, 1.f - std::exp(-10.f * dt));
+            ag.activity = NpcAgent::ACT_IDLE;
+            p.pos = ag.pos;
+            p.yaw = ag.yaw;
+            continue;
+        }
+
+        // Advance past waypoints within reach.
+        while (ag.pathIndex < ag.path.size()) {
+            const Vec2 wp = ag.path[ag.pathIndex];
+            const float reachR = (ag.pathIndex + 1 == ag.path.size()) ? 0.30f : 0.45f;
+            if (std::hypot(wp.x - ag.pos.x, wp.y - ag.pos.z) <= reachR) ++ag.pathIndex;
+            else break;
+        }
+        if (ag.pathIndex >= ag.path.size()) {
+            ag.path.clear();
+            ag.pathIndex = 0;
+            ag.speed = 0.f;
+            ag.idleUntil = time_ + ag.rng.range(2.f, 8.f);
+            ag.activity = NpcAgent::ACT_IDLE;
+            p.pos = ag.pos;
+            p.yaw = ag.yaw;
+            continue;
+        }
+
+        const Vec2 wp = ag.path[ag.pathIndex];
+        float dx = wp.x - ag.pos.x, dz = wp.y - ag.pos.z;
+        const float dist = std::hypot(dx, dz);
+        if (dist > 1e-4f) {
+            dx /= dist;
+            dz /= dist;
+        }
+
+        // Light separation steering away from the player and other foreground agents.
+        float sepX = 0.f, sepZ = 0.f;
+        auto addSep = [&](float ox, float oz, float rad) {
+            const float sx = ag.pos.x - ox, sz = ag.pos.z - oz;
+            const float sd = std::hypot(sx, sz);
+            if (sd < rad && sd > 1e-4f) {
+                const float wSep = (rad - sd) / rad;
+                sepX += (sx / sd) * wSep * 0.65f;
+                sepZ += (sz / sd) * wSep * 0.65f;
+            }
+        };
+        addSep(player_.x, player_.z, 1.1f);
+        for (const FgRef& o : fg) {
+            if (o.ag == &ag) continue;
+            addSep(o.ag->pos.x, o.ag->pos.z, 0.95f);
+        }
+
+        float dirX = dx + sepX, dirZ = dz + sepZ;
+        const float dirLen = std::hypot(dirX, dirZ);
+        if (dirLen > 1e-4f) {
+            dirX /= dirLen;
+            dirZ /= dirLen;
+        } else {
+            dirX = dx;
+            dirZ = dz;
+        }
+
+        const float stepReq = ag.maxSpeed * dt;
+        const float x0 = ag.pos.x, z0 = ag.pos.z;
+        float nx = x0 + dirX * stepReq;
+        float nz = z0 + dirZ * stepReq;
+
+        // Keep inside the chunk's 1-cell border margin.
+        nx = clampf(nx, w.x0() + 1.2f, w.x0() + kChunk - 1.2f);
+        nz = clampf(nz, w.z0() + 1.2f, w.z0() + kChunk - 1.2f);
+
+        // Push out of static box and circle colliders (0.30 m radius).
+        const float pad = NavGrid::kAgentRadius;
+        for (const auto& c : w.boxes) {
+            if (nx > c.minX - pad && nx < c.maxX + pad && nz > c.minZ - pad && nz < c.maxZ + pad) {
+                const float dl = nx - (c.minX - pad), dr = (c.maxX + pad) - nx;
+                const float db = nz - (c.minZ - pad), df = (c.maxZ + pad) - nz;
+                const float m = std::min({dl, dr, db, df});
+                if (m == dl) nx = c.minX - pad;
+                else if (m == dr) nx = c.maxX + pad;
+                else if (m == db) nz = c.minZ - pad;
+                else nz = c.maxZ + pad;
+            }
+        }
+        for (const auto& c : w.circles) {
+            const float cdx = nx - c.x, cdz = nz - c.z;
+            const float cd = std::hypot(cdx, cdz), mn = c.r + pad;
+            if (cd < mn && cd > 1e-4f) {
+                nx = c.x + cdx / cd * mn;
+                nz = c.z + cdz / cd * mn;
+            }
+        }
+        // Also don't walk into water, steep cliffs, or unwalkable nav cells.
+        const float h0 = w.height(x0, z0), h1 = w.height(nx, nz);
+        const float movedStep = std::hypot(nx - x0, nz - z0);
+        const NavGrid& nav = w.nav();
+        int cix = 0, ciz = 0;
+        const bool cellOk = nav.empty() || (nav.worldToCell(nx, nz, cix, ciz) && nav.walkable(cix, ciz));
+        if (!cellOk || w.waterDepth(nx, nz) > 0.15f ||
+            (movedStep > 1e-4f && std::fabs(h1 - h0) / movedStep > 1.35f)) {
+            nx = x0;
+            nz = z0;
+        }
+
+        const float actualStep = std::hypot(nx - x0, nz - z0);
+        ag.pos = {nx, w.height(nx, nz), nz};
+        ag.speed = dt > 1e-5f ? actualStep / dt : 0.f;
+        ag.walkPhase += actualStep * 4.8f;
+        if (actualStep > 1e-4f) {
+            const float wantYaw = std::atan2(nx - x0, nz - z0);
+            ag.yaw = lerpAngle(ag.yaw, wantYaw, 1.f - std::exp(-8.f * dt));
+        }
+
+        if (stepReq > 1e-4f && actualStep < stepReq * 0.25f) {
+            ag.stuckT += dt;
+            if (ag.stuckT > 0.65f) {
+                ag.path.clear();
+                ag.pathIndex = 0;
+                ag.stuckT = 0.f;
+                ag.speed = 0.f;
+                ag.repathAt = time_ + 1.0f;
+                ag.idleUntil = time_ + ag.rng.range(1.f, 3.f);
+                ag.activity = NpcAgent::ACT_IDLE;
+            }
+        } else {
+            ag.stuckT = std::max(0.f, ag.stuckT - dt * 0.5f);
+        }
+
+        p.pos = ag.pos;
+        p.yaw = ag.yaw;
+    }
+
+    // Background 1 Hz tick: coarse anchor drift between home and bgSpot without A*.
+    bgTickAcc_ += dt;
+    if (bgTickAcc_ >= 1.f) {
+        const float bgDt = std::floor(bgTickAcc_);
+        bgTickAcc_ -= bgDt;
+        for (auto& kv : npcAgents_) {
+            NpcAgent& ag = kv.second;
+            if (!ag.init || ag.tier == NpcAgent::TIER_FOREGROUND) continue;
+            if (time_ >= ag.bgFlipAt) {
+                ag.activity = (ag.activity == NpcAgent::ACT_BG_SPOT) ? NpcAgent::ACT_IDLE : NpcAgent::ACT_BG_SPOT;
+                ag.bgFlipAt = time_ + ag.rng.range(120.f, 240.f);
+            }
+            const Vec3& target = (ag.activity == NpcAgent::ACT_BG_SPOT) ? ag.bgSpot : ag.home;
+            const float dx = target.x - ag.pos.x, dz = target.z - ag.pos.z;
+            const float d = std::hypot(dx, dz);
+            const float step = ag.maxSpeed * bgDt;
+            if (d <= step || d < 0.05f) {
+                ag.pos = target;
+                ag.speed = 0.f;
+            } else {
+                ag.pos.x += (dx / d) * step;
+                ag.pos.z += (dz / d) * step;
+                if (probe_.gen) ag.pos.y = probe_.height(ag.pos.x, ag.pos.z);
+                ag.yaw = std::atan2(dx, dz);
+                ag.speed = ag.maxSpeed;
+            }
+        }
+        // Mirror background drift into any loaded LOD-0 chunks beyond the 60 m foreground radius.
+        for (auto& ckv : chunks_) {
+            if (!ckv.second.w || ckv.second.w->lod > 0) continue;
+            World& w = *ckv.second.w;
+            for (auto& p : w.people) {
+                if (p.beast || p.key.empty()) continue;
+                auto ait = npcAgents_.find(p.key);
+                if (ait != npcAgents_.end() && ait->second.init &&
+                    ait->second.tier == NpcAgent::TIER_BACKGROUND) {
+                    p.pos = ait->second.pos;
+                    p.yaw = ait->second.yaw;
+                }
+            }
+        }
+    }
+
+    // Re-evaluate nearest talkable person and active conversation partner from updated positions.
     nearest_ = {};
     nearestDist_ = 1e9f;
     Talker active;
@@ -1190,7 +1717,686 @@ void Engine::updateNpc(float dt) {
     } else if (dlg && !activeKey_.empty()) {
         nearbyName_ = activeKey_ + "|||||-|99";  // they're gone (their chunk unloaded): far away
     }
-    (void)dt;
+}
+
+void Engine::reconcileChunkBeasts(World& w) {
+    if (w.lod > 0 || w.people.empty()) return;
+    auto parseSpecies = [](const std::string& m) -> BeastAgent::Species {
+        if (m == "wolf") return BeastAgent::SP_WOLF;
+        if (m == "boar") return BeastAgent::SP_BOAR;
+        if (m == "deer") return BeastAgent::SP_DEER;
+        if (m == "crow") return BeastAgent::SP_CROW;
+        if (m == "horse") return BeastAgent::SP_HORSE;
+        return BeastAgent::SP_RABBIT;
+    };
+    for (auto& p : w.people) {
+        if (!p.beast || p.key.empty()) continue;
+        BeastAgent& ag = beastAgents_[p.key];
+        if (!ag.init) {
+            ag.rng = Rng(hashKey(p.key, seed_.load()));
+            ag.species = parseSpecies(p.mesh);
+            ag.home = p.pos;
+            ag.pos = p.pos;
+            ag.goal = p.pos;
+            ag.yaw = p.yaw;
+            ag.lookYaw = 0.f;
+            ag.speed = 0.f;
+            ag.walkPhase = p.phase;
+            // Wolves and boars start moderately hungry so hunting happens naturally when prey is nearby.
+            ag.hunger = (ag.species == BeastAgent::SP_WOLF || ag.species == BeastAgent::SP_BOAR)
+                            ? ag.rng.range(0.50f, 0.82f)
+                            : ag.rng.range(0.25f, 0.65f);
+            ag.stamina = 1.f;
+            ag.fear = 0.f;
+            ag.state = BeastAgent::ST_GRAZE;
+            ag.stateTimer = ag.rng.range(1.5f, 5.5f);
+            ag.senseTimer = ag.rng.range(0.05f, 0.25f);
+            ag.callCooldown = ag.rng.range(1.f, 4.f);
+            ag.flyHeight = 0.f;
+            ag.deadTime = 0.f;
+            ag.init = true;
+        } else {
+            if (ag.state != BeastAgent::ST_DEAD) {
+                if (w.waterDepth(ag.pos.x, ag.pos.z) > 0.2f || w.blocked(ag.pos.x, ag.pos.z, 0.35f)) {
+                    ag.pos = ag.home;
+                    ag.speed = 0.f;
+                } else {
+                    ag.pos.y = w.height(ag.pos.x, ag.pos.z) + ag.flyHeight;
+                }
+            } else {
+                ag.pos.y = w.height(ag.pos.x, ag.pos.z) - std::max(0.f, (ag.deadTime - 32.f) * 0.08f);
+            }
+        }
+        p.pos = ag.pos;
+        p.yaw = ag.yaw;
+    }
+    if (beastAgents_.size() > 512) {
+        std::string worstKey;
+        float worstD = -1.f;
+        for (const auto& kv : beastAgents_) {
+            const float d = std::hypot(kv.second.pos.x - player_.x, kv.second.pos.z - player_.z);
+            if (d > worstD) { worstD = d; worstKey = kv.first; }
+        }
+        if (!worstKey.empty()) beastAgents_.erase(worstKey);
+    }
+}
+
+void Engine::updateBeasts(float dt) {
+    struct Ref {
+        World* w;
+        size_t idx;
+        BeastAgent* ag;
+    };
+    std::vector<Ref> active;
+    active.reserve(48);
+
+    const int pcx = (int)std::floor(player_.x / kChunk), pcz = (int)std::floor(player_.z / kChunk);
+    for (int dz = -2; dz <= 2; ++dz) {
+        for (int dx = -2; dx <= 2; ++dx) {
+            auto it = chunks_.find(key(pcx + dx, pcz + dz));
+            if (it == chunks_.end() || !it->second.w || it->second.w->lod > 0) continue;
+            World& w = *it->second.w;
+            for (size_t i = 0; i < w.people.size(); ++i) {
+                auto& p = w.people[i];
+                if (!p.beast || p.key.empty()) continue;
+                auto bit = beastAgents_.find(p.key);
+                if (bit == beastAgents_.end() || !bit->second.init) {
+                    reconcileChunkBeasts(w);
+                    bit = beastAgents_.find(p.key);
+                    if (bit == beastAgents_.end()) continue;
+                }
+                BeastAgent& ag = bit->second;
+                const float d = std::hypot(camPos_.x - ag.pos.x, camPos_.z - ag.pos.z);
+                if (d <= 85.f) {
+                    active.push_back({&w, i, &ag});
+                } else {
+                    ag.speed = 0.f;
+                    p.pos = ag.pos;
+                    p.yaw = ag.yaw;
+                }
+            }
+        }
+    }
+
+    // Deterministic order across chunks.
+    std::sort(active.begin(), active.end(), [](const Ref& a, const Ref& b) {
+        return a.w->people[a.idx].key < b.w->people[b.idx].key;
+    });
+
+    // Trophic profile per species:
+    //   Rabbit (0): wander 1.1, sprint 5.0, sight 18, hear 14
+    //   Crow   (1): wander 0.9, sprint 6.8, sight 26, hear 14
+    //   Deer   (2): wander 1.3, sprint 5.6, sight 24, hear 18
+    //   Boar   (3): wander 1.2, sprint 4.6, sight 22, hear 15
+    //   Wolf   (4): wander 1.7, sprint 6.0, sight 36, hear 24
+    //   Horse  (5): wander 1.4, sprint 6.4, sight 22, hear 16
+    static const float kWanderSpd[] = {1.1f, 0.9f, 1.3f, 1.2f, 1.7f, 1.4f};
+    static const float kSprintSpd[] = {5.0f, 6.8f, 5.6f, 4.6f, 6.0f, 6.4f};
+    static const float kSightR[]    = {18.f, 26.f, 24.f, 22.f, 36.f, 22.f};
+    static const float kHearR[]     = {14.f, 14.f, 18.f, 15.f, 24.f, 16.f};
+
+    const float hours = clockHours_.load();
+    const bool isNight = (hours < 5.5f || hours > 20.f);
+    const bool isDay = (hours >= 7.f && hours <= 18.5f);
+    const float playerSpd = std::hypot(player_.vx, player_.vz);
+    const float playerNoise = (playerSpd > 0.2f ? 0.45f : 0.12f) + sprintK_ * 0.85f + (riding_ ? 0.35f : 0.f);
+
+    auto panToCam = [&](Vec3 src) {
+        Vec3 d = normalize(Vec3{src.x - camPos_.x, 0, src.z - camPos_.z});
+        Vec3 right{std::cos(player_.yaw), 0, -std::sin(player_.yaw)};
+        return 0.5f + 0.4f * dot(d, right);
+    };
+    auto emitCall = [&](BeastAgent& ag, int kind) {
+        if (ag.callCooldown > 0.f || wx_.rain > 0.65f) return;
+        float d = std::hypot(ag.pos.x - camPos_.x, ag.pos.z - camPos_.z);
+        if (d > 50.f) return;
+        ag.callCooldown = ag.rng.range(4.f, 9.f);
+        ambientEv_.cries++;
+        ambientEv_.cryKind = kind;
+        ambientEv_.cryGain = clampf(14.f / (d + 4.f), 0.08f, 0.65f);
+        ambientEv_.cryPan = panToCam(ag.pos);
+    };
+
+    auto pickWanderGoal = [&](const World& w, BeastAgent& ag) -> Vec3 {
+        // Daytime grazers occasionally walk toward a nearby water shore to drink.
+        const bool wantShore = isDay && (ag.species == BeastAgent::SP_DEER || ag.species == BeastAgent::SP_HORSE ||
+                                         ag.species == BeastAgent::SP_BOAR) && ag.rng.next() < 0.35f;
+        Vec3 best = ag.home;
+        float bestScore = 1e9f;
+        for (int tries = 0; tries < 12; ++tries) {
+            float a = ag.rng.range(0.f, 2.f * PI);
+            float maxR = (ag.species == BeastAgent::SP_WOLF) ? 26.f : 16.f;
+            float r = ag.rng.range(4.f, maxR);
+            float gx = ag.home.x + std::cos(a) * r;
+            float gz = ag.home.z + std::sin(a) * r;
+            if (w.waterDepth(gx, gz) > 0.12f || w.blocked(gx, gz, 0.4f)) continue;
+            if (std::hypot(gx - ag.pos.x, gz - ag.pos.z) < 2.5f) continue;
+            float score = tries;
+            if (wantShore) {
+                float sd = w.shoreDistance(gx, gz);
+                if (sd > 0.5f) score = std::fabs(sd - 1.8f);
+            }
+            if (score < bestScore) {
+                bestScore = score;
+                best = {gx, w.height(gx, gz), gz};
+                if (!wantShore) break;
+            }
+        }
+        return best;
+    };
+
+    carcassSites_.clear();
+    for (const Ref& r : active) {
+        if (r.ag->state == BeastAgent::ST_DEAD && r.ag->deadTime < 35.f)
+            carcassSites_.push_back(r.ag->pos);
+    }
+
+    for (const Ref& r : active) {
+        World& w = *r.w;
+        auto& p = w.people[r.idx];
+        BeastAgent& ag = *r.ag;
+        const int sp = (int)ag.species;
+
+        ag.callCooldown = std::max(0.f, ag.callCooldown - dt);
+        ag.stateTimer -= dt;
+        ag.senseTimer -= dt;
+
+        // ---- Carcass lifecycle (ST_DEAD) ----
+        if (ag.state == BeastAgent::ST_DEAD) {
+            ag.deadTime += dt;
+            ag.speed = 0.f;
+            ag.flyHeight = 0.f;
+            const float sink = std::max(0.f, (ag.deadTime - 32.f) * 0.08f);
+            ag.pos.y = w.height(ag.pos.x, ag.pos.z) - sink;
+            if (ag.deadTime > 42.f) {
+                // Respawn fresh at home after carcass has been scavenged and sunk into the ground.
+                ag.state = BeastAgent::ST_GRAZE;
+                ag.pos = {ag.home.x, w.height(ag.home.x, ag.home.z), ag.home.z};
+                ag.deadTime = 0.f;
+                ag.stamina = 1.f;
+                ag.fear = 0.f;
+                ag.hunger = ag.rng.range(0.3f, 0.7f);
+                ag.stateTimer = ag.rng.range(3.f, 7.f);
+            }
+            p.pos = ag.pos;
+            p.yaw = ag.yaw;
+            continue;
+        }
+
+        // Hunger rises slowly over time; wolves hunt more eagerly at dusk/night.
+        const float hungerRate = (ag.species == BeastAgent::SP_WOLF) ? (isNight ? 0.020f : 0.013f) : 0.010f;
+        if (ag.state != BeastAgent::ST_FEED)
+            ag.hunger = std::min(1.f, ag.hunger + hungerRate * dt);
+        ag.fear = std::max(0.f, ag.fear - 0.18f * dt);
+
+        // ---- Sensory Evaluation (~5 Hz) ----
+        if (ag.senseTimer <= 0.f) {
+            ag.senseTimer = 0.18f + ag.rng.range(0.f, 0.06f);
+            const Vec3 fwd{std::sin(ag.yaw), 0.f, std::cos(ag.yaw)};
+            auto canSense = [&](Vec3 otherPos, float noiseBoost, float& outDist) -> bool {
+                float dx = otherPos.x - ag.pos.x, dz = otherPos.z - ag.pos.z;
+                outDist = std::hypot(dx, dz);
+                if (outDist < 1e-3f) return true;
+                float hearLim = kHearR[sp] * noiseBoost;
+                if (outDist <= hearLim) return true;
+                if (outDist <= kSightR[sp]) {
+                    float cosAng = (dx * fwd.x + dz * fwd.z) / outDist;
+                    if (cosAng > -0.25f) return true;  // ~210 deg vision cone
+                }
+                return false;
+            };
+
+            // 1. Check threats (predators, player, and panic contagion from fleeing neighbours).
+            bool foundThreat = false;
+            Vec3 bestThreat{};
+            float bestThreatD = 1e9f;
+            bool threatIsPlayer = false;
+
+            // Player threat check
+            float pDist = 1e9f;
+            if (canSense(camPos_, playerNoise, pDist)) {
+                if (ag.species == BeastAgent::SP_RABBIT || ag.species == BeastAgent::SP_CROW ||
+                    ag.species == BeastAgent::SP_DEER || ag.species == BeastAgent::SP_HORSE) {
+                    const float alertD = (ag.species == BeastAgent::SP_HORSE) ? 9.f : 15.f;
+                    if (pDist < alertD * (0.75f + 0.4f * playerNoise)) {
+                        foundThreat = true;
+                        bestThreat = camPos_;
+                        bestThreatD = pDist;
+                        threatIsPlayer = true;
+                    }
+                } else if (ag.species == BeastAgent::SP_BOAR || ag.species == BeastAgent::SP_WOLF) {
+                    if (pDist < 12.f) {
+                        foundThreat = true;
+                        bestThreat = camPos_;
+                        bestThreatD = pDist;
+                        threatIsPlayer = true;
+                    }
+                }
+            }
+
+            // Animal predator & herd panic contagion check
+            int packAllies = 0;
+            for (const Ref& o : active) {
+                if (o.ag == &ag || o.ag->state == BeastAgent::ST_DEAD) continue;
+                const BeastAgent& oa = *o.ag;
+                float d = std::hypot(oa.pos.x - ag.pos.x, oa.pos.z - ag.pos.z);
+                if (ag.species == BeastAgent::SP_WOLF && oa.species == BeastAgent::SP_WOLF && d < 18.f)
+                    ++packAllies;
+
+                // Is `oa` a predator of `ag`?
+                const bool predOfMe =
+                    (oa.species == BeastAgent::SP_WOLF && ag.species != BeastAgent::SP_WOLF) ||
+                    (oa.species == BeastAgent::SP_BOAR && (ag.species == BeastAgent::SP_RABBIT || ag.species == BeastAgent::SP_CROW)) ||
+                    (oa.species == BeastAgent::SP_DEER && ag.species == BeastAgent::SP_RABBIT && d < 5.f);
+                if (predOfMe) {
+                    float senseD = 1e9f;
+                    float noise = (oa.state == BeastAgent::ST_STALK) ? 0.42f : (oa.speed > 2.5f ? 1.25f : 0.75f);
+                    if (canSense(oa.pos, noise, senseD) && senseD < bestThreatD) {
+                        foundThreat = true;
+                        bestThreat = oa.pos;
+                        bestThreatD = senseD;
+                        threatIsPlayer = false;
+                    }
+                }
+                // Herd panic contagion: if a nearby herbivore/bird is already bolting, panic with them!
+                if (!foundThreat && oa.state == BeastAgent::ST_FLEE && d < 13.f &&
+                    (ag.species == BeastAgent::SP_DEER || ag.species == BeastAgent::SP_RABBIT ||
+                     ag.species == BeastAgent::SP_CROW || ag.species == BeastAgent::SP_HORSE)) {
+                    ag.state = BeastAgent::ST_FLEE;
+                    ag.threatPos = oa.threatPos;
+                    ag.stateTimer = ag.rng.range(3.5f, 6.f);
+                    ag.lookYaw = 0.f;
+                    if (ag.species == BeastAgent::SP_CROW) emitCall(ag, 1);
+                }
+            }
+
+            if (foundThreat) {
+                ag.threatPos = bestThreat;
+                if (ag.species == BeastAgent::SP_WOLF) {
+                    // Carnivore defense/hunger/fear logic toward player:
+                    // Scared if player sprints/rides straight at a lone wolf, else stands ground & snarls or stalks if starving.
+                    const bool playerCharging = sprintK_ > 0.4f || riding_;
+                    ag.fear = clampf((playerCharging ? 0.55f : 0.2f) - packAllies * 0.35f - (ag.hunger - 0.5f) * 0.4f, 0.f, 1.f);
+                    if (bestThreatD < 4.8f && ag.fear > 0.55f && ag.hunger < 0.78f) {
+                        ag.state = BeastAgent::ST_FLEE;
+                        ag.stateTimer = ag.rng.range(2.5f, 4.5f);
+                    } else if (bestThreatD < 9.5f) {
+                        if (ag.state != BeastAgent::ST_THREATEN && ag.state != BeastAgent::ST_CHASE) {
+                            ag.state = BeastAgent::ST_THREATEN;
+                            ag.stateTimer = ag.rng.range(2.0f, 3.8f);
+                            emitCall(ag, 2);  // wolf snarl/growl
+                        }
+                    } else if (ag.state == BeastAgent::ST_GRAZE || ag.state == BeastAgent::ST_WANDER) {
+                        ag.state = BeastAgent::ST_ALERT;
+                        ag.stateTimer = ag.rng.range(1.5f, 2.8f);
+                    }
+                } else if (ag.species == BeastAgent::SP_BOAR) {
+                    // Boar: flees from wolves; against player, grunts and bluff-threatens unless charged or terrified.
+                    if (!threatIsPlayer || (bestThreatD < 4.5f && (sprintK_ > 0.4f || riding_))) {
+                        ag.state = BeastAgent::ST_FLEE;
+                        ag.stateTimer = ag.rng.range(3.f, 5.f);
+                        emitCall(ag, 3);
+                    } else if (bestThreatD < 7.5f) {
+                        if (ag.state != BeastAgent::ST_THREATEN) {
+                            ag.state = BeastAgent::ST_THREATEN;
+                            ag.stateTimer = ag.rng.range(1.6f, 2.8f);
+                            emitCall(ag, 3);  // boar grunt
+                        }
+                    } else if (ag.state == BeastAgent::ST_GRAZE || ag.state == BeastAgent::ST_WANDER) {
+                        ag.state = BeastAgent::ST_ALERT;
+                        ag.stateTimer = ag.rng.range(1.2f, 2.2f);
+                    }
+                } else {
+                    // Herbivores (deer, rabbit, horse) and crows:
+                    // Immediate bolt if threat is close or sprinting; otherwise RDR2 Alert freeze & head turn first!
+                    const float boltDist = (ag.species == BeastAgent::SP_RABBIT || ag.species == BeastAgent::SP_CROW) ? 7.5f : 9.5f;
+                    const bool urgent = bestThreatD < boltDist || (threatIsPlayer && sprintK_ > 0.3f) || !threatIsPlayer;
+                    if (urgent || ag.state == BeastAgent::ST_ALERT) {
+                        if (urgent || ag.stateTimer <= 0.3f) {
+                            ag.state = BeastAgent::ST_FLEE;
+                            ag.stateTimer = ag.rng.range(3.5f, 6.5f);
+                            if (ag.species == BeastAgent::SP_CROW) emitCall(ag, 1);
+                        }
+                    } else if (ag.state != BeastAgent::ST_FLEE) {
+                        ag.state = BeastAgent::ST_ALERT;
+                        ag.stateTimer = ag.rng.range(1.2f, 2.4f);
+                    }
+                }
+            } else if (ag.state != BeastAgent::ST_FLEE && ag.state != BeastAgent::ST_THREATEN) {
+                // 2. No immediate threat: check hunting (predators) or scavenging (crows & boars).
+                if ((ag.species == BeastAgent::SP_CROW || ag.species == BeastAgent::SP_BOAR) &&
+                    ag.state != BeastAgent::ST_CHASE && ag.state != BeastAgent::ST_STALK) {
+                    // Look for a carcass to scavenge if no wolf is guarding it closely.
+                    for (const Ref& o : active) {
+                        if (o.ag->state != BeastAgent::ST_DEAD || o.ag->deadTime > 32.f) continue;
+                        float cd = std::hypot(o.ag->pos.x - ag.pos.x, o.ag->pos.z - ag.pos.z);
+                        if (cd > 28.f) continue;
+                        bool wolfGuarding = false;
+                        for (const Ref& wref : active) {
+                            if (wref.ag->species == BeastAgent::SP_WOLF &&
+                                std::hypot(wref.ag->pos.x - o.ag->pos.x, wref.ag->pos.z - o.ag->pos.z) < 4.5f) {
+                                wolfGuarding = true;
+                                break;
+                            }
+                        }
+                        if (!wolfGuarding) {
+                            ag.targetKey = o.w->people[o.idx].key;
+                            ag.goal = o.ag->pos;
+                            if (cd < 1.3f) {
+                                ag.state = BeastAgent::ST_FEED;
+                                ag.stateTimer = ag.rng.range(4.f, 8.f);
+                            } else {
+                                ag.state = BeastAgent::ST_WANDER;
+                                ag.stateTimer = 5.f;
+                            }
+                            break;
+                        }
+                    }
+                }
+
+                // Predator hunting: Wolf hunts deer, boar, rabbit; Boar hunts rabbit when hungry.
+                const bool canHunt = (ag.species == BeastAgent::SP_WOLF && ag.hunger > 0.42f) ||
+                                     (ag.species == BeastAgent::SP_BOAR && ag.hunger > 0.58f);
+                if (canHunt && ag.stamina > 0.55f &&
+                    (ag.state == BeastAgent::ST_GRAZE || ag.state == BeastAgent::ST_WANDER || ag.state == BeastAgent::ST_ALERT)) {
+                    std::string bestPrey;
+                    float bestScore = 1e9f;
+                    float bestD = 1e9f;
+                    const float huntRange = kSightR[sp] + ag.hunger * 16.f;  // scent/hearing tracking when hungry
+                    for (const Ref& o : active) {
+                        if (o.ag == &ag) continue;
+                        const BeastAgent& oa = *o.ag;
+                        if (oa.state == BeastAgent::ST_DEAD) continue;
+                        const bool validPrey =
+                            (ag.species == BeastAgent::SP_WOLF &&
+                             (oa.species == BeastAgent::SP_DEER || oa.species == BeastAgent::SP_RABBIT || oa.species == BeastAgent::SP_BOAR)) ||
+                            (ag.species == BeastAgent::SP_BOAR && oa.species == BeastAgent::SP_RABBIT);
+                        if (!validPrey) continue;
+                        float d = std::hypot(oa.pos.x - ag.pos.x, oa.pos.z - ag.pos.z);
+                        if (d > huntRange) continue;
+                        // Prefer wounded/closer prey; deer and rabbits prioritised over boars unless wolf is very hungry.
+                        float score = d + (oa.species == BeastAgent::SP_BOAR && ag.hunger < 0.72f ? 10.f : 0.f);
+                        if (score < bestScore) {
+                            bestScore = score;
+                            bestD = d;
+                            bestPrey = o.w->people[o.idx].key;
+                        }
+                    }
+                    if (!bestPrey.empty()) {
+                        ag.targetKey = bestPrey;
+                        ag.state = (bestD > 12.f) ? BeastAgent::ST_STALK : BeastAgent::ST_CHASE;
+                        ag.stateTimer = ag.rng.range(9.f, 14.f);
+                        if (ag.state == BeastAgent::ST_CHASE && ag.species == BeastAgent::SP_WOLF)
+                            emitCall(ag, 2);
+                    }
+                }
+            }
+        }
+
+        // ---- Per-frame State Machine & Steering ----
+        float wantSpeed = 0.f;
+        float moveX = 0.f, moveZ = 0.f;
+        float targetLookYaw = 0.f;
+
+        auto findTarget = [&](const std::string& key) -> BeastAgent* {
+            if (key.empty()) return nullptr;
+            auto it = beastAgents_.find(key);
+            return (it != beastAgents_.end() && it->second.init) ? &it->second : nullptr;
+        };
+
+        switch (ag.state) {
+            case BeastAgent::ST_GRAZE: {
+                ag.stamina = std::min(1.f, ag.stamina + 0.16f * dt);
+                if (ag.stateTimer <= 0.f) {
+                    if (!isNight || ag.species == BeastAgent::SP_WOLF) {
+                        ag.goal = pickWanderGoal(w, ag);
+                        ag.state = BeastAgent::ST_WANDER;
+                        ag.stateTimer = ag.rng.range(4.f, 9.f);
+                    } else {
+                        // Herbivores mostly rest at night unless disturbed.
+                        ag.stateTimer = ag.rng.range(5.f, 10.f);
+                    }
+                }
+                break;
+            }
+            case BeastAgent::ST_WANDER: {
+                ag.stamina = std::min(1.f, ag.stamina + 0.12f * dt);
+                float dx = ag.goal.x - ag.pos.x, dz = ag.goal.z - ag.pos.z;
+                float d = std::hypot(dx, dz);
+                if (d < 0.8f || ag.stateTimer <= 0.f) {
+                    ag.state = BeastAgent::ST_GRAZE;
+                    ag.stateTimer = ag.rng.range(3.f, 7.5f);
+                } else {
+                    moveX = dx / d;
+                    moveZ = dz / d;
+                    wantSpeed = kWanderSpd[sp];
+                }
+                break;
+            }
+            case BeastAgent::ST_ALERT: {
+                // Freeze in place and snap head toward the threat (RDR2's signature alert beat).
+                ag.stamina = std::min(1.f, ag.stamina + 0.15f * dt);
+                float dx = ag.threatPos.x - ag.pos.x, dz = ag.threatPos.z - ag.pos.z;
+                float want = std::atan2(dx, dz) - ag.yaw;
+                want = std::atan2(std::sin(want), std::cos(want));
+                targetLookYaw = clampf(want, -1.1f, 1.1f);
+                if (std::fabs(want) > 0.95f)
+                    ag.yaw = lerpAngle(ag.yaw, std::atan2(dx, dz), 1.f - std::exp(-4.f * dt));
+                if (ag.stateTimer <= 0.f) {
+                    // Threat didn't escalate: return to grazing.
+                    ag.state = BeastAgent::ST_GRAZE;
+                    ag.stateTimer = ag.rng.range(3.f, 6.f);
+                }
+                break;
+            }
+            case BeastAgent::ST_THREATEN: {
+                // Face the threat, snarl/grunt; if hungry wolf and threat is close, lunge/bluff-step forward.
+                float dx = ag.threatPos.x - ag.pos.x, dz = ag.threatPos.z - ag.pos.z;
+                float d = std::hypot(dx, dz);
+                if (d > 1e-3f) {
+                    ag.yaw = lerpAngle(ag.yaw, std::atan2(dx, dz), 1.f - std::exp(-8.f * dt));
+                    if (ag.species == BeastAgent::SP_WOLF && ag.hunger > 0.72f && d > 2.4f && d < 7.f) {
+                        moveX = dx / d;
+                        moveZ = dz / d;
+                        wantSpeed = kWanderSpd[sp] * 1.35f;
+                    } else if (ag.species == BeastAgent::SP_BOAR && d > 2.2f && d < 5.f && ag.stateTimer > 1.0f) {
+                        // Short boar bluff-step
+                        moveX = dx / d;
+                        moveZ = dz / d;
+                        wantSpeed = kWanderSpd[sp] * 1.4f;
+                    }
+                }
+                if (ag.stateTimer <= 0.f) {
+                    if (d < 5.5f && ag.fear > 0.35f) {
+                        ag.state = BeastAgent::ST_FLEE;
+                        ag.stateTimer = ag.rng.range(2.5f, 4.5f);
+                    } else {
+                        ag.state = BeastAgent::ST_WANDER;
+                        ag.goal = pickWanderGoal(w, ag);
+                        ag.stateTimer = ag.rng.range(4.f, 7.f);
+                    }
+                }
+                break;
+            }
+            case BeastAgent::ST_STALK: {
+                BeastAgent* prey = findTarget(ag.targetKey);
+                if (!prey || prey->state == BeastAgent::ST_DEAD) {
+                    ag.state = BeastAgent::ST_GRAZE;
+                    ag.stateTimer = 3.f;
+                    break;
+                }
+                float dx = prey->pos.x - ag.pos.x, dz = prey->pos.z - ag.pos.z;
+                float d = std::hypot(dx, dz);
+                if (d < 11.5f || prey->state == BeastAgent::ST_FLEE) {
+                    // Burst into sprint chase!
+                    ag.state = BeastAgent::ST_CHASE;
+                    ag.stateTimer = ag.rng.range(8.f, 12.f);
+                    if (ag.species == BeastAgent::SP_WOLF) emitCall(ag, 2);
+                } else if (d > 52.f || ag.stateTimer <= 0.f) {
+                    ag.state = BeastAgent::ST_WANDER;
+                    ag.stateTimer = 4.f;
+                } else {
+                    moveX = dx / d;
+                    moveZ = dz / d;
+                    wantSpeed = kWanderSpd[sp] * 1.15f;  // purposeful stalk
+                }
+                break;
+            }
+            case BeastAgent::ST_CHASE: {
+                BeastAgent* prey = findTarget(ag.targetKey);
+                if (!prey || prey->state == BeastAgent::ST_DEAD) {
+                    ag.state = BeastAgent::ST_GRAZE;
+                    ag.stateTimer = 3.f;
+                    break;
+                }
+                float dx = prey->pos.x - ag.pos.x, dz = prey->pos.z - ag.pos.z;
+                float d = std::hypot(dx, dz);
+                if (d < 1.15f && prey->flyHeight < 0.8f) {
+                    // Takedown! Prey becomes a carcass, predator feeds.
+                    prey->state = BeastAgent::ST_DEAD;
+                    prey->deadTime = 0.f;
+                    prey->speed = 0.f;
+                    prey->flyHeight = 0.f;
+                    ag.state = BeastAgent::ST_FEED;
+                    ag.stateTimer = ag.rng.range(10.f, 16.f);
+                    ag.speed = 0.f;
+                    break;
+                }
+                ag.stamina = std::max(0.f, ag.stamina - 0.14f * dt);
+                if (ag.stamina <= 0.05f || d > 38.f || ag.stateTimer <= 0.f) {
+                    // Out of breath or prey escaped: break off the chase.
+                    ag.state = BeastAgent::ST_GRAZE;
+                    ag.stateTimer = ag.rng.range(5.f, 9.f);
+                    ag.targetKey.clear();
+                    break;
+                }
+                if (d > 1e-3f) {
+                    moveX = dx / d;
+                    moveZ = dz / d;
+                    wantSpeed = kSprintSpd[sp] * (0.75f + 0.25f * ag.stamina);
+                }
+                break;
+            }
+            case BeastAgent::ST_FLEE: {
+                float dx = ag.pos.x - ag.threatPos.x, dz = ag.pos.z - ag.threatPos.z;
+                float d = std::hypot(dx, dz);
+                if (d < 1e-3f) { dx = std::sin(ag.yaw); dz = std::cos(ag.yaw); d = 1.f; }
+                ag.stamina = std::max(0.15f, ag.stamina - 0.11f * dt);
+                if (ag.stateTimer <= 0.f && d > 22.f) {
+                    ag.state = BeastAgent::ST_GRAZE;
+                    ag.stateTimer = ag.rng.range(4.f, 8.f);
+                } else {
+                    moveX = dx / d;
+                    moveZ = dz / d;
+                    wantSpeed = kSprintSpd[sp] * (0.7f + 0.3f * ag.stamina);
+                }
+                break;
+            }
+            case BeastAgent::ST_FEED: {
+                ag.hunger = std::max(0.f, ag.hunger - 0.08f * dt);
+                ag.stamina = std::min(1.f, ag.stamina + 0.18f * dt);
+                BeastAgent* meal = findTarget(ag.targetKey);
+                if (meal && meal->state == BeastAgent::ST_DEAD) {
+                    float dx = meal->pos.x - ag.pos.x, dz = meal->pos.z - ag.pos.z;
+                    if (std::hypot(dx, dz) > 0.2f)
+                        ag.yaw = lerpAngle(ag.yaw, std::atan2(dx, dz), 1.f - std::exp(-6.f * dt));
+                }
+                if (ag.stateTimer <= 0.f || (meal && meal->state != BeastAgent::ST_DEAD)) {
+                    ag.state = BeastAgent::ST_WANDER;
+                    ag.goal = pickWanderGoal(w, ag);
+                    ag.stateTimer = ag.rng.range(5.f, 9.f);
+                    ag.targetKey.clear();
+                }
+                break;
+            }
+            case BeastAgent::ST_DEAD:
+                break;
+        }
+
+        ag.lookYaw = lerpf(ag.lookYaw, targetLookYaw, 1.f - std::exp(-6.f * dt));
+
+        // Crow flight altitude: climbs when fleeing or wandering long distances, lands to graze/feed.
+        float wantFly = 0.f;
+        if (ag.species == BeastAgent::SP_CROW) {
+            if (ag.state == BeastAgent::ST_FLEE) wantFly = 4.8f + std::sin(time_ * 2.5f + p.phase) * 0.6f;
+            else if (ag.state == BeastAgent::ST_WANDER && wantSpeed > 0.1f) wantFly = 2.2f;
+        }
+        ag.flyHeight = lerpf(ag.flyHeight, wantFly, 1.f - std::exp(-3.5f * dt));
+
+        if (wantSpeed > 0.01f) {
+            // Soft separation from other live beasts and the player so packs/herds don't stack on one point.
+            float sepX = 0.f, sepZ = 0.f;
+            for (const Ref& o : active) {
+                if (o.ag == &ag || o.ag->state == BeastAgent::ST_DEAD) continue;
+                float sx = ag.pos.x - o.ag->pos.x, sz = ag.pos.z - o.ag->pos.z;
+                float sd = std::hypot(sx, sz);
+                if (sd < 1.1f && sd > 1e-4f) {
+                    float wSep = (1.1f - sd) / 1.1f;
+                    sepX += (sx / sd) * wSep * 0.55f;
+                    sepZ += (sz / sd) * wSep * 0.55f;
+                }
+            }
+            float dirX = moveX + sepX, dirZ = moveZ + sepZ;
+            float dirLen = std::hypot(dirX, dirZ);
+            if (dirLen > 1e-4f) { dirX /= dirLen; dirZ /= dirLen; }
+
+            const float stepReq = wantSpeed * dt;
+            const float x0 = ag.pos.x, z0 = ag.pos.z;
+            float nx = x0 + dirX * stepReq;
+            float nz = z0 + dirZ * stepReq;
+
+            // Keep inside chunk bounds so the chunk's vertex range continues to own the beast cleanly.
+            nx = clampf(nx, w.x0() + 1.5f, w.x0() + kChunk - 1.5f);
+            nz = clampf(nz, w.z0() + 1.5f, w.z0() + kChunk - 1.5f);
+
+            if (ag.flyHeight < 0.8f) {
+                const float pad = 0.32f;
+                for (const auto& c : w.boxes) {
+                    if (nx > c.minX - pad && nx < c.maxX + pad && nz > c.minZ - pad && nz < c.maxZ + pad) {
+                        const float dl = nx - (c.minX - pad), dr = (c.maxX + pad) - nx;
+                        const float db = nz - (c.minZ - pad), df = (c.maxZ + pad) - nz;
+                        const float m = std::min({dl, dr, db, df});
+                        if (m == dl) nx = c.minX - pad;
+                        else if (m == dr) nx = c.maxX + pad;
+                        else if (m == db) nz = c.minZ - pad;
+                        else nz = c.maxZ + pad;
+                    }
+                }
+                for (const auto& c : w.circles) {
+                    const float cdx = nx - c.x, cdz = nz - c.z;
+                    const float cd = std::hypot(cdx, cdz), mn = c.r + pad;
+                    if (cd < mn && cd > 1e-4f) {
+                        nx = c.x + cdx / cd * mn;
+                        nz = c.z + cdz / cd * mn;
+                    }
+                }
+                const float h0 = w.height(x0, z0), h1 = w.height(nx, nz);
+                const float movedStep = std::hypot(nx - x0, nz - z0);
+                if (w.waterDepth(nx, nz) > 0.15f || (movedStep > 1e-4f && std::fabs(h1 - h0) / movedStep > 1.4f)) {
+                    // Turn away from water or cliffs.
+                    ag.yaw = std::atan2(std::sin(ag.yaw + 1.2f), std::cos(ag.yaw + 1.2f));
+                    nx = x0;
+                    nz = z0;
+                }
+            }
+
+            const float actualStep = std::hypot(nx - x0, nz - z0);
+            ag.pos = {nx, w.height(nx, nz) + ag.flyHeight, nz};
+            ag.speed = dt > 1e-5f ? actualStep / dt : 0.f;
+            ag.walkPhase += actualStep * (ag.speed > 2.5f ? 3.8f : 5.2f);
+            if (actualStep > 1e-4f) {
+                const float wantYaw = std::atan2(nx - x0, nz - z0);
+                ag.yaw = lerpAngle(ag.yaw, wantYaw, 1.f - std::exp(-9.f * dt));
+                ag.yaw = std::atan2(std::sin(ag.yaw), std::cos(ag.yaw));
+            }
+        } else {
+            ag.speed = lerpf(ag.speed, 0.f, 1.f - std::exp(-10.f * dt));
+            ag.pos.y = w.height(ag.pos.x, ag.pos.z) + ag.flyHeight;
+        }
+
+        p.pos = ag.pos;
+        p.yaw = ag.yaw;
+    }
 }
 
 void Engine::updateWeather(float dt) {
@@ -1559,7 +2765,7 @@ void Engine::updateParticles(float dt) {
     }
     creatures_.clear();
     plap(5);
-    if (probe_.gen) ambient_.update(dt, t, camPos_, player_.yaw, probe_, wx_.rain, points_, creatures_, ambientEv_);
+    if (probe_.gen) ambient_.update(dt, t, camPos_, player_.yaw, probe_, wx_.rain, points_, creatures_, ambientEv_, &carcassSites_);
 
     for (auto& sp : splashes_) {
         if (sp.life <= 0) continue;
@@ -1591,7 +2797,7 @@ FrameParams Engine::frameParams() {
     f.lanternGlow = light_[1] / 12.5f;
 
     const float t = time_;
-    // everyone nearby: breathing, a slow weight shift, and the head drifts or follows the player nearby
+    // everyone nearby: breathing, a slow weight shift, articulated rig posing, and the head drifts or follows the player nearby
     const float pdt = clampf(t - peopleT_, 0.f, 0.1f);
     peopleT_ = t;
     const bool dlg = dialogueOpen_.load();
@@ -1602,35 +2808,172 @@ FrameParams Engine::frameParams() {
     softSimmed_ = 0;
     clothSimmed_ = 0;
     clothBudget_ = 0;
+
+    auto poseBeastRig = [&](const PakRig& rig, BeastAgent::Species sp, BeastAgent::State st, float spd,
+                            float wp, float lookY, float ph, Mat4 out[16]) {
+        constexpr float D = PI / 180.f;
+        Mat4 loc[16];
+        for (int s = 0; s < 16; ++s) loc[s] = Mat4::identity();
+        const float w = clampf(spd / 1.4f, 0.f, 1.f);
+        const float g = clampf((spd - 2.2f) / 2.8f, 0.f, 1.f);
+        if (sp == BeastAgent::SP_CROW) {
+            if (spd > 0.25f || st == BeastAgent::ST_FLEE) {
+                const float fl = std::sin(t * 16.f + ph) * 38.f * D;
+                loc[RIG_HIPS] = Mat4::rotX(-12.f * D * w);
+                loc[RIG_HEAD] = Mat4::rotX(8.f * D * w);
+                loc[RIG_UPPERARM_L] = Mat4::rotZ(fl);
+                loc[RIG_UPPERARM_R] = Mat4::rotZ(-fl);
+                loc[RIG_THIGH_L] = Mat4::rotX(28.f * D * w);
+                loc[RIG_THIGH_R] = Mat4::rotX(28.f * D * w);
+                loc[RIG_EXTRA] = Mat4::rotX((-10.f + 8.f * std::sin(t * 8.f + ph)) * D);
+            } else if (st == BeastAgent::ST_GRAZE || st == BeastAgent::ST_FEED) {
+                const float pk = std::max(0.f, std::sin(t * 5.2f + ph));
+                loc[RIG_HIPS] = Mat4::rotX((18.f + 22.f * pk) * D);
+                loc[RIG_HEAD] = Mat4::rotX((12.f + 16.f * pk) * D) * Mat4::rotY(lookY * 0.5f);
+                loc[RIG_EXTRA] = Mat4::rotX((-15.f - 18.f * pk) * D);
+                loc[RIG_UPPERARM_L] = Mat4::rotZ(5.f * pk * D);
+                loc[RIG_UPPERARM_R] = Mat4::rotZ(-5.f * pk * D);
+            } else {
+                loc[RIG_HEAD] = Mat4::rotY(lookY * 0.7f + std::sin(t * 1.4f + ph) * 14.f * D) *
+                                Mat4::rotX(std::sin(t * 0.9f + ph) * 5.f * D);
+                loc[RIG_EXTRA] = Mat4::rotX((-8.f + std::sin(t * 1.8f + ph) * 4.f) * D);
+            }
+        } else if (sp == BeastAgent::SP_RABBIT) {
+            if (w > 0.02f) {
+                const float s = std::sin(wp), c = std::cos(wp);
+                loc[RIG_HIPS] = Mat4::rotX(-8.f * c * w * D);
+                loc[RIG_HEAD] = Mat4::rotX((-10.f + 6.f * c) * w * D);
+                loc[RIG_UPPERARM_L] = Mat4::rotX((-32.f * s - 10.f) * w * D);
+                loc[RIG_UPPERARM_R] = Mat4::rotX((-32.f * std::sin(wp + 0.4f) - 10.f) * w * D);
+                loc[RIG_THIGH_L] = Mat4::rotX((36.f * s + 10.f) * w * D);
+                loc[RIG_FOOT_L] = Mat4::rotX((-22.f * s) * w * D);
+                loc[RIG_THIGH_R] = Mat4::rotX((36.f * std::sin(wp + 0.3f) + 10.f) * w * D);
+                loc[RIG_FOOT_R] = Mat4::rotX((-22.f * std::sin(wp + 0.3f)) * w * D);
+            } else if (st == BeastAgent::ST_GRAZE || st == BeastAgent::ST_FEED) {
+                const float nib = 0.5f + 0.5f * std::sin(t * 6.5f + ph);
+                loc[RIG_HIPS] = Mat4::rotX(14.f * D);
+                loc[RIG_HEAD] = Mat4::rotX((18.f + 8.f * nib) * D) * Mat4::rotY(lookY * 0.5f);
+                loc[RIG_UPPERARM_L] = Mat4::rotX(-18.f * D);
+                loc[RIG_UPPERARM_R] = Mat4::rotX(-18.f * D);
+            } else {
+                loc[RIG_HEAD] = Mat4::rotY(lookY * 0.65f + std::sin(t * 1.1f + ph) * 10.f * D);
+            }
+        } else {
+            // Quadrupeds: wolf, deer, boar, horse.
+            // Trot pairs diagonals (FL+BR vs FR+BL); gallop pairs forelegs with a lead offset and hindlegs opposite.
+            const float pFL = wp;
+            const float pFR = wp + lerpf(PI, 0.55f, g);
+            const float pBL = wp + lerpf(PI, PI + 0.35f, g);
+            const float pBR = wp + lerpf(0.f, PI + 0.90f, g);
+            const float ampF = lerpf(28.f, 44.f, g) * w;
+            const float ampB = lerpf(25.f, 40.f, g) * w;
+            const float kneeAmp = lerpf(22.f, 34.f, g) * w;
+            auto legF = [&](float phs, int uSlot, int sSlot, int fSlot) {
+                const float sw = std::sin(phs);
+                const float lift = std::max(0.f, - std::cos(phs));
+                loc[uSlot] = Mat4::rotX(sw * ampF * D);
+                loc[sSlot] = Mat4::rotX(lift * kneeAmp * D);
+                loc[fSlot] = Mat4::rotX((-0.45f * sw * ampF) * D);
+            };
+            auto legB = [&](float phs, int uSlot, int sSlot, int fSlot) {
+                const float sw = std::sin(phs);
+                const float lift = std::max(0.f, -std::cos(phs));
+                loc[uSlot] = Mat4::rotX(sw * ampB * D);
+                loc[sSlot] = Mat4::rotX((-lift * kneeAmp * 0.85f) * D);
+                loc[fSlot] = Mat4::rotX((0.4f * sw * ampB) * D);
+            };
+            if (w > 0.01f) {
+                legF(pFL, RIG_UPPERARM_L, RIG_FOREARM_L, RIG_HAND_L);
+                legF(pFR, RIG_UPPERARM_R, RIG_FOREARM_R, RIG_HAND_R);
+                legB(pBL, RIG_THIGH_L, RIG_SHIN_L, RIG_FOOT_L);
+                legB(pBR, RIG_THIGH_R, RIG_SHIN_R, RIG_FOOT_R);
+            }
+            float headP = (-6.f * g + std::cos(wp * 2.f) * 4.f * w) * D;
+            float headY = lookY * 0.65f + std::sin(t * 0.7f + ph) * 6.f * D * (1.f - w);
+            float tailX = (-10.f + 28.f * w + std::sin(wp) * 10.f * w) * D;
+            float tailZ = std::sin(t * 2.1f + ph) * (6.f + 10.f * w) * D;
+            if (w < 0.15f) {
+                if (st == BeastAgent::ST_GRAZE) {
+                    const float gz = (1.f - w / 0.15f);
+                    const float dip = (sp == BeastAgent::SP_DEER) ? 52.f : (sp == BeastAgent::SP_HORSE ? 42.f : 28.f);
+                    headP += (dip + 6.f * std::sin(t * 2.3f + ph)) * gz * D;
+                    loc[RIG_HIPS] = Mat4::rotX(4.f * gz * D);
+                    loc[RIG_UPPERARM_L] = Mat4::rotX(-6.f * gz * D);
+                    loc[RIG_FOREARM_L] = Mat4::rotX(8.f * gz * D);
+                } else if (st == BeastAgent::ST_FEED) {
+                    const float tear = std::fabs(std::sin(t * 6.5f + ph));
+                    headP += (32.f + 16.f * tear) * D;
+                    loc[RIG_HIPS] = Mat4::rotX(6.f * D);
+                } else if (st == BeastAgent::ST_THREATEN) {
+                    headP += (14.f + 3.f * std::sin(t * 18.f)) * D;
+                    tailX = 22.f * D;
+                    loc[RIG_UPPERARM_L] = Mat4::rotX(-10.f * D);
+                    loc[RIG_UPPERARM_R] = Mat4::rotX(8.f * D);
+                } else if (st == BeastAgent::ST_ALERT) {
+                    headP -= 8.f * D;
+                    tailX = 12.f * D;
+                }
+            }
+            if (st == BeastAgent::ST_STALK) {
+                headP += 12.f * D;
+                tailX = 8.f * D;
+            }
+            loc[RIG_HEAD] = Mat4::rotY(headY) * Mat4::rotX(headP);
+            loc[RIG_EXTRA] = Mat4::rotX(tailX) * Mat4::rotZ(tailZ);
+        }
+        evalRig(rig, loc, out);
+    };
+
     forNear(60.f, [&](const World& w) {
         for (size_t i = 0; i < w.people.size(); ++i) {
             const auto& p = w.people[i];
             float dx = camPos_.x - p.pos.x, dz = camPos_.z - p.pos.z;
             float d = std::hypot(dx, dz);
             if (d > 60.f) continue;
+            const PakRig* mRig = meshes_.rig(p.mesh);
             if (p.beast) {
-                // wildlife: a slow wander, and a startle that leans the visible body away from the camera
-                float wa = t * 0.4f + p.phase;
-                Vec3 drift{std::sin(wa) * 0.8f, 0, std::sin(wa * 0.63f + 1.7f) * 0.8f};
-                float yaw = p.yaw + 0.5f * std::sin(t * 0.15f + p.phase);
-                float hop = 0.f;
-                float ax = p.pos.x - camPos_.x, az = p.pos.z - camPos_.z;
-                float ad = std::hypot(ax, az);
-                if (ad < 7.f && ad > 0.001f) {
-                    float k = 1.f - ad / 7.f;
-                    k *= k;  // eased startle
-                    drift.x += ax / ad * 2.5f * k;
-                    drift.z += az / ad * 2.5f * k;
-                    yaw = std::atan2(ax, az);
-                    hop = std::sin(t * 6.f + p.phase) * 0.06f * k;
-                }
-                // no head weights: the whole body moves; the renderer keeps drawing the static tail
+                // Authoritative wildlife food-chain pose from BeastAgent (articulated limbs + body motion).
                 FrameParams::PersonPose o;
                 o.chunk = &w;
                 o.index = (int)i;
-                o.body = Mat4::translation(p.pos + drift + Vec3{0, hop, 0}) * Mat4::rotY(yaw);
                 o.dist = d;
                 o.level = characterLevel(d);
+                auto bit = beastAgents_.find(p.key);
+                if (bit != beastAgents_.end() && bit->second.init) {
+                    const BeastAgent& ag = bit->second;
+                    if (ag.state == BeastAgent::ST_DEAD) {
+                        // Downed carcass: lies on its side, sinking into the earth before respawning.
+                        o.body = Mat4::translation(ag.pos + Vec3{0, 0.14f, 0}) * Mat4::rotY(ag.yaw) * Mat4::rotZ(1.48f);
+                        o.head = o.body;
+                        o.breath = Mat4::identity();
+                        f.people.push_back(o);
+                        continue;
+                    }
+                    float hop = 0.f, pitch = 0.f, roll = 0.f;
+                    if (ag.speed > 0.08f) {
+                        const float s = clampf(ag.speed / 4.5f, 0.15f, 1.4f);
+                        hop = std::fabs(std::sin(ag.walkPhase)) * (ag.species == BeastAgent::SP_RABBIT ? 0.09f : 0.045f) * s;
+                        pitch = std::cos(ag.walkPhase) * 0.05f * s;
+                        roll = std::sin(ag.walkPhase * 0.5f) * 0.025f * s;
+                    }
+                    if (ag.state == BeastAgent::ST_STALK) {
+                        pitch += 0.06f;  // crouched low while stalking
+                        hop *= 0.35f;
+                    }
+                    const float visYaw = ag.yaw + ag.lookYaw * 0.35f;
+                    o.body = Mat4::translation(ag.pos + Vec3{0, hop, 0}) * Mat4::rotY(visYaw) *
+                             Mat4::rotX(pitch) * Mat4::rotZ(roll);
+                    if (mRig) {
+                        poseBeastRig(*mRig, ag.species, ag.state, ag.speed, ag.walkPhase, ag.lookYaw, p.phase, o.rig);
+                        o.rigOn = true;
+                    }
+                } else {
+                    o.body = Mat4::translation(p.pos) * Mat4::rotY(p.yaw);
+                    if (mRig) {
+                        poseBeastRig(*mRig, BeastAgent::SP_DEER, BeastAgent::ST_GRAZE, 0.f, p.phase, 0.f, p.phase, o.rig);
+                        o.rigOn = true;
+                    }
+                }
                 o.head = o.body;
                 o.breath = Mat4::identity();
                 f.people.push_back(o);
@@ -1649,37 +2992,21 @@ FrameParams Engine::frameParams() {
                     if (pd < partnerD) { partnerD = pd; partner = (int)j; }
                 }
             }
-            // a slow patrol while you are far; the offset freezes (does not slide back) as you approach
-            Vec3 walkOff{};
-            float walkYaw = 0.f, walkLift = 0.f, walkRoll = 0.f;
-            bool walking = false;
-            if (!talking && partner < 0 && streetWalker(p.role)) {
-                walking = true;
-                Walker& wk = walkers_[p.key];
-                if (!wk.init) {
-                    uint32_t seed = (uint32_t)std::hash<std::string>()(p.key);
-                    float a = p.yaw + ((seed & 1u) ? 0.6f : -0.6f);
-                    wk.dirX = std::sin(a);
-                    wk.dirZ = std::cos(a);
-                    wk.amp = 1.5f + 0.9f * ((seed >> 8 & 255u) / 255.f);
-                    wk.along = wk.amp * ((seed >> 16 & 255u) / 255.f * 2.f - 1.f);
-                    wk.sign = (seed & 2u) ? 1 : -1;
-                    wk.step = (seed >> 24 & 255u) / 255.f * 6.28f;
-                    wk.init = true;
-                }
-                float walk = clampf((d - 9.f) / 5.f, 0.f, 1.f);
-                walk = walk * walk * (3.f - 2.f * walk);  // ease to a stop before you get close
-                float prev = wk.along;
-                wk.along += wk.sign * 0.45f * walk * pdt;
-                if (wk.along > wk.amp) { wk.along = wk.amp; wk.sign = -1; }
-                if (wk.along < -wk.amp) { wk.along = -wk.amp; wk.sign = 1; }
-                walkOff = {wk.dirX * wk.along, 0, wk.dirZ * wk.along};
-                walkYaw = std::atan2(wk.dirX * wk.sign, wk.dirZ * wk.sign) - p.yaw;
-                walkYaw = std::atan2(std::sin(walkYaw), std::cos(walkYaw)) * walk;
-                wk.step += std::fabs(wk.along - prev) * 9.f;
-                walkLift = walk * std::sin(wk.step) * 0.03f;
-                walkRoll = walk * std::sin(wk.step) * 0.02f;
+            // Walk cycle from the authoritative NpcAgent simulation (smoothly blended via walkBlend_[p.key]).
+            float rawW = 0.f;
+            float wp = p.phase;
+            auto agIt = npcAgents_.find(p.key);
+            if (agIt != npcAgents_.end()) {
+                const NpcAgent& ag = agIt->second;
+                wp = ag.walkPhase;
+                if (ag.speed > 0.05f) rawW = clampf(ag.speed / std::max(ag.maxSpeed, 0.1f), 0.f, 1.f);
             }
+            float& wb = walkBlend_[p.key];
+            wb = lerpf(wb, rawW, 1.f - std::exp(-10.f * pdt));
+            const bool walking = wb > 0.05f;
+            const float walkLift = wb * std::fabs(std::sin(wp)) * 0.028f;
+            const float walkRoll = wb * std::sin(wp) * 0.018f;
+            const float walkLean = wb * 0.04f;
             {
                 // the one you're talking to turns their body towards you; close by, anyone gives a small turn
                 float want = std::atan2(dx, dz) - p.yaw;
@@ -1687,13 +3014,13 @@ FrameParams Engine::frameParams() {
                 float target = 0.f;
                 if (talking) {
                     target = clampf(want, -1.3f, 1.3f);
+                } else if (walking) {
+                    target = 0.f;
                 } else if (d < 6.f) {
                     target = clampf(want, -0.35f, 0.35f) * clampf(1.f - d / 6.f, 0.f, 1.f);
                 } else if (partner >= 0) {
                     target = std::atan2(w.people[partner].pos.x - p.pos.x, w.people[partner].pos.z - p.pos.z) - p.yaw;
                     target = clampf(std::atan2(std::sin(target), std::cos(target)), -0.3f, 0.3f);
-                } else if (walking) {
-                    target = walkYaw;
                 }
                 h.z = lerpf(h.z, target, 1 - std::exp(-2.5f * pdt));
             }
@@ -1701,13 +3028,13 @@ FrameParams Engine::frameParams() {
             float local = std::atan2(dx, dz) - bodyYaw;
             local = std::atan2(std::sin(local), std::cos(local));
             bool looking = d < 10.f && std::fabs(local) < 1.6f;
-            if (partner >= 0) looking = false;  // they are facing each other instead
+            if (partner >= 0 && !walking) looking = false;  // they are facing each other instead
             float dy = (camPos_.y - (p.pos.y + p.headPivotY + 0.1f));
             float ty, tp;
             if (looking) {
                 ty = clampf(local, -0.75f, 0.75f);
                 tp = clampf(-std::atan2(dy, std::max(d, 0.3f)), -0.3f, 0.3f);
-            } else if (partner >= 0) {
+            } else if (partner >= 0 && !walking) {
                 float pa = std::atan2(w.people[partner].pos.x - p.pos.x, w.people[partner].pos.z - p.pos.z) - bodyYaw;
                 pa = std::atan2(std::sin(pa), std::cos(pa));
                 ty = clampf(pa, -1.f, 1.f);
@@ -1721,21 +3048,65 @@ FrameParams Engine::frameParams() {
             h.y = lerpf(h.y, tp, k);
             float nod = 0.f;
             if (talking) nod = std::sin(t * 3.1f + p.phase) * 0.025f + std::sin(t * 1.7f) * 0.015f;
-            else if (partner >= 0) nod = 0.02f * std::sin(t * 1.2f + p.phase * 2.f);
+            else if (partner >= 0 && !walking) nod = 0.02f * std::sin(t * 1.2f + p.phase * 2.f);
             float tilt = looking ? 0.f : 0.035f * std::sin(t * 0.27f + p.phase * 4.1f);
-            float lean = partner >= 0 ? 0.02f * std::sin(t * 0.55f + p.phase) : 0.f;
+            float lean = walking ? walkLean : (partner >= 0 ? 0.02f * std::sin(t * 0.55f + p.phase) : 0.f);
             FrameParams::PersonPose o;
             o.chunk = &w;
             o.index = (int)i;
-            o.body = Mat4::translation(p.pos + walkOff + Vec3{0, walkLift, 0}) * Mat4::rotY(bodyYaw) *
+            o.body = Mat4::translation(p.pos + Vec3{0, walkLift, 0}) * Mat4::rotY(bodyYaw) *
                      Mat4::rotX(lean) * Mat4::rotZ(walkRoll) * idleSway(t, p.phase);
             o.head = o.body * Mat4::translation({0, p.headPivotY, 0}) * Mat4::rotY(h.x) *
                      Mat4::rotX(h.y + nod) * Mat4::rotZ(tilt) * Mat4::translation({0, -p.headPivotY, 0});
             o.breath = breath(t, p.phase, p.chestPivotY);
-            // a living tail nearby (tail.h); the light version needs its own tail split off to swap it
             o.dist = d;
             o.level = characterLevel(d);
             const bool far = o.level == 1;
+            // Articulated humanoid rig pose (walk cycle + relaxed idle/talking gesture).
+            // Hips and torso stay identity when cloth or soft is present so their body-space anchors match;
+            // on bandit_4 (whose tabard shares a few vertices with thigh_L/R), leg swing gates off while
+            // the cloth sim is live.
+            const float wRig = wb;
+            const float idleRig = 1.f - wb;
+            if (mRig && (wRig > 1e-3f || idleRig > 1e-3f)) {
+                constexpr float D = PI / 180.f;
+                Mat4 loc[16];
+                for (int s = 0; s < 16; ++s) loc[s] = Mat4::identity();
+                const float s = std::sin(wp), c = std::cos(wp);
+                if (!p.cloth && !p.soft) {
+                    loc[RIG_HIPS] = Mat4::rotY(s * 5.f * wRig * D);
+                    loc[RIG_TORSO] = Mat4::rotY(-s * 8.f * wRig * D) * Mat4::rotX(3.f * wRig * D);
+                }
+                const float legW = (p.cloth && p.mesh == "bandit_4" && d < kClothSimDistance) ? 0.f : wRig;
+                if (legW > 1e-3f) {
+                    // Legs: opposite thigh swing, knee bend on lift/carry, ankle flex
+                    const float thL = -s * 28.f * legW * D;
+                    const float thR = s * 28.f * legW * D;
+                    const float shL = (12.f + 28.f * std::max(0.f, c)) * legW * D;
+                    const float shR = (12.f + 28.f * std::max(0.f, -c)) * legW * D;
+                    const float ftL = (-8.f * c + 6.f * s) * legW * D;
+                    const float ftR = (8.f * c - 6.f * s) * legW * D;
+                    loc[RIG_THIGH_L] = Mat4::rotX(thL);
+                    loc[RIG_SHIN_L] = Mat4::rotX(shL);
+                    loc[RIG_FOOT_L] = Mat4::rotX(ftL);
+                    loc[RIG_THIGH_R] = Mat4::rotX(thR);
+                    loc[RIG_SHIN_R] = Mat4::rotX(shR);
+                    loc[RIG_FOOT_R] = Mat4::rotX(ftR);
+                }
+                // Arms: counter-swing opposite the legs + relaxed idle elbow bend + conversational gesture when talking
+                const float idleArm = (0.5f + 0.5f * std::sin(t * 1.1f + p.phase)) * idleRig;
+                const float talkGest = talking ? (0.5f + 0.5f * std::sin(t * 2.4f + p.phase)) * idleRig : 0.f;
+                const float uaL = (s * 24.f * wRig - 3.f * idleArm - 8.f * talkGest) * D;
+                const float uaR = (-s * 24.f * wRig - 3.f * idleArm - 14.f * talkGest) * D;
+                const float faL = ((-14.f - 14.f * std::max(0.f, -s)) * wRig - (8.f + 4.f * idleArm) * idleRig - 18.f * talkGest) * D;
+                const float faR = ((-14.f - 14.f * std::max(0.f, s)) * wRig - (8.f + 4.f * idleArm) * idleRig - 26.f * talkGest) * D;
+                loc[RIG_UPPERARM_L] = Mat4::rotX(uaL);
+                loc[RIG_FOREARM_L] = Mat4::rotX(faL);
+                loc[RIG_UPPERARM_R] = Mat4::rotX(uaR);
+                loc[RIG_FOREARM_R] = Mat4::rotX(faR);
+                evalRig(*mRig, loc, o.rig);
+                o.rigOn = true;
+            }
             if (p.tail && o.level < 2 && d < kTailSimDistance && (far ? p.lodTailIdx : p.tailIdx)) {
                 int mood = MOOD_AUTO;
                 {
@@ -1793,7 +3164,7 @@ FrameParams Engine::frameParams() {
     msSoft_ = msSoft_ * 0.9f + softMs * 0.1f;
     msCloth_ = msCloth_ * 0.9f + clothMs * 0.1f;
     if (heads_.size() > 512) heads_.clear();
-    if (walkers_.size() > 512) walkers_.clear();
+    if (walkBlend_.size() > 512) walkBlend_.clear();
     if (tails_.size() > 256) tails_.clear();
     if (softs_.size() > 256) softs_.clear();
     if (cloths_.size() > 256) cloths_.clear();
@@ -1817,7 +3188,18 @@ FrameParams Engine::frameParams() {
     }
     // the horse is drawn on its own (not part of a chunk): one draw call wherever it stands
     f.mount = mountAlive_ && std::hypot(mountPos_.x - camPos_.x, mountPos_.z - camPos_.z) < 90.f;
-    f.mountModel = Mat4::translation(mountPos_) * Mat4::rotY(mountYaw_);
+    if (f.mount) {
+        const float mSpd = riding_ ? std::hypot(player_.vx, player_.vz) : 0.f;
+        const float s = clampf(mSpd / 5.5f, 0.f, 1.3f);
+        const float hop = mSpd > 0.1f ? std::fabs(std::sin(walkPhase_)) * 0.045f * s : 0.f;
+        const float pitch = mSpd > 0.1f ? std::cos(walkPhase_) * 0.04f * s : 0.f;
+        f.mountModel = Mat4::translation(mountPos_ + Vec3{0, hop, 0}) * Mat4::rotY(mountYaw_) * Mat4::rotX(pitch);
+        if (const PakRig* hRig = meshes_.rig("horse")) {
+            poseBeastRig(*hRig, BeastAgent::SP_HORSE, mSpd > 0.1f ? BeastAgent::ST_WANDER : BeastAgent::ST_ALERT,
+                         mSpd, walkPhase_, 0.f, 0.7f, f.mountRig);
+            f.mountRigOn = true;
+        }
+    }
     f.particles = &points_;
     f.rain = &rainLines_;
     f.creatures = &creatures_;

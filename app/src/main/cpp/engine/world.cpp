@@ -514,7 +514,7 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
     }
     p.first = (uint32_t)characters.idx.size();
     uint32_t base = (uint32_t)characters.verts.size();
-    appendMesh(characters, *m, Mat4::identity());
+    appendMesh(characters, *m, Mat4::identity(), {1, 1, 1}, 1.f, rig);
     p.count = (uint32_t)characters.idx.size() - p.first;
     if (rig) {
         p.tailIdx = moveTailLast(characters.idx, p.first, p.count, base, *rig);
@@ -529,7 +529,7 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
     if (lod) {
         p.lodFirst = (uint32_t)characters.idx.size();
         base = (uint32_t)characters.verts.size();
-        appendMesh(characters, *lod, Mat4::identity());
+        appendMesh(characters, *lod, Mat4::identity(), {1, 1, 1}, 1.f, lodRig);
         p.lodCount = (uint32_t)characters.idx.size() - p.lodFirst;
         p.lodTailIdx = lodRig ? moveTailLast(characters.idx, p.lodFirst, p.lodCount, base, *lodRig) : 0;
         p.lodClothIdx = (lodRig && clothRig)
@@ -541,9 +541,10 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
     }
     // the lightest version keeps its tail in the mesh: nobody simulates a tail that far out
     p.lod2First = p.lodFirst, p.lod2Count = p.lodCount;
-    if (const PakMesh* lod2 = c.meshes.find((std::string(name) + "_lod2").c_str())) {
+    const std::string lod2Name = std::string(name) + "_lod2";
+    if (const PakMesh* lod2 = c.meshes.find(lod2Name.c_str())) {
         p.lod2First = (uint32_t)characters.idx.size();
-        appendMesh(characters, *lod2, Mat4::identity());
+        appendMesh(characters, *lod2, Mat4::identity(), {1, 1, 1}, 1.f, c.meshes.rig(lod2Name));
         p.lod2Count = (uint32_t)characters.idx.size() - p.lod2First;
     }
     if (rig && p.tailIdx) {
@@ -595,7 +596,6 @@ void World::addCharacter(BuildContext& c, const char* name, float x, float z, fl
     }
     headAndChest(*m, p.headPivotY, p.chestPivotY);
     people.push_back(p);
-    addCircle(x, z, 0.35f);
 }
 
 void World::makeCairn(BuildContext& c, float x, float z, float s) {
@@ -1642,10 +1642,12 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
     makeTerrain(c);
     makeTrails(c);  // the ribbons, junction discs and stones the wear band ties into
     makeWater(c);
+    if (lod == 0 && !people.empty()) nav_.build(*this, streets_);
     if (lod == 0) {
-        // wildlife: a few deterministic animals per near chunk, off the water and outside settlements
+        // wildlife: deterministic animals per near chunk, off the water and outside settlements
         Rng rng(hash4(g.seed(), (uint32_t)cx, (uint32_t)cz, 7));
-        const int want = (rng.next() < 0.35f ? 1 : 0) + (rng.next() < 0.08f ? 1 : 0);
+        const int want = 1 + (rng.next() < 0.75f ? 1 : 0) + (rng.next() < 0.35f ? 1 : 0);
+        bool placedHorse = false;
         for (int i = 0; i < want; ++i) {
             for (int tries = 0; tries < 8; ++tries) {
                 float x = x0() + 4.f + rng.range(0, kChunk - 8.f);
@@ -1658,18 +1660,20 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
                 const std::string& id = biomes()[g.biomes(x, z).top()].id;
                 float r = rng.next();
                 const char* mesh = "rabbit";
-                // a horse in every grassy chunk so there is always one to ride nearby
-                if ((id == "plains" || id == "forest" || id == "cherry" || id == "savanna") && rng.next() < 0.55f) {
+                // at most one horse in a grassy chunk so there is one to ride nearby without crowding wildlife
+                if (!placedHorse && (id == "plains" || id == "forest" || id == "cherry" || id == "savanna") &&
+                    rng.next() < 0.35f) {
                     if (!c.meshes.find("horse")) continue;
                     addCharacter(c, "horse", x, z, rng.range(0, 2 * PI));
+                    placedHorse = true;
                     break;
                 }
                 if (id == "plains" || id == "forest" || id == "cherry" || id == "savanna")
-                    mesh = r < 0.34f ? "deer" : (r < 0.67f ? "rabbit" : "crow");
+                    mesh = r < 0.15f ? "wolf" : (r < 0.45f ? "deer" : (r < 0.62f ? "boar" : (r < 0.85f ? "rabbit" : "crow")));
                 else if (id == "jungle" || id == "swamp")
-                    mesh = r < 0.5f ? "boar" : "rabbit";
+                    mesh = r < 0.45f ? "boar" : (r < 0.80f ? "rabbit" : "crow");
                 else if (id == "redwood" || id == "mountains" || id == "snowy_mountains" || id == "snowfields")
-                    mesh = r < 0.2f ? "wolf" : (r < 0.65f ? "deer" : "rabbit");
+                    mesh = r < 0.25f ? "wolf" : (r < 0.65f ? "deer" : (r < 0.88f ? "rabbit" : "crow"));
                 else if (id == "desert" || id == "badlands" || id == "wastes" || id == "beach")
                     mesh = r < 0.5f ? "crow" : "rabbit";
                 if (!c.meshes.find(mesh)) continue;

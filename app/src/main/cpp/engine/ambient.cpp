@@ -236,11 +236,23 @@ void AmbientLife::build(const World& w, const std::string& biome, uint32_t seed)
 }
 
 void AmbientLife::update(float dt, float t, Vec3 cam, float yaw, const World& w, float rain,
-                         std::vector<PointVertex>& points, std::vector<LineVertex>& tris, AmbientEvents& ev) {
+                         std::vector<PointVertex>& points, std::vector<LineVertex>& tris, AmbientEvents& ev,
+                         const std::vector<Vec3>* carcasses) {
     const float ground = w.height(cam.x, cam.z);
     const float birdDensity = 1.f - 0.85f * clampf(rain * 1.4f, 0.f, 1.f);
     const float bugDensity = 1.f - clampf(rain * 2.f, 0.f, 1.f);
     auto shade = [&](uint8_t c, float k) { return (uint8_t)clampf(c * k, 0.f, 255.f); };
+
+    // Nearest fresh carcass within 60 m draws circling crows and soaring raptors.
+    bool hasCarcass = false;
+    Vec3 carcassPos{0, 0, 0};
+    if (carcasses && !carcasses->empty()) {
+        float bestD = 65.f;
+        for (const Vec3& cp : *carcasses) {
+            float d = std::hypot(cp.x - cam.x, cp.z - cam.z);
+            if (d < bestD) { bestD = d; carcassPos = cp; hasCarcass = true; }
+        }
+    }
 
     // ---- birds
     bool haveSoarer = false, haveCrow = false;
@@ -248,26 +260,66 @@ void AmbientLife::update(float dt, float t, Vec3 cam, float yaw, const World& w,
     for (auto& b : birds_) {
         if (b.rank > birdDensity) continue;
         Vec3 p, fwd;
-        float flap;
+        float flap = 0.f;
         if (b.kind == Fly::Circle || b.kind == Fly::Soar) {
             float th = b.phase + t * b.speed;
-            // the centre wanders slowly so the flock doesn't trace one perfect circle
-            Vec3 c = b.centre + Vec3{std::sin(t * 0.031f + b.phase) * 12.f, 0, std::cos(t * 0.027f + b.phase) * 12.f};
-            float rad = b.radius * (1.f + 0.15f * std::sin(t * 0.2f + b.phase * 3.f));
+            // the centre wanders slowly so the flock doesn't trace one perfect circle; crows gather over carrion
+            Vec3 baseCentre = b.centre;
+            float baseHeight = b.height;
+            float baseRadius = b.radius;
+            if (b.kind == Fly::Circle && hasCarcass && b.r < 42) {
+                baseCentre = {carcassPos.x, 0, carcassPos.z};
+                baseHeight = 7.5f;
+                baseRadius = std::min(b.radius, 8.f);
+            }
+            Vec3 c = baseCentre + Vec3{std::sin(t * 0.031f + b.phase) * (hasCarcass ? 3.f : 12.f), 0,
+                                       std::cos(t * 0.027f + b.phase) * (hasCarcass ? 3.f : 12.f)};
+            float rad = baseRadius * (1.f + 0.15f * std::sin(t * 0.2f + b.phase * 3.f));
             p = c + Vec3{std::cos(th) * rad, 0, std::sin(th) * rad};
-            p.y = std::max(w.height(p.x, p.z), ground) + b.height + std::sin(t * 0.4f + b.phase * 2.f) * 1.5f;
+            p.y = std::max(w.height(p.x, p.z), ground) + baseHeight + std::sin(t * 0.4f + b.phase * 2.f) * 1.5f;
             fwd = normalize(Vec3{-std::sin(th) * (b.speed > 0 ? 1.f : -1.f), 0, std::cos(th) * (b.speed > 0 ? 1.f : -1.f)});
             if (b.kind == Fly::Soar) {
-                // long glides with the wings held in a shallow V, a few slow beats now and then
-                float beat = std::sin(t * 0.37f + b.phase);
-                flap = beat > 0.82f ? 0.15f + std::sin(t * b.flap * PI * 2) * 0.35f : 0.12f;
+                // Raptors occasionally stoop (dive) toward jumping fish or carrion/open ground, then climb back up
+                if (b.stoopT < 0 && rain < 0.4f && (fish_.t >= 0 || hasCarcass)) {
+                    Vec3 cand = fish_.t >= 0 ? fish_.a : carcassPos;
+                    if (std::hypot(cand.x - p.x, cand.z - p.z) < 55.f) {
+                        b.stoopT = 0.f;
+                        b.stoopTarget = cand + Vec3{0, 0.8f, 0};
+                        float d = length(p - cam);
+                        ev.cries++;
+                        ev.cryKind = 0;
+                        ev.cryGain = clampf(18.f / (d + 6.f), 0.1f, 0.65f);
+                        ev.cryPan = panFor(cam, yaw, p);
+                    }
+                }
+                if (b.stoopT >= 0) {
+                    const float dur = 4.2f;
+                    b.stoopT += dt / dur;
+                    if (b.stoopT >= 1.f) {
+                        b.stoopT = -1.f;
+                    } else {
+                        float s = b.stoopT;
+                        float dive = std::sin(s * PI);  // 0 -> 1 at bottom of stoop -> 0 back in thermal
+                        Vec3 prevP = p;
+                        p = lerp(p, b.stoopTarget, dive * 0.92f);
+                        Vec3 vel = b.stoopTarget - prevP;
+                        if (s > 0.5f) vel = prevP - b.stoopTarget;
+                        if (length(vel) > 1e-3f) fwd = normalize(vel);
+                        flap = s < 0.5f ? -0.55f : std::sin(t * 7.f * PI * 2) * 0.65f;  // folded in dive, flapping climb
+                    }
+                }
+                if (b.stoopT < 0) {
+                    // long glides with the wings held in a shallow V, a few slow beats now and then
+                    float beat = std::sin(t * 0.37f + b.phase);
+                    flap = beat > 0.82f ? 0.15f + std::sin(t * b.flap * PI * 2) * 0.35f : 0.12f;
+                }
                 haveSoarer = true;
                 soarerPos = p;
             } else {
                 // flap bursts and short glides, like swallows and crows
                 float burst = std::sin(t * 0.9f + b.phase * 5.f);
                 flap = burst > -0.2f ? std::sin(t * b.flap * PI * 2 + b.phase * 7.f) * 0.75f : 0.1f;
-                if (b.r < 20) haveCrow = true;
+                if (b.r < 20 || hasCarcass) haveCrow = true;
             }
         } else if (b.kind == Fly::Bat) {
             // erratic loops around a moving point

@@ -33,7 +33,7 @@ public:
         std::atomic<float> thunderGain{1.f}; // nearer strikes are louder and sharper
         std::atomic<int> plops{0};           // a fish breaking the surface
         std::atomic<float> plopGain{0.5f}, plopPan{0.5f};
-        std::atomic<int> cries{0};           // a hawk's scream (kind 0) or a crow's caw (kind 1)
+        std::atomic<int> cries{0};           // bird/beast call: 0 hawk, 1 crow, 2 wolf growl/howl, 3 boar grunt
         std::atomic<int> cryKind{0};
         std::atomic<float> cryGain{0.3f}, cryPan{0.5f};
         std::atomic<int> chimes{0};          // kind 0: an ember taken (bright rising bells); 1: through a waygate

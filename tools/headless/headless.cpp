@@ -542,6 +542,163 @@ int clothSelftest() {
     return 0;
 }
 
+int navSelftest() {
+    using namespace ash;
+    int fails = 0;
+    auto expect = [&](bool ok, const char* what) {
+        if (!ok) { std::printf("FAIL nav: %s\n", what); ++fails; }
+    };
+
+    WorldGen gen(20251029u);
+    const auto& v = gen.spawnVillage();
+    World w;
+    w.gen = &gen;
+    w.cx = (int)std::floor(v.x / kChunk);
+    w.cz = (int)std::floor(v.z / kChunk);
+    const float ox = w.x0(), oz = w.z0();
+    // Place a house-sized box collider in the middle and a street running around it.
+    w.addBox(ox + 32.f, oz + 32.f, 3.0f, 3.0f);
+    std::vector<std::pair<Vec3, Vec3>> streets = {
+        {{ox + 10.f, 2.0f, oz + 20.f}, {ox + 54.f, 0.f, oz + 20.f}},
+        {{ox + 54.f, 2.0f, oz + 20.f}, {ox + 54.f, 0.f, oz + 44.f}},
+    };
+    NavGrid nav;
+    nav.build(w, streets);
+
+    expect(!nav.walkable(0, 10) && !nav.walkable(63, 10), "border margin non-walkable");
+    expect(!nav.walkable(32, 32), "house box interior non-walkable");
+    expect(nav.walkable(20, 20) && nav.cellCost(20, 20) == 1, "street cell cost is 1");
+    expect(nav.walkable(20, 10) && nav.cellCost(20, 10) == 2, "open ground cost is 2");
+    expect(nav.component(20, 20) > 0 && nav.component(20, 20) == nav.component(45, 45),
+           "exterior cells share a connected component");
+
+    // A hollow walled enclosure separates its interior component from the outside.
+    w.addBox(ox + 16.f, oz + 44.f, 4.0f, 0.5f);
+    w.addBox(ox + 16.f, oz + 52.f, 4.0f, 0.5f);
+    w.addBox(ox + 12.f, oz + 48.f, 0.5f, 4.0f);
+    w.addBox(ox + 20.f, oz + 48.f, 0.5f, 4.0f);
+    nav.build(w, streets);
+    expect(nav.walkable(16, 48), "walled enclosure centre is walkable");
+    expect(nav.component(16, 48) != nav.component(20, 20),
+           "walled enclosure has a distinct connected component");
+
+    NavPathfinder pf;
+    std::vector<Vec2> path;
+    expect(!pf.findPath(nav, nav.cellToWorld(20, 20), nav.cellToWorld(16, 48), path),
+           "cross-component goal rejected");
+    expect(pf.findPath(nav, nav.cellToWorld(25, 32), nav.cellToWorld(39, 32), path) && !path.empty(),
+           "path routes around the house box");
+    for (const Vec2& wp : path) {
+        int ix = 0, iz = 0;
+        expect(nav.worldToCell(wp.x, wp.y, ix, iz) && nav.walkable(ix, iz) && !w.blocked(wp.x, wp.y, 0.25f),
+               "waypoint is walkable and outside colliders");
+    }
+
+    if (fails) return 1;
+    std::printf("NAV SELFTEST PASS\n");
+    return 0;
+}
+
+int rigSelftest() {
+    using namespace ash;
+    int fails = 0;
+    auto expect = [&](bool ok, const char* what) {
+        if (!ok) { std::printf("FAIL rig: %s\n", what); ++fails; }
+    };
+
+    // Humanoid and beast part names map into the 16-slot palette without collisions between limbs.
+    expect(rigPartSlot("hips") == RIG_HIPS && rigPartSlot("body") == RIG_HIPS, "hips/body slot");
+    expect(rigPartSlot("torso") == RIG_TORSO && rigPartSlot("soft_L") == RIG_TORSO, "torso/soft slot");
+    expect(rigPartSlot("head") == RIG_HEAD && rigPartSlot("ear_L") == RIG_HEAD &&
+               rigPartSlot("beak") == RIG_HEAD,
+           "head/ear/beak slot");
+    expect(rigPartSlot("upperarm_L") == RIG_UPPERARM_L && rigPartSlot("legFL") == RIG_UPPERARM_L &&
+               rigPartSlot("wingL") == RIG_UPPERARM_L,
+           "left upper limb slot");
+    expect(rigPartSlot("forearm_L") == RIG_FOREARM_L && rigPartSlot("shinFL") == RIG_FOREARM_L, "left forearm/shinFL slot");
+    expect(rigPartSlot("hand_L") == RIG_HAND_L && rigPartSlot("footFL") == RIG_HAND_L, "left hand/footFL slot");
+    expect(rigPartSlot("thigh_R") == RIG_THIGH_R && rigPartSlot("legBR") == RIG_THIGH_R &&
+               rigPartSlot("legR") == RIG_THIGH_R,
+           "right hind/thigh slot");
+    expect(rigPartSlot("shin_R") == RIG_SHIN_R && rigPartSlot("shinBR") == RIG_SHIN_R, "right shin slot");
+    expect(rigPartSlot("foot_R") == RIG_FOOT_R && rigPartSlot("footBR") == RIG_FOOT_R, "right foot slot");
+    expect(rigPartSlot("tail") == RIG_EXTRA && rigPartSlot("tail_0") == RIG_EXTRA, "extra slot");
+
+    // Crow-like PakRig (body, head{parent body}, beak{parent head}, tail{parent body}) with distinct pivots:
+    // verify that a 30 deg local rotation on RIG_EXTRA and on RIG_HEAD moves a tail vertex around the tail
+    // pivot (not the beak pivot) and a beak vertex follows the head pivot.
+    {
+        PakRig crow;
+        crow.parts = {
+            {"body", -1, {0.f, 0.200f, 0.f}, -1, -1},
+            {"head", 0, {0.f, 0.250f, 0.095f}, -1, -1},
+            {"beak", 1, {0.f, 0.276f, 0.160f}, -1, -1},
+            {"tail", 0, {0.f, 0.196f, -0.120f}, -1, -1},
+        };
+        Mat4 loc[RIG_SLOTS];
+        for (int s = 0; s < RIG_SLOTS; ++s) loc[s] = Mat4::identity();
+        const float deg30 = 30.f * PI / 180.f;
+        loc[RIG_HEAD] = Mat4::rotX(deg30);
+        loc[RIG_EXTRA] = Mat4::rotX(-deg30);
+        Mat4 out[RIG_SLOTS];
+        evalRig(crow, loc, out);
+
+        const Vec3 tailRest{0.f, 0.189f, -0.187f};
+        const Vec3 tailGot = out[rigPartSlot("tail")].point(tailRest);
+        const Vec3 tailWant = (Mat4::translation(crow.parts[3].pivot) * Mat4::rotX(-deg30) *
+                               Mat4::translation(-crow.parts[3].pivot))
+                                  .point(tailRest);
+        const Vec3 tailWrongBeak = (Mat4::translation(crow.parts[2].pivot) * Mat4::rotX(-deg30) *
+                                    Mat4::translation(-crow.parts[2].pivot))
+                                       .point(tailRest);
+        expect( std::fabs(tailGot.x - tailWant.x) < 1e-3f &&
+                   std::fabs(tailGot.y - tailWant.y) < 1e-3f &&
+                   std::fabs(tailGot.z - tailWant.z) < 1e-3f,
+               "crow tail vertex rotates around tail pivot");
+        expect(length(tailGot - tailWrongBeak) > 0.14f,
+               "crow tail vertex does not rotate around beak pivot (~0.15 m offset)");
+
+        const Vec3 beakRest{0.f, 0.270f, 0.185f};
+        const Vec3 beakGot = out[rigPartSlot("beak")].point(beakRest);
+        const Vec3 beakWant = (Mat4::translation(crow.parts[1].pivot) * Mat4::rotX(deg30) *
+                               Mat4::translation(-crow.parts[1].pivot))
+                                  .point(beakRest);
+        expect(std::fabs(beakGot.x - beakWant.x) < 1e-3f &&
+                   std::fabs(beakGot.y - beakWant.y) < 1e-3f &&
+                   std::fabs(beakGot.z - beakWant.z) < 1e-3f,
+               "crow beak vertex follows head pivot");
+    }
+
+    // appendMesh with a PakRig writes each vertex's palette slot into Vertex::emis.
+    PakMesh pm;
+    pm.name = "rig_test";
+    for (int i = 0; i < 4; ++i) {
+        Vertex v{};
+        v.px = (float)i;
+        v.nz = 127;
+        pm.verts.push_back(v);
+    }
+    pm.idx = {0, 1, 2, 1, 2, 3};
+    PakRig rig;
+    rig.parts = {
+        {"hips", -1, {0, 0.9f, 0}, -1, -1},
+        {"thigh_L", 0, {0.1f, 0.85f, 0}, -1, -1},
+        {"shin_L", 1, {0.1f, 0.45f, 0}, -1, -1},
+        {"foot_L", 2, {0.1f, 0.08f, 0}, -1, -1},
+    };
+    rig.vertexPart = {0, 1, 2, 3};
+    MeshBuilder mb;
+    appendMesh(mb, pm, Mat4::identity(), {1, 1, 1}, 1.f, &rig);
+    expect(mb.verts.size() == 4, "appendMesh vertex count");
+    expect(mb.verts[0].emis == RIG_HIPS && mb.verts[1].emis == RIG_THIGH_L &&
+               mb.verts[2].emis == RIG_SHIN_L && mb.verts[3].emis == RIG_FOOT_L,
+           "appendMesh encodes rig slot in Vertex::emis");
+
+    if (fails) return 1;
+    std::printf("RIG SELFTEST PASS\n");
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -552,11 +709,13 @@ int main(int argc, char** argv) {
     int W = argc > 3 ? std::atoi(argv[2]) : 1280;
     int H = argc > 3 ? std::atoi(argv[3]) : 600;
 
-    // ASH_SELFTEST=1: the soft and cloth rigs and sims on synthetic rigs and meshes, before any GL
+    // ASH_SELFTEST=1: the soft, cloth, nav and rig systems on synthetic data, before any GL
     if (std::getenv("ASH_SELFTEST")) {
         const int a = softSelftest();
         const int b = clothSelftest();
-        return a || b ? 1 : 0;
+        const int c = navSelftest();
+        const int d = rigSelftest();
+        return a || b || c || d ? 1 : 0;
     }
 
     // ASH_WORLDTEST=1: the world generation contracts, before any GL (ASH_SEED is parsed far below,
@@ -597,8 +756,11 @@ int main(int argc, char** argv) {
     ash::Engine engine;
     engine.setQuality(argc > 4 ? std::atoi(argv[4]) : ash::QUALITY_BALANCED);
     // ASH_RENDER_SHORT=<px> draws the scene smaller and upscales it (ASH_UPSCALER: 0 bilinear, 1 SGSR);
-    // ASH_DYN_FPS=<fps> turns dynamic resolution on (ASH_DYN_MIN: its floor, percent)
-    if (std::getenv("ASH_RENDER_SHORT") || std::getenv("ASH_DYN_FPS") || std::getenv("ASH_FXAA")) {
+    // ASH_DYN_FPS=<fps> turns dynamic resolution on (ASH_DYN_MIN: its floor, percent); ASH_ANISO=<n>
+    // overrides the preset's anisotropic filtering (1: llvmpipe's aniso filter samples mip 0 as black for
+    // meshes whose UVs are a single texel, i.e. every vertex-coloured prop, weapon and animal)
+    if (std::getenv("ASH_RENDER_SHORT") || std::getenv("ASH_DYN_FPS") || std::getenv("ASH_FXAA") ||
+        std::getenv("ASH_ANISO")) {
         ash::Quality q = ash::Engine::qualityFor(argc > 4 ? std::atoi(argv[4]) : ash::QUALITY_BALANCED);
         auto env = [](const char* n, int d) { const char* v = std::getenv(n); return v ? std::atoi(v) : d; };
         q.renderShort = env("ASH_RENDER_SHORT", 0);
@@ -606,6 +768,7 @@ int main(int argc, char** argv) {
         q.dynFps = env("ASH_DYN_FPS", 0);
         q.dynMin = env("ASH_DYN_MIN", 65) / 100.f;
         q.fxaa = env("ASH_FXAA", 1) != 0;
+        q.anisotropy = (float)env("ASH_ANISO", (int)q.anisotropy);
         engine.setGraphics(q);
     }
     if (const char* dbg = std::getenv("ASH_DEBUG_FLAGS")) engine.setDebugFlags(std::atoi(dbg));
@@ -746,6 +909,248 @@ int main(int argc, char** argv) {
                     engine.info().c_str());
         eglTerminate(dpy);
         return 0;
+    }
+    if (const char* npcEnv = std::getenv("ASH_NPC")) {
+        const float secs = std::max(1.f, (float)std::atof(npcEnv));
+        const int totalFrames = (int)std::lround(secs * 60.f);
+        // Use the standard village street viewpoint so the screenshots look down the main road.
+        const float camX = spawn.x, camZ = spawn.z - 16.f;
+        const float camYaw = 0.3f, camPitch = -0.05f;
+        int fails = 0;
+        auto expect = [&](bool ok, const char* what) {
+            if (!ok) { std::printf("NPC FAIL: %s\n", what); ++fails; }
+        };
+
+        auto snap = [&](const std::string& tag) {
+            engine.renderNow();
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, msaaFbo);
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo);
+            glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFbo);
+            glFinish();
+            writePpm(out + "/" + tag + ".ppm", W, H);
+        };
+
+        engine.setSeed(seed + 1);
+        engine.setSeed(seed);
+        engine.teleport(camX, camZ);
+        engine.face(camYaw, camPitch);
+        engine.simulate(1, 1.f / 60.f);
+        snap("npc_0s");
+
+        for (int f = 1; f < totalFrames; ++f) {
+            engine.simulate(1, 1.f / 60.f);
+            if (f == 600) snap("npc_10s");
+        }
+        snap("npc_end");
+        const std::string rep1 = engine.npcReport();
+        std::printf("NPC report (%0.f s): %s\n%s\n", secs, rep1.c_str(), engine.frameStats().c_str());
+
+        // Parse report: "<key>|<tier>|<x>|<z>|<yaw>|<speed>|<moved>|<valid>|<comp>"
+        int fgCount = 0, movedCount = 0, invalidFg = 0;
+        float talkNpcX = spawn.x, talkNpcZ = spawn.z;
+        std::string talkKey;
+        size_t at = 0;
+        while (at < rep1.size()) {
+            size_t end = rep1.find(';', at);
+            std::string item = rep1.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            at = end == std::string::npos ? rep1.size() : end + 1;
+            char key[96], tier[16];
+            float x = 0, z = 0, yaw = 0, spd = 0, moved = 0;
+            int valid = 0, comp = 0;
+            if (std::sscanf(item.c_str(), "%95[^|]|%15[^|]|%f|%f|%f|%f|%f|%d|%d",
+                            key, tier, &x, &z, &yaw, &spd, &moved, &valid, &comp) != 9)
+                continue;
+            if (std::string(tier) == "fg") {
+                if (talkKey.empty()) {
+                    talkKey = key;
+                    talkNpcX = x;
+                    talkNpcZ = z;
+                }
+                ++fgCount;
+                if (moved > 1.0f) ++movedCount;
+                if (!valid || !std::isfinite(yaw)) ++invalidFg;
+            }
+        }
+        expect(fgCount > 0, "at least one foreground NPC in the village");
+        expect(movedCount > 0, "at least one foreground NPC moved > 1 m");
+        expect(invalidFg == 0, "no foreground NPC in a collider, water, or unwalkable cell");
+
+        // Streaming reconciliation: teleport 500 m away (unloads village chunks, ticks in background),
+        // then teleport back and verify everyone reconciles to a valid walkable position.
+        engine.teleport(camX + 500.f, camZ + 500.f);
+        for (int f = 0; f < 180; ++f) engine.simulate(1, 1.f / 60.f);
+        engine.teleport(camX, camZ);
+        engine.simulate(2, 1.f / 60.f);
+        const std::string repStream = engine.npcReport();
+        int invalidAfterStream = 0;
+        at = 0;
+        while (at < repStream.size()) {
+            size_t end = repStream.find(';', at);
+            std::string item = repStream.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            at = end == std::string::npos ? repStream.size() : end + 1;
+            char key[96], tier[16];
+            float x = 0, z = 0, yaw = 0, spd = 0, moved = 0;
+            int valid = 0, comp = 0;
+            if (std::sscanf(item.c_str(), "%95[^|]|%15[^|]|%f|%f|%f|%f|%f|%d|%d",
+                            key, tier, &x, &z, &yaw, &spd, &moved, &valid, &comp) == 9 &&
+                std::string(tier) == "fg") {
+                if (talkKey == key) {
+                    talkNpcX = x;
+                    talkNpcZ = z;
+                }
+                if (!valid) ++invalidAfterStream;
+            }
+        }
+        expect(invalidAfterStream == 0, "streaming unload/reload reconciles all foreground NPCs cleanly");
+
+        // Dialogue interaction regression: stand beside a villager, open dialogue, verify
+        // they freeze in place while talking and talkTarget resolves.
+        engine.teleport(talkNpcX + 1.2f, talkNpcZ + 1.2f);
+        engine.simulate(2, 1.f / 60.f);
+        expect(!engine.talkTarget().empty(), "talkTarget resolves when standing near a villager");
+        engine.setDialogueOpen(true);
+        engine.simulate(2, 1.f / 60.f);
+        auto posOf = [&](const std::string& wantKey) -> std::string {
+            const std::string all = engine.peopleNear(8.f);
+            const size_t p = all.find(wantKey + "|");
+            if (p == std::string::npos) return "";
+            const size_t e = all.find(';', p);
+            return all.substr(p, e == std::string::npos ? std::string::npos : e - p);
+        };
+        const std::string activeTalker = engine.talkTarget().substr(0, engine.talkTarget().find('|'));
+        const std::string beforeTalk = posOf(activeTalker);
+        for (int f = 0; f < 60; ++f) engine.simulate(1, 1.f / 60.f);
+        const std::string duringTalk = posOf(activeTalker);
+        engine.setDialogueOpen(false);
+        expect(!beforeTalk.empty() && beforeTalk == duringTalk, "active speaker freezes while dialogue is open");
+
+        // Determinism check: reset the seed and run the exact same simulation from scratch.
+        engine.setSeed(seed + 1);
+        engine.setSeed(seed);
+        engine.teleport(camX, camZ);
+        engine.face(camYaw, camPitch);
+        for (int f = 0; f < totalFrames; ++f) engine.simulate(1, 1.f / 60.f);
+        const std::string rep2 = engine.npcReport();
+        expect(rep1 == rep2, "two runs from the same seed produce identical final NPC states");
+
+        eglTerminate(dpy);
+        if (fails) return 1;
+        std::printf("NPC PASS (%d foreground, %d moved > 1 m)\n", fgCount, movedCount);
+        return 0;
+    }
+    if (const char* beastEnv = std::getenv("ASH_BEAST")) {
+        const float secs = std::max(5.f, (float)std::atof(beastEnv));
+        const int totalFrames = (int)std::lround(secs * 60.f);
+        int fails = 0;
+        auto expect = [&](bool ok, const char* what) {
+            if (!ok) { std::printf("BEAST FAIL: %s\n", what); ++fails; }
+        };
+
+        // Find a wilderness spot outside the spawn village with predators and prey nearby.
+        float wildX = spawn.x + 120.f, wildZ = spawn.z + 120.f;
+        int bestBeasts = 0;
+        for (int i = 0; i < 16; ++i) {
+            float a = i * (2.f * 3.14159265f / 16.f);
+            float tx = spawn.x + std::cos(a) * 160.f, tz = spawn.z + std::sin(a) * 160.f;
+            if (gen.waterDepth(tx, tz) > 0.1f) continue;
+            engine.teleport(tx, tz);
+            engine.simulate(2, 1.f / 60.f);
+            std::string rep = engine.beastReport();
+            int cnt = rep.empty() ? 0 : 1;
+            for (char ch : rep) if (ch == ';') ++cnt;
+            bool hasPred = rep.find("|wolf|") != std::string::npos || rep.find("|boar|") != std::string::npos;
+            if (hasPred && cnt > bestBeasts) {
+                bestBeasts = cnt;
+                wildX = tx;
+                wildZ = tz;
+            }
+        }
+
+        engine.setSeed(seed + 1);
+        engine.setSeed(seed);
+        engine.teleport(wildX, wildZ);
+        engine.simulate(1, 1.f / 60.f);
+        std::string rep0 = engine.beastReport();
+        std::printf("BEAST initial at (%.0f, %.0f): %s\n", wildX, wildZ, rep0.c_str());
+
+        bool sawHunt = false, sawFlee = false, sawAlertOrThreat = false, sawFeedOrDead = false;
+        float herbX = 0, herbZ = 0, wolfX = 0, wolfZ = 0;
+        std::string herbKey, wolfKey;
+
+        auto scanReport = [&](const std::string& rep) {
+            size_t at = 0;
+            while (at < rep.size()) {
+                size_t end = rep.find(';', at);
+                std::string item = rep.substr(at, end == std::string::npos ? std::string::npos : end - at);
+                at = end == std::string::npos ? rep.size() : end + 1;
+                char key[96], mesh[32], st[32];
+                float x = 0, z = 0, yaw = 0, spd = 0, hng = 0, stm = 0;
+                if (std::sscanf(item.c_str(), "%95[^|]|%31[^|]|%31[^|]|%f|%f|%f|%f|%f|%f",
+                                key, mesh, st, &x, &z, &yaw, &spd, &hng, &stm) != 9)
+                    continue;
+                std::string s(st), m(mesh);
+                if (s == "stalk" || s == "chase") sawHunt = true;
+                if (s == "flee") sawFlee = true;
+                if (s == "alert" || s == "threaten") sawAlertOrThreat = true;
+                if (s == "feed" || s == "dead") sawFeedOrDead = true;
+                if ((m == "deer" || m == "rabbit") && herbKey.empty()) {
+                    herbKey = key; herbX = x; herbZ = z;
+                }
+                if ((m == "wolf" || m == "boar") && wolfKey.empty()) {
+                    wolfKey = key; wolfX = x; wolfZ = z;
+                }
+            }
+        };
+
+        for (int f = 0; f < totalFrames; ++f) {
+            engine.simulate(1, 1.f / 60.f);
+            if (f % 15 == 0) scanReport(engine.beastReport());
+        }
+        std::string repSim = engine.beastReport();
+        scanReport(repSim);
+
+        // Test player herbivore fear (approaching a deer/rabbit triggers alert/flee)
+        if (!herbKey.empty()) {
+            engine.teleport(herbX + 5.f, herbZ);
+            engine.setMove(0, 1);
+            engine.setSprint(true);
+            for (int f = 0; f < 60; ++f) {
+                engine.simulate(1, 1.f / 60.f);
+                scanReport(engine.beastReport());
+            }
+            engine.setMove(0, 0);
+            engine.setSprint(false);
+        }
+
+        // Test carnivore/omnivore defense (standing within 6 m of a wolf/boar triggers threaten)
+        if (!wolfKey.empty()) {
+            engine.teleport(wolfX + 5.5f, wolfZ);
+            for (int f = 0; f < 60; ++f) {
+                engine.simulate(1, 1.f / 60.f);
+                scanReport(engine.beastReport());
+            }
+        }
+
+        expect(!repSim.empty(), "wildlife agents populated in wilderness chunks");
+        expect(sawHunt, "predators stalk or chase prey");
+        expect(sawFeedOrDead, "predators catch prey and feed on carcass");
+        expect(sawFlee, "herbivores flee from predators or player");
+        expect(sawAlertOrThreat, "beasts enter alert or carnivore threaten state");
+
+        // Determinism check: reset the seed and run the exact same wilderness simulation from scratch.
+        engine.setSeed(seed + 1);
+        engine.setSeed(seed);
+        engine.teleport(wildX, wildZ);
+        engine.simulate(1, 1.f / 60.f);
+        for (int f = 0; f < totalFrames; ++f) engine.simulate(1, 1.f / 60.f);
+        const std::string repDet = engine.beastReport();
+        expect(repSim == repDet, "two runs from the same seed produce identical beast food-chain states");
+
+        std::printf("BEAST PASS (hunt=%d flee=%d alert/threat=%d feed/dead=%d)\n%s\n",
+                    sawHunt, sawFlee, sawAlertOrThreat, sawFeedOrDead, repSim.c_str());
+        eglTerminate(dpy);
+        return fails ? 1 : 0;
     }
     if (const char* tail = std::getenv("ASH_TAIL")) {
         char mesh[64] = {};

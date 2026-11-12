@@ -400,7 +400,7 @@ void Audio::render(float* out, int frames, int rate) {
                 float tone = std::sin(cry_.phase) + 0.35f * std::sin(cry_.phase * 2.f);
                 float env = std::fmin(1.f, t / 0.06f) * (1.f - std::fmin(1.f, std::fmax(0.f, (t - 0.55f) / 0.55f)));
                 s = cry_.f.process(tone + white() * 0.25f, svfF(f, rate), 0.9f) * env * 0.35f;
-            } else {  // crow: rough, nasal caws 0.3 s apart
+            } else if (cry_.kind == 1) {  // crow: rough, nasal caws 0.3 s apart
                 float k = std::fmod(t, 0.34f);
                 int note = (int)(t / 0.34f);
                 if (note >= cry_.notes) cry_.t = -1;
@@ -409,6 +409,23 @@ void Audio::render(float* out, int frames, int rate) {
                 float saw = std::fmod(cry_.phase / kTau, 1.f) * 2.f - 1.f;
                 float env = k < 0.22f ? std::fmin(1.f, k / 0.02f) * (1.f - k / 0.22f) : 0.f;
                 s = cry_.f.process(saw + white() * 0.6f, svfF(1400.f, rate), 0.6f) * env * 0.5f;
+            } else if (cry_.kind == 2) {  // wolf: low guttural snarl/growl with rough subharmonic rumble
+                const float dur = 0.85f;
+                if (t > dur) cry_.t = -1;
+                float f = 105.f - 22.f * (t / dur) + 18.f * std::sin(t * kTau * 24.f);
+                cry_.phase += kTau * f * dt;
+                float saw = std::fmod(cry_.phase / kTau, 1.f) * 2.f - 1.f;
+                float sub = std::sin(cry_.phase * 0.5f);
+                float env = std::fmin(1.f, t / 0.05f) * (1.f - std::fmin(1.f, std::fmax(0.f, (t - 0.5f) / 0.35f)));
+                s = cry_.f.process(saw * 0.7f + sub * 0.5f + white() * 0.55f, svfF(380.f, rate), 0.75f) * env * 0.65f;
+            } else {  // boar: short low nasal grunt
+                const float dur = 0.42f;
+                if (t > dur) cry_.t = -1;
+                float f = 140.f - 45.f * (t / dur) + 12.f * std::sin(t * kTau * 32.f);
+                cry_.phase += kTau * f * dt;
+                float saw = std::fmod(cry_.phase / kTau, 1.f) * 2.f - 1.f;
+                float env = std::fmin(1.f, t / 0.03f) * std::exp(-t / 0.16f);
+                s = cry_.f.process(saw * 0.8f + white() * 0.5f, svfF(480.f, rate), 0.8f) * env * 0.6f;
             }
             cry_.lp += (s - cry_.lp) * 0.35f;  // distance takes the edge off
             s = cry_.lp * cry_.gain;

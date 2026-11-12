@@ -134,9 +134,14 @@ def build(only=None):
             mesh, _ = make()
             meshes.append(mesh)
             rigs[name] = rig.entry(mesh)
-            for m in lod.lods(mesh):
-                meshes.append(m)
-                rigs[m.name] = rig.entry(m)
+            # LODs only pay off above a few thousand triangles: below that the per-part decimation
+            # cannot reach the 36 % / 11 % aims (a limb of 60 triangles has nothing to give) and the
+            # engine draws the full mesh at every distance anyway. The CC0 conversions are ~1k tris,
+            # the procedural rabbit and crow ~2.6k, so they skip this like the small viewmodels do.
+            if mesh.tris() >= lod.LOD_MIN:
+                for m in lod.lods(mesh):
+                    meshes.append(m)
+                    rigs[m.name] = rig.entry(m)
             if "anime_white" not in layers:
                 o = anime._Out("tmp")
                 o.layer("anime_white", anime.flat("#ffffff"))

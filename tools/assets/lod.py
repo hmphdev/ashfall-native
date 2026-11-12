@@ -20,6 +20,7 @@ from models import _decimate
 LOD1 = dict(ratio=0.25, keep_below=1200)
 SHARE = {1: 0.36, 2: 0.11}  # what a shared-ratio LOD aims for (below the 40 % / 12 % caps)
 MIN_TRIS = 200  # smaller meshes get no LODs
+LOD_MIN = 4000  # ... and neither do meshes whose parts are too small to decimate to the aims
 KEEP = 24  # parts up to this many triangles are never decimated in a shared-ratio LOD
 
 

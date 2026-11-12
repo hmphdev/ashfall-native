@@ -87,6 +87,33 @@ struct PakRig {
     }
 };
 
+// Palette indices for rigid-part character and beast rigs (0..15), baked into Vertex::emis on rigged
+// characters (the character shader uses uSkin == 1, which folds emis out of lighting).
+// Secondary/child parts that share a slot with their parent (e.g. beak -> RIG_HEAD, ear_* -> RIG_HEAD,
+// soft_* -> RIG_TORSO) rely on evalRig() picking the canonical root part for each slot.
+enum RigSlot : uint8_t {
+    RIG_HIPS = 0,       // humanoids: hips + cloth_skirt/tabard | beasts: body
+    RIG_TORSO = 1,      // humanoids: torso + soft + cloth_coat/scarf
+    RIG_HEAD = 2,       // humanoids: head + cloth_hair + ear_* | beasts: head + beak
+    RIG_UPPERARM_L = 3, // humanoids: upperarm_L | beasts: legFL / wingL
+    RIG_FOREARM_L = 4,  // humanoids: forearm_L  | beasts: shinFL
+    RIG_HAND_L = 5,     // humanoids: hand_L     | beasts: footFL
+    RIG_UPPERARM_R = 6, // humanoids: upperarm_R | beasts: legFR / wingR
+    RIG_FOREARM_R = 7,  // humanoids: forearm_R  | beasts: shinFR
+    RIG_HAND_R = 8,     // humanoids: hand_R     | beasts: footFR
+    RIG_THIGH_L = 9,    // humanoids: thigh_L    | beasts: legBL / legL
+    RIG_SHIN_L = 10,    // humanoids: shin_L     | beasts: shinBL
+    RIG_FOOT_L = 11,    // humanoids: foot_L     | beasts: footBL
+    RIG_THIGH_R = 12,   // humanoids: thigh_R    | beasts: legBR / legR
+    RIG_SHIN_R = 13,    // humanoids: shin_R     | beasts: shinBR
+    RIG_FOOT_R = 14,    // humanoids: foot_R     | beasts: footBR
+    RIG_EXTRA = 15,     // humanoids: tail_*     | beasts: tail
+    RIG_SLOTS = 16
+};
+uint8_t rigPartSlot(const std::string& name);
+bool isRigSlotRoot(const std::string& name);
+void evalRig(const PakRig& rig, const Mat4 local[RIG_SLOTS], Mat4 out[RIG_SLOTS]);
+
 struct MeshPak {
     std::vector<PakMesh> meshes;
     std::unordered_map<std::string, int> index;
@@ -118,6 +145,8 @@ struct SkyData {
 };
 
 // Appends a pack mesh to a batch with a transform and an optional colour tint.
-void appendMesh(MeshBuilder& mb, const PakMesh& m, const Mat4& xf, Vec3 tint = {1, 1, 1}, float windScale = 1.f);
+// When `rig` is given, each vertex's rig palette slot (0..15) is written into Vertex::emis.
+void appendMesh(MeshBuilder& mb, const PakMesh& m, const Mat4& xf, Vec3 tint = {1, 1, 1}, float windScale = 1.f,
+                const PakRig* rig = nullptr);
 
 }  // namespace ash

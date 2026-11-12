@@ -134,6 +134,10 @@ public:
     float clothOffset(const std::string& key);
     // Headless perf (cloth.h): how many people's garments were stepped and skinned last frame.
     int clothSimmed() const { return clothSimmed_; }
+    // Headless debug (nav.h): foreground/background NPC agents and their validity ("<key>|<tier>|<x>|<z>|<yaw>|<speed>|<moved>|<valid>|<comp>" ';'-joined).
+    std::string npcReport();
+    // Headless debug (wildlife food chain): active beasts and their trophic states ("<key>|<mesh>|<state>|<x>|<z>|<yaw>|<speed>|<hunger>|<stamina>" ';'-joined).
+    std::string beastReport();
     void simulate(int frames, float dt);
     void renderNow();
     void setRenderTarget(GLuint fbo) { renderer_.setTarget(fbo); }
@@ -150,6 +154,7 @@ private:
     void updatePlayer(float dt);
     void updateMount(float dt);
     void updateNpc(float dt);
+    void updateBeasts(float dt);
     void updateGame(float dt);
     void updateAtmosphere(float dt, bool snap);
     static Mat4 idleSway(float t, float phase);
@@ -279,8 +284,58 @@ private:
     MeshBuilder mountMesh_;
     float placeTimer_ = 0;
     std::unordered_map<std::string, Vec3> heads_;  // per person key: smoothed head yaw (x), pitch (y), body turn (z)
-    struct Walker { float along = 0, dirX = 0, dirZ = 1, amp = 2, step = 0; int sign = 1; bool init = false; };
-    std::unordered_map<std::string, Walker> walkers_;  // per person key: patrol offset, frozen as you come close
+    std::unordered_map<std::string, float> walkBlend_;  // per person key: smoothed 0..1 walk gait weight
+    struct NpcAgent {
+        enum Tier : uint8_t { TIER_FOREGROUND = 0, TIER_BACKGROUND = 1 };
+        enum Activity : uint8_t { ACT_IDLE = 0, ACT_WALK = 1, ACT_BG_SPOT = 2 };
+        Vec3 pos{}, home{}, bgSpot{};
+        float yaw = 0.f, maxSpeed = 1.25f, speed = 0.f;
+        Vec2 goal{};
+        std::vector<Vec2> path;
+        size_t pathIndex = 0;
+        float walkPhase = 0.f;
+        float repathAt = 0.f, backoff = 2.f, idleUntil = 0.f, stuckT = 0.f, bgFlipAt = 0.f;
+        int32_t homeComp = 0;
+        Activity activity = ACT_IDLE;
+        Tier tier = TIER_FOREGROUND;
+        Rng rng{1};
+        bool init = false;
+    };
+    std::unordered_map<std::string, NpcAgent> npcAgents_;  // per person key: authoritative simulated state
+    NavPathfinder pathfinder_;
+    size_t pathCursor_ = 0;
+    float bgTickAcc_ = 0.f;
+    void reconcileChunkAgents(World& w);
+    struct BeastAgent {
+        enum Species : uint8_t { SP_RABBIT = 0, SP_CROW, SP_DEER, SP_BOAR, SP_WOLF, SP_HORSE };
+        enum State : uint8_t {
+            ST_GRAZE = 0,   // calm foraging / pecking / resting
+            ST_WANDER,      // strolling / flying between spots or to water
+            ST_ALERT,       // RDR2 beat: freezes, turns head toward noise/sight, decides
+            ST_STALK,       // predator creeps toward prey from outside its bolt cone
+            ST_CHASE,       // predator sprints after prey (stamina-limited)
+            ST_THREATEN,    // carnivore/omnivore stands ground, snarls/grunts or bluff-charges
+            ST_FLEE,        // bolts from predator or threatening player (crow takes flight)
+            ST_FEED,        // predator feeding or crow/boar scavenging at a carcass
+            ST_DEAD         // downed carcass on its side, attracts scavengers then sinks
+        };
+        Species species = SP_RABBIT;
+        State state = ST_GRAZE;
+        Vec3 pos{}, home{}, goal{};
+        float yaw = 0.f, lookYaw = 0.f;
+        float speed = 0.f, walkPhase = 0.f;
+        float hunger = 0.5f, stamina = 1.f, fear = 0.f;
+        float stateTimer = 0.f, senseTimer = 0.f, callCooldown = 0.f;
+        float flyHeight = 0.f;  // crow altitude above ground when flying
+        float deadTime = 0.f;   // seconds since killed
+        std::string targetKey;
+        Vec3 threatPos{};
+        Rng rng{1};
+        bool init = false;
+    };
+    std::unordered_map<std::string, BeastAgent> beastAgents_;
+    std::vector<Vec3> carcassSites_;  // active carcass locations for AmbientLife scavengers/raptors
+    void reconcileChunkBeasts(World& w);
     std::unordered_map<std::string, TailSim> tails_;  // per person key: their tail's rope
     std::unordered_map<std::string, SoftSim> softs_;  // per person key: their chest's handles
     std::unordered_map<std::string, ClothSim> cloths_;  // per person key: their garments' proxy

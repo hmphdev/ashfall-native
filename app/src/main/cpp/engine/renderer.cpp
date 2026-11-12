@@ -209,7 +209,10 @@ bool Renderer::buildLit(int debug) {
         GLuint p = lp.id;
         auto U = [&](const char* n) { return glGetUniformLocation(p, n); };
         lp.viewProj = U("uViewProj"); lp.model = U("uModel"); lp.model2 = U("uModel2");
-        lp.nrmMat = U("uNrmMat"); lp.nrmMat2 = U("uNrmMat2"); lp.skin = U("uSkin"); lp.breath = U("uBreath"); lp.fade = U("uFade"); lp.push = U("uPush");
+        lp.nrmMat = U("uNrmMat"); lp.nrmMat2 = U("uNrmMat2"); lp.skin = U("uSkin"); lp.breath = U("uBreath");
+        lp.rig = U("uRig[0]"); if (lp.rig < 0) lp.rig = U("uRig");
+        lp.rigOn = U("uRigOn");
+        lp.fade = U("uFade"); lp.push = U("uPush");
         lp.shadowVP = U("uShadowVP"); lp.time = U("uTime"); lp.cam = U("uCam");
         lp.sunDir = U("uSunDir"); lp.sunCol = U("uSunCol"); lp.hemiSky = U("uHemiSky");
         lp.hemiGround = U("uHemiGround"); lp.plPos = U("uPLPos"); lp.plCol = U("uPLCol");
@@ -482,11 +485,6 @@ void Renderer::setNearGrass(MeshBuilder& mb, std::vector<World::Cell>&& cells) {
 void Renderer::setMount(const MeshBuilder& mb) {
     freeBatch(mount_);
     if (!mb.idx.empty()) mount_ = uploadMesh(mb);
-    if (!mb.verts.empty()) {
-        const Vertex& v = mb.verts[0];
-        ASH_LOGI("mount vert0 p %.2f %.2f %.2f n %d %d %d %d col %d %d %d %d uv %.3f %.3f layer %d rough %d emis %d wind %d",
-                 v.px, v.py, v.pz, v.nx, v.ny, v.nz, v.nw, v.r, v.g, v.b, v.a, v.u, v.v, v.layer, v.rough, v.emis, v.wind);
-    }
 }
 
 void Renderer::freeChunk(ChunkGpu& c) {
@@ -565,7 +563,8 @@ void Renderer::renderShadows(Vec3 centre) {
     glEnable(GL_DEPTH_TEST);
     glDepthFunc(GL_LESS);
     glDepthMask(GL_TRUE);
-    glDisable(GL_CULL_FACE);
+    glEnable(GL_CULL_FACE);
+    glCullFace(GL_BACK);
     glDisable(GL_BLEND);
     glClear(GL_DEPTH_BUFFER_BIT);
     glEnable(GL_POLYGON_OFFSET_FILL);
@@ -585,6 +584,7 @@ void Renderer::renderShadows(Vec3 centre) {
             drawShadowCaster(shModel_, c.characters, Mat4::translation(p.pos) * Mat4::rotY(p.yaw), p.lod2First, p.lod2Count);
         }
     }
+    glDisable(GL_CULL_FACE);  // cutout foliage and clutter cards are two-sided
     otherProgram(shadowCutProg_);
     activeShadowModel_ = scModel_;
     glUniformMatrix4fv(scLightVP_, 1, GL_FALSE, lightVP_.m);
@@ -675,6 +675,7 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
     useLit(mode);
     // everyone is drawn "skinned": body matrix, head matrix (head weight) and local breathing
     setSkin(1);
+    bool shState = true;
     const ChunkGpu* cur = nullptr;
     for (const auto& p : f.people) {
         if (!cur || cur->w != p.chunk) {
@@ -687,11 +688,20 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
         const auto& wp = cur->w->people[p.index];
         if (outline && p.dist > kCharacterInkDistance) continue;
         if (!visible(wp.pos - Vec3{1.f, 0.f, 1.f}, wp.pos + Vec3{1.f, 2.2f, 1.f})) continue;
+        if (!outline) {
+            const bool charSh = p.dist - 1.5f <= kShadowCull;
+            if (charSh != shState) {
+                glUniform1i(lit_.shadowTaps, charSh ? quality_.shadowTaps : 0);
+                shState = charSh;
+            }
+        }
         float nm[9];
         p.head.normalMatrix(nm);
         glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, p.head.m);
         glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
         glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, p.breath.m);
+        if (lit_.rigOn >= 0) glUniform1i(lit_.rigOn, p.rigOn ? 1 : 0);
+        if (p.rigOn && lit_.rig >= 0) glUniformMatrix4fv(lit_.rig, 16, GL_FALSE, p.rig[0].m);
         // lighter versions further out: there the full one is mostly sub-pixel triangles
         // (engine picked the level, so a simulated tail or chest and the mesh it replaces always agree)
         // a living tail, chest or garment is drawn below from the streamed batch: leave the static ones
@@ -722,28 +732,31 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
         push(body + sSize + cSize, p.tail ? 0 : tSize);
         for (int k = 0; k < nspan; ++k) drawLit(cur->characters, p.body, mode, first + span[k][0], span[k][1]);
     }
+    if (!shState) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
     if (f.mount && mount_.count) {
-        // the horse is one rigid body: no head weight, no breathing, just its world matrix
+        // the horse is drawn in character mode with its own articulated rig matrices
         const Mat4 id = Mat4::identity();
         float nm[9];
-        id.normalMatrix(nm);
-        glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, id.m);
+        f.mountModel.normalMatrix(nm);
+        glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, f.mountModel.m);
         glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
         glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, id.m);
-        glFrontFace(GL_CW);  // TEST
+        if (lit_.rigOn >= 0) glUniform1i(lit_.rigOn, f.mountRigOn ? 1 : 0);
+        if (f.mountRigOn && lit_.rig >= 0) glUniformMatrix4fv(lit_.rig, 16, GL_FALSE, f.mountRig[0].m);
         drawLit(mount_, f.mountModel, mode);
-        glFrontFace(GL_CCW);
     }
     if (tails_.count) {
-        // already in world space: every matrix identity (no head weight, no breathing on the tail)
+        // already in world space: every matrix identity (no head weight, no breathing, no rig on the tail)
         const Mat4 id = Mat4::identity();
         float nm[9];
         id.normalMatrix(nm);
         glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, id.m);
         glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
         glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, id.m);
+        if (lit_.rigOn >= 0) glUniform1i(lit_.rigOn, 0);
         drawLit(tails_, id, mode);
     }
+    if (lit_.rigOn >= 0) glUniform1i(lit_.rigOn, 0);
     setSkin(0);
     setOutline(0.f);
 }
@@ -799,13 +812,19 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     }
     std::sort(cellOrder_.begin(), cellOrder_.end(),
               [](const auto& a, const auto& b) { return a.first < b.first; });
+    bool shState = shadowed;
     for (const auto& e : cellOrder_) {
+        const bool cellSh = shadowed && e.first <= kShadowCull;
+        if (cellSh != shState) {
+            glUniform1i(lit_.shadowTaps, cellSh ? quality_.shadowTaps : 0);
+            shState = cellSh;
+        }
         glDrawElements(GL_TRIANGLES, e.second->count, b.indexType,
                        (const void*)(intptr_t)(e.second->first * isz));
         draws_++;
         tris_ += e.second->count / 3;
     }
-    if (!shadowed) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
+    if (!shState) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
 }
 
 void Renderer::setTarget(GLuint fbo) {
@@ -1224,6 +1243,7 @@ void Renderer::render(const FrameParams& f) {
                 glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, id.m);
                 glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
                 glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, id.m);
+                if (lit_.rigOn >= 0) glUniform1i(lit_.rigOn, 0);
             };
             useLit(kCharMode);
             glUniform1i(lit_.shadowTaps, 0);  // no shadow pass in the lab: sample nothing

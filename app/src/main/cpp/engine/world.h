@@ -13,6 +13,7 @@
 #include "biome.h"
 #include "cloth.h"
 #include "mesh.h"
+#include "nav.h"
 #include "soft.h"
 #include "tail.h"
 #include "worldgen.h"
@@ -209,8 +210,10 @@ struct World {
     static void setCastOverride(const std::string& mesh);
     // Splits a batch's triangles into square cells so the renderer can frustum-cull them.
     static void sortCells(MeshBuilder& mb, std::vector<Cell>& cells, float cell);
+    const NavGrid& nav() const { return nav_; }
 
 private:
+    NavGrid nav_;
     void makeTerrain(BuildContext& c);
     // The dirt trails: seam-safe decal ribbons clipped to this chunk, junction discs and their
     // standing stones. Called for every chunk; far chunks draw only the stones (the decal pass

@@ -120,14 +120,17 @@ struct FrameParams {
     // tail / soft: their living tail / chest is in tailVerts (so the batch's static ones are left out)
     struct PersonPose {
         const World* chunk = nullptr; int index = 0; Mat4 body, head, breath;
+        Mat4 rig[16];
+        bool rigOn = false;
         bool tail = false, soft = false, cloth = false;
         int level = 0;      // characterLevel() of its distance, picked once so engine and renderer agree
         float dist = 0;     // metres from the camera
     };
     std::vector<PersonPose> people;
     // the player's horse: one mesh, drawn wherever it stands (it is not part of any chunk)
-    bool mount = false;
+    bool mount = false, mountRigOn = false;
     Mat4 mountModel;
+    Mat4 mountRig[16];
     // the living tails and chest regions of the people above, skinned this frame (world space)
     const std::vector<Vertex>* tailVerts = nullptr;
     const std::vector<uint32_t>* tailIdx = nullptr;
@@ -173,8 +176,8 @@ private:
     };
     struct LitProgram {
         GLuint id = 0;
-        GLint viewProj, model, model2, nrmMat, nrmMat2, skin, breath, fade, push, shadowVP, time, cam, sunDir, sunCol, hemiSky,
-            hemiGround, plPos, plCol, fogCol, fogSunCol, skySunDir, shadowTexel, mode, fxAlpha,
+        GLint viewProj, model, model2, nrmMat, nrmMat2, skin, breath, rig, rigOn, fade, push, shadowVP, time, cam, sunDir,
+            sunCol, hemiSky, hemiGround, plPos, plCol, fogCol, fogSunCol, skySunDir, shadowTexel, mode, fxAlpha,
             exposure, grade, invRes, tex, nrm, shadow, debug, shadowTaps, normalMap, terrain, terrainL, terrainT, haze,
             glowCol, toon, outline, weather;
     };

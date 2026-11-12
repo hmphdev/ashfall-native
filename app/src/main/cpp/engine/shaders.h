@@ -52,9 +52,13 @@ uniform mediump mat3 uNrmMat2;
 #ifdef FIXED_SKIN
 #define uSkin FIXED_SKIN
 #else
-uniform int uSkin;            // 1: aPrm.w is a head weight blending uModel -> uModel2 (no wind)
+uniform int uSkin;            // 1: character program (rig palette + head weight + breathing)
 #endif
 uniform highp mat4 uBreath;   // skinned characters: local-space breathing, weighted by aCol.a (upper body)
+#if defined(FIXED_SKIN) && FIXED_SKIN == 1
+uniform highp mat4 uRig[16];  // local-space rigid-part transforms, indexed by aPrm.y (0..15)
+uniform highp int uRigOn;     // 1: apply uRig[part] before uBreath and uModel/uModel2
+#endif
 uniform highp mat4 uShadowVP;
 uniform highp float uTime;
 uniform highp vec3 uCam;
@@ -96,9 +100,18 @@ void main() {
     mediump float wind = aPrm.w;
     if (uSkin == 1) {
         highp vec4 lp = vec4(aPos, 1.0);
+        mediump vec3 ln = aNrm.xyz;
+#if defined(FIXED_SKIN) && FIXED_SKIN == 1
+        if (uRigOn == 1) {
+            int rIdx = clamp(int(floor(aPrm.z * 255.0 + 0.5)), 0, 15);
+            highp mat4 R = uRig[rIdx];
+            lp = R * lp;
+            ln = mat3(R) * ln;
+        }
+#endif
         lp.xyz = mix(lp.xyz, (uBreath * lp).xyz, aCol.a);
         wp = mix(uModel * lp, uModel2 * lp, wind);
-        n = normalize(mix(uNrmMat * aNrm.xyz, uNrmMat2 * aNrm.xyz, wind));
+        n = normalize(mix(uNrmMat * ln, uNrmMat2 * ln, wind));
         wind = 0.0;
     } else {
         wp = uModel * vec4(aPos, 1.0);
@@ -146,7 +159,7 @@ void main() {
     vC = vec4(n, floor(aPrm.x * 255.0 + 0.5));
     // sRGB -> linear (gamma 2 approximation); characters' alpha is a body weight, not metalness
     vCol = vec4(aCol.rgb * aCol.rgb, uSkin == 1 ? 0.0 : aCol.a);
-    vPrm = vec3(aPrm.yz, wind);
+    vPrm = vec3(aPrm.y, uSkin == 1 ? 0.0 : aPrm.z, wind);
     // A blade is 1-3 px wide, so per-fragment lighting is detail nobody can see, paid at fill rate.
     // The sun and hemisphere terms only need the vertex normal; shadows are one fetch per vertex.
 #if FIXED_BLADE
@@ -155,13 +168,16 @@ void main() {
         mediump vec3 V = normalize(uCam - wp.xyz);
         mediump float ndl = dot(N, uSunDir);
         mediump float cel = smoothstep(-0.47, -0.38, ndl) * (0.45 + 0.3 * clamp(ndl, 0.0, 1.0));
-        mediump float sh = 1.0;
-        if (uShadowTaps > 0) sh = texture(uShadow, shadowCoord);
-        sh = mix(sh, smoothstep(0.35, 0.65, sh), uToon);
-        mediump vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5) + uSunCol * (cel * sh);
         mediump float back = max(dot(-V, uSunDir), 0.0);
         back *= back;
         back *= back;
+        mediump float sh = 1.0;
+        if (uShadowTaps > 0 && (cel > 0.0 || back > 0.0) &&
+            shadowCoord.x > 0.0 && shadowCoord.x < 1.0 &&
+            shadowCoord.y > 0.0 && shadowCoord.y < 1.0 && shadowCoord.z < 1.0)
+            sh = texture(uShadow, shadowCoord);
+        sh = mix(sh, smoothstep(0.35, 0.65, sh), uToon);
+        mediump vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5) + uSunCol * (cel * sh);
         Ld += uSunCol * (back * 0.3 * sh);
         vBlade = aCol.rgb * aCol.rgb * Ld * 0.31830989;  // 1/pi
     }
@@ -463,16 +479,20 @@ void main() {
 
         vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
         vec3 Ls = vec3(0.0);
-        float sh = (uDebug & 256) != 0 ? 1.0 : mix(shadowAt(vShadow), 1.0, smoothstep(uHaze.z, uHaze.w, float(dist)));
         float ndl = dot(N, uSunDir);
         float wrap = foliage > 0.0 ? 0.45 : 0.0;
         float lambert = clamp((ndl + wrap) / (1.0 + wrap), 0.0, 1.0);
         // cel: a hard (slightly soft) terminator and two-tone shadows instead of a smooth falloff
         // (keeps roughly the energy of the smooth falloff: the lit side is flat, not brighter)
         float cel = smoothstep(-0.02 - wrap, 0.07 - wrap, ndl) * (0.45 + 0.3 * clamp(ndl, 0.0, 1.0));
+        float sunLit = mix(lambert, cel, uToon);
+        float shFade = smoothstep(uHaze.z, uHaze.w, float(dist));
+        float sh = ((uDebug & 256) != 0 || shFade >= 1.0 || (sunLit <= 0.0 && foliage <= 0.0))
+                       ? 1.0
+                       : mix(shadowAt(vShadow), 1.0, shFade);
         float shc = mix(sh, smoothstep(0.35, 0.65, sh), uToon);
         Ld *= mix(vec3(1.0), vec3(0.92, 0.86, 1.04), uToon);  // anime shadows lean cool/violet
-        Ld += uSunCol * (mix(lambert, cel, uToon) * shc);
+        Ld += uSunCol * (sunLit * shc);
         if (spec && ndl > 0.0) Ls += uSunCol * (specGGX(N, V, uSunDir, rough, f0) * (ndl * sh));
         if (foliage > 0.0) {
             float back = max(dot(-V, uSunDir), 0.0);

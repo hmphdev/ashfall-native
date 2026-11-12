@@ -31,8 +31,9 @@ class AmbientLife {
 public:
     void build(const World& w, const std::string& biome, uint32_t seed);
     // Appends this frame's specks to `points` and creature triangles (three vertices each) to `tris`.
+    // `carcasses` are world-space sites where circling crows gather and soaring raptors may stoop.
     void update(float dt, float t, Vec3 cam, float camYaw, const World& w, float rain, std::vector<PointVertex>& points,
-                std::vector<LineVertex>& tris, AmbientEvents& ev);
+                std::vector<LineVertex>& tris, AmbientEvents& ev, const std::vector<Vec3>* carcasses = nullptr);
 
 private:
     enum class Fly { Circle, Soar, Dart, Bat };
@@ -41,6 +42,8 @@ private:
         Vec3 centre, from, to;
         float radius = 10, speed = 0.5f, phase = 0, height = 12, span = 0.2f, flap = 9, rank = 0;
         float t = 0, dur = 2, rest = 0;  // darting birds: flight progress and perch time
+        float stoopT = -1;               // soaring raptors: stoop dive progress (-1 = normal soaring)
+        Vec3 stoopTarget{0, 0, 0};
         uint8_t r = 30, g = 30, b = 34;
     };
     struct Bug {  // butterflies and dragonflies
