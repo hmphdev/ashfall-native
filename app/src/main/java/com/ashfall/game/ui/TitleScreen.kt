@@ -146,7 +146,7 @@ fun TitleScreen(
                                 onClick = onGraphics,
                             )
                             GroupSeparator()
-                            GroupControlRow("Sound", "Wind, water and fire") {
+                            GroupControlRow("Sound", note = "Wind, water and fire") {
                                 Toggle(sound, onToggleSound)
                             }
                             GroupSeparator()

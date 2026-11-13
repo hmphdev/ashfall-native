@@ -245,8 +245,8 @@ fun HudButton(glyph: String, label: String, modifier: Modifier = Modifier,
         ) {
             BasicText(
                 glyph,
-                style = if (accent) Ash.prominent.copy(fontSize = 17.sp) else Ash.caption,
-                textAlign = TextAlign.Center,
+                style = if (accent) Ash.prominent.copy(fontSize = 17.sp)
+                else Ash.caption.copy(textAlign = TextAlign.Center),
             )
         }
     }

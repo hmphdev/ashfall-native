@@ -89,7 +89,7 @@ fun PauseMenu(s: MenuState, a: MenuActions) {
         Group {
             GroupRow("Weather", value = s.weather.label(), note = "How often the sky turns", chevron = true, onClick = a.weather)
             GroupSeparator()
-            GroupControlRow("Sound", "Wind, water and fire") { Toggle(s.sound, a.sound) }
+            GroupControlRow("Sound", note = "Wind, water and fire") { Toggle(s.sound, a.sound) }
         }
 
         SectionHeader("GRAPHICS")
@@ -102,7 +102,7 @@ fun PauseMenu(s: MenuState, a: MenuActions) {
                 onClick = a.graphics,
             )
             GroupSeparator()
-            GroupControlRow("FPS counter", "Shown on the HUD") { Toggle(s.showFps, a.fps) }
+            GroupControlRow("FPS counter", note = "Shown on the HUD") { Toggle(s.showFps, a.fps) }
             GroupSeparator()
             GroupRow("Perf report", value = "Run", note = "Cycles effects off to see what they cost", chevron = true, onClick = a.perfReport)
         }
