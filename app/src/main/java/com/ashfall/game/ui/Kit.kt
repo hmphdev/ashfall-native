@@ -20,6 +20,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -256,126 +257,114 @@ fun HudButton(glyph: String, label: String, modifier: Modifier = Modifier,
 // ---------------------------------------------------------------------------------------------
 
 /**
- * A rounded card of rows. Separators are drawn between the rows rather than being children of them,
- * so a row never has to know whether it's first or last.
+ * A rounded card of rows, the way the Settings app does it. [content] is the rows themselves:
+ * [GroupRow], [GroupSeparator] and [GroupCustom], in order.
  */
 @Composable
-fun Group(modifier: Modifier = Modifier, content: GroupScope.() -> Unit) {
+fun Group(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier
             .fillMaxWidth()
             .clip(Ash.card)
             .background(Ash.PanelHigh)
             .border(1.dp, Ash.Hairline, Ash.card),
-    ) {
-        GroupScopeImpl().content()
-    }
+        content = content,
+    )
 }
 
-interface GroupScope {
-    /** A row with a label, an optional value and an optional chevron. */
-    @Composable
-    fun row(
-        label: String,
-        value: String? = null,
-        note: String? = null,
-        enabled: Boolean = true,
-        chevron: Boolean = false,
-        leading: (@Composable () -> Unit)? = null,
-        trailing: (@Composable () -> Unit)? = null,
-        onClick: (() -> Unit)? = null,
-    )
-
-    /** A row whose trailing side is a control: a toggle, a segmented choice, a custom slot. */
-    @Composable
-    fun controlRow(
-        label: String,
-        note: String? = null,
-        enabled: Boolean = true,
-        trailing: @Composable () -> Unit,
-    )
-
-    /** Anything at all, full width, with the group's own padding. */
-    @Composable
-    fun custom(content: @Composable () -> Unit)
-
-    /** The hairline between two rows. */
-    @Composable
-    fun separator()
-
-    /** Empty space inside the group. */
-    @Composable
-    fun gap(height: Dp = 12.dp)
-}
-
-private class GroupScopeImpl : GroupScope {
-    override fun row(
-        label: String, value: String?, note: String?, enabled: Boolean, chevron: Boolean,
-        leading: (@Composable () -> Unit)?, trailing: (@Composable () -> Unit)?, onClick: (() -> Unit)?,
-    ) {
-        val click = onClick
-        val body = @Composable {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (leading != null) {
-                    leading()
-                    Spacer(Modifier.width(14.dp))
-                }
-                Column(Modifier.weight(1f)) {
-                    BasicText(label, style = Ash.action.copy(color = if (enabled) Ash.Paper else Ash.Faint))
-                    if (note != null) BasicText(note, style = Ash.footnote, maxLines = 2)
-                }
-                if (value != null) {
-                    Spacer(Modifier.width(10.dp))
-                    BasicText(
-                        value,
-                        style = if (enabled) Ash.chip.copy(color = Ash.Accent) else Ash.footnote,
-                        maxLines = 1,
-                    )
-                }
-                if (trailing != null) {
-                    Spacer(Modifier.width(10.dp))
-                    trailing()
-                } else if (chevron && click != null) {
-                    Spacer(Modifier.width(6.dp))
-                    BasicText("›", style = Ash.chip.copy(color = Ash.Faint, fontSize = 17.sp))
-                }
-            }
-        }
-        if (click != null) {
-            Pressable(onClick = click, modifier = Modifier.fillMaxWidth(), enabled = enabled, haptic = false) { body() }
-        } else body()
-    }
-
-    override fun controlRow(label: String, note: String?, enabled: Boolean, trailing: @Composable () -> Unit) {
+/**
+ * One row in a [Group]: a label, an optional value, an optional note, and an optional chevron.
+ * [onClick] makes the whole row pressable.
+ */
+@Composable
+fun GroupRow(
+    label: String,
+    value: String? = null,
+    note: String? = null,
+    enabled: Boolean = true,
+    chevron: Boolean = false,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val body = @Composable {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (leading != null) {
+                leading()
+                Spacer(Modifier.width(14.dp))
+            }
             Column(Modifier.weight(1f)) {
                 BasicText(label, style = Ash.action.copy(color = if (enabled) Ash.Paper else Ash.Faint))
-                if (note != null) BasicText(note, style = Ash.footnote, maxLines = 3)
+                if (note != null) BasicText(note, style = Ash.footnote, maxLines = 2)
             }
-            Spacer(Modifier.width(12.dp))
-            trailing()
+            if (value != null) {
+                Spacer(Modifier.width(10.dp))
+                BasicText(
+                    value,
+                    style = if (enabled) Ash.chip.copy(color = Ash.Accent) else Ash.footnote,
+                    maxLines = 1,
+                )
+            }
+            if (trailing != null) {
+                Spacer(Modifier.width(10.dp))
+                trailing()
+            } else if (chevron && onClick != null) {
+                Spacer(Modifier.width(6.dp))
+                BasicText("›", style = Ash.chip.copy(color = Ash.Faint, fontSize = 17.sp))
+            }
         }
     }
-
-    override fun custom(content: @Composable () -> Unit) {
-        Box(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) { content() }
+    if (onClick != null) {
+        Pressable(onClick = onClick, modifier = modifier.fillMaxWidth(), enabled = enabled, haptic = false) { body() }
+    } else {
+        Box(modifier.fillMaxWidth()) { body() }
     }
+}
 
-    override fun separator() {
-        Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp).background(Ash.Hairline))
+/** A row whose trailing side is a control: a toggle, a segmented choice, a custom slot. */
+@Composable
+fun GroupControlRow(
+    label: String,
+    note: String? = null,
+    enabled: Boolean = true,
+    trailing: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            BasicText(label, style = Ash.action.copy(color = if (enabled) Ash.Paper else Ash.Faint))
+            if (note != null) BasicText(note, style = Ash.footnote, maxLines = 3)
+        }
+        Spacer(Modifier.width(12.dp))
+        trailing()
     }
+}
 
-    override fun gap(height: Dp) {
-        Spacer(Modifier.height(height))
-    }
+/** Anything at all, full width, with a group row's own padding. */
+@Composable
+fun GroupCustom(content: @Composable () -> Unit, modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) { content() }
+}
+
+/** The hairline between two rows. */
+@Composable
+fun GroupSeparator(modifier: Modifier = Modifier) {
+    Box(modifier.fillMaxWidth().padding(start = 16.dp).height(1.dp).background(Ash.Hairline))
+}
+
+/** Empty space inside a group. */
+@Composable
+fun GroupGap(height: Dp = 12.dp, modifier: Modifier = Modifier) {
+    Spacer(modifier.height(height))
 }
 
 /** The small caps label above a group: "JOURNEY", "WORLD". */

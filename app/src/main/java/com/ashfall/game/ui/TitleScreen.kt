@@ -138,27 +138,27 @@ fun TitleScreen(
                     if (ready) {
                         SectionHeader("SETTINGS")
                         Group(Modifier.widthIn(max = 430.dp)) {
-                            row(
+                            GroupRow(
                                 "Graphics",
                                 value = quality.label,
                                 note = "Resolution, shadows, grass distance and what they cost",
                                 chevron = true,
                                 onClick = onGraphics,
                             )
-                            separator()
-                            controlRow("Sound", "Wind, water and fire") {
+                            GroupSeparator()
+                            GroupControlRow("Sound", "Wind, water and fire") {
                                 Toggle(sound, onToggleSound)
                             }
-                            separator()
-                            row(
+                            GroupSeparator()
+                            GroupRow(
                                 "Weather",
                                 value = weather.label(),
                                 note = "How often the sky turns",
                                 chevron = true,
                                 onClick = onWeather,
                             )
-                            separator()
-                            row(
+                            GroupSeparator()
+                            GroupRow(
                                 "AI providers",
                                 value = aiLabel,
                                 note = "How people talk. Keys stay on this phone.",

@@ -80,38 +80,38 @@ fun PauseMenu(s: MenuState, a: MenuActions) {
     MenuSheet(title = "Paused", onClose = a.resume, action = { Chip("Resume", accent = true, onClick = a.resume) }) {
         SectionHeader("JOURNEY")
         Group {
-            row("Story", value = s.storyTitle ?: "—", note = s.journal.replace("\n", "  ·  "))
-            separator()
-            row("World map", value = "Open", chevron = true, onClick = a.map)
+            GroupRow("Story", value = s.storyTitle ?: "—", note = s.journal.replace("\n", "  ·  "))
+            GroupSeparator()
+            GroupRow("World map", value = "Open", chevron = true, onClick = a.map)
         }
 
         SectionHeader("WORLD")
         Group {
-            row("Weather", value = s.weather.label(), note = "How often the sky turns", chevron = true, onClick = a.weather)
-            separator()
-            controlRow("Sound", "Wind, water and fire") { Toggle(s.sound, a.sound) }
+            GroupRow("Weather", value = s.weather.label(), note = "How often the sky turns", chevron = true, onClick = a.weather)
+            GroupSeparator()
+            GroupControlRow("Sound", "Wind, water and fire") { Toggle(s.sound, a.sound) }
         }
 
         SectionHeader("GRAPHICS")
         Group {
-            row(
+            GroupRow(
                 "Graphics",
                 value = s.graphics,
                 note = "Resolution, shadows, grass distance",
                 chevron = true,
                 onClick = a.graphics,
             )
-            separator()
-            controlRow("FPS counter", "Shown on the HUD") { Toggle(s.showFps, a.fps) }
-            separator()
-            row("Perf report", value = "Run", note = "Cycles effects off to see what they cost", chevron = true, onClick = a.perfReport)
+            GroupSeparator()
+            GroupControlRow("FPS counter", "Shown on the HUD") { Toggle(s.showFps, a.fps) }
+            GroupSeparator()
+            GroupRow("Perf report", value = "Run", note = "Cycles effects off to see what they cost", chevron = true, onClick = a.perfReport)
         }
 
         SectionHeader("STORY")
         Group {
-            row("AI providers", value = s.aiLabel, note = "How people talk. Keys stay on this phone.", chevron = true, onClick = a.ai)
-            separator()
-            row(
+            GroupRow("AI providers", value = s.aiLabel, note = "How people talk. Keys stay on this phone.", chevron = true, onClick = a.ai)
+            GroupSeparator()
+            GroupRow(
                 if (confirmNew) "Tap again to erase this story" else "New story, new world",
                 note = if (confirmNew) "Everyone you've met and found goes with it" else (s.storyTitle ?: "—"),
                 onClick = { if (confirmNew) a.newStory() else confirmNew = true },
@@ -142,13 +142,13 @@ fun GraphicsMenu(g: GraphicsSettings, screenShort: Int, fps: Int, gpuMs: Float, 
             add(if (upscaling) "${drawn}p → ${screenShort}p ${if (g.engineUpscales(screenShort)) "SGSR" else "bilinear"}" else "${drawn}p native")
         }
         Group {
-            custom {
+            GroupCustom {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BasicText(parts.joinToString("   ·   "), style = Ash.stat.copy(color = Ash.Accent))
                 }
             }
-            separator()
-            custom {
+            GroupSeparator()
+            GroupCustom {
                 BasicText(
                     "Changes apply right away. GPU time is the number to watch: under 16.7 ms holds 60 fps, under 33 ms holds 30.",
                     style = Ash.chip,
@@ -301,7 +301,7 @@ fun AiSettings(config: LlmConfig, router: LlmRouter, onChange: (LlmConfig) -> Un
             val id = p.kind.id
             val expanded = open == id
             Group(Modifier.padding(vertical = 4.dp)) {
-                custom {
+                GroupCustom {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BasicText(
                             if (p.enabled) "●" else "○",
@@ -327,8 +327,8 @@ fun AiSettings(config: LlmConfig, router: LlmRouter, onChange: (LlmConfig) -> Un
                     }
                 }
                 if (expanded) {
-                    separator()
-                    custom {
+                    GroupSeparator()
+                    GroupCustom {
                         Column {
                             if (p.kind.needsKey) Field("API key", p.apiKey, onTyping, secret = true) { onChange(config.with(p.copy(apiKey = it.trim(), touched = true))) }
                             Field("Model", p.model, onTyping) { onChange(config.with(p.copy(model = it.trim(), touched = true))) }
