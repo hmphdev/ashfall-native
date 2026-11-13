@@ -279,6 +279,7 @@ fun Group(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
 @Composable
 fun GroupRow(
     label: String,
+    modifier: Modifier = Modifier,
     value: String? = null,
     note: String? = null,
     enabled: Boolean = true,
@@ -286,7 +287,6 @@ fun GroupRow(
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
     val body = @Composable {
         Row(
@@ -331,10 +331,10 @@ fun GroupRow(
 @Composable
 fun GroupControlRow(
     label: String,
+    modifier: Modifier = Modifier,
     note: String? = null,
     enabled: Boolean = true,
     trailing: @Composable () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     Row(
         modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
@@ -351,7 +351,7 @@ fun GroupControlRow(
 
 /** Anything at all, full width, with a group row's own padding. */
 @Composable
-fun GroupCustom(content: @Composable () -> Unit, modifier: Modifier = Modifier) {
+fun GroupCustom(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Box(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 13.dp)) { content() }
 }
 
