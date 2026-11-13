@@ -17,6 +17,17 @@ namespace {
 const float kEye = 1.68f;
 const float kWalkSpeed = 2.75f;
 const float kSprintSpeed = 5.9f;
+// The walk's stride length in metres, per half cycle (one foot's step): the phase advances by
+// ground distance divided by this, so cadence tracks speed instead of skating behind it. A half
+// cycle is PI radians of phase, so the advance is (PI / stride) rad per metre.
+const float kWalkStride = 1.20f;    // m of ground per step (half a cycle) for the player
+const float kNpcStride = 0.655f;    // ...and for a townsfolk, who strolls
+const float kHorseStride = 1.06f;   // m of ground per hoofbeat cycle (4 beats: a quarter of 2*PI)
+// The stance foot travels this fraction of a stride through character space while the body carries
+// it (52% of the cycle is stance), and the shipping 28-degree pose moves it 0.538 m - so a pose
+// built for a 1.0 m stride. Scaling the leg amplitude by stride * kFootTravelPerStride keeps the
+// planted foot where it landed at any pace, which is what stops the feet skating.
+const float kFootTravelPerStride = 0.538f / 1.0f;
 const int kRing = 4;              // chunks kept loaded around you in each direction (9 x 9)
 // Box distances for chunk detail. Within kFullLod everything is built in full. Out to kNearLod the
 // chunk keeps all its houses, people and clutter, but the houses are made of simple primitives
@@ -217,6 +228,7 @@ void Engine::resetWorld() {
     }
     heads_.clear();
     walkBlend_.clear();
+    paceBlend_.clear();
     npcAgents_.clear();
     beastAgents_.clear();
     carcassSites_.clear();
@@ -975,8 +987,10 @@ void Engine::updatePlayer(float dt) {
     }
     float speed = std::hypot(player_.vx, player_.vz);
     bool moving = speed > 0.15f;
-    // longer strides when running: the cadence rises slower than the speed
-    if (moving) walkPhase_ += dt * 7.2f * std::pow(speed / kWalkSpeed, 0.6f) * (1.f - 0.5f * swim_);
+    // Phase by ground distance, not by a time curve: a step is a fixed length of ground, so the
+    // cadence tracks the speed at every pace (the old pow(speed, 0.6) curve left the feet skating
+    // whenever you sped up, because the stride's amplitude never grew with it).
+    if (moving) walkPhase_ += speed * dt * (PI / kWalkStride) * (1.f - 0.5f * swim_);
 
     // colliders of the chunks around you
     forNear(4.f, [&](const World& w) {
@@ -1206,6 +1220,25 @@ void Engine::updateGame(float dt) {
             for (auto& e : embers_) e.life = e.maxLife = 0;
         }
     }
+    // Approximate nearby canopy from loaded foliage cell bounds, for the rustling-leaves bed.
+    canopyTimer_ -= dt;
+    if (canopyTimer_ <= 0) {
+        canopyTimer_ = 0.5f;
+        float over = 0, total = 0;
+        const Vec3 c = camPos_;
+        forNear(26.f, [&](const World& w) {
+            for (const auto& cell : w.foliageCells) {
+                const float cx = (cell.lo.x + cell.hi.x) * 0.5f, cz = (cell.lo.z + cell.hi.z) * 0.5f;
+                if (std::hypot(cx - c.x, cz - c.z) > 26.f) continue;
+                total += 1.f;
+                if (cell.lo.y > c.y - 1.f) over += 1.f;  // foliage overhead, not underfoot
+            }
+        });
+        const float cover = total > 0.f ? over / total : 0.f;
+        // A few low cards should not read as a wood.
+        canopy_ = clampf(cover * cover * 3.f, 0.f, 1.f);
+    }
+
     // the ember shrines: walk into one to take its ember
     const float px = player_.x, pz = player_.z;
     forNear(4.f, [&](const World& w) {
@@ -1631,7 +1664,7 @@ void Engine::updateNpc(float dt) {
         const float actualStep = std::hypot(nx - x0, nz - z0);
         ag.pos = {nx, w.height(nx, nz), nz};
         ag.speed = dt > 1e-5f ? actualStep / dt : 0.f;
-        ag.walkPhase += actualStep * 4.8f;
+        ag.walkPhase += actualStep * (PI / kNpcStride);
         if (actualStep > 1e-4f) {
             const float wantYaw = std::atan2(nx - x0, nz - z0);
             ag.yaw = lerpAngle(ag.yaw, wantYaw, 1.f - std::exp(-8.f * dt));
@@ -2538,8 +2571,9 @@ void Engine::updateAudio(float dt) {
     p.crickets.store(prof.crickets * (1.f - rain) * (night ? 1.f : 0.35f));
     p.drone.store(prof.drone);
     p.rain.store(snow ? 0.f : rain);
-    // leaves: the wind through the foliage, quiet in the rain (wet leaves don't rustle) and at night
-    p.leaves.store(prof.leaves * (1.f - 0.85f * rain) * (0.45f + 0.55f * p.wind.load()) * (night ? 0.6f : 1.f));
+    // Leaves quieten in rain and at night; nearby canopy scales the ambient bed.
+    p.leaves.store(prof.leaves * canopy_ * (1.f - 0.85f * rain) * (0.45f + 0.55f * p.wind.load()) *
+                   (night ? 0.6f : 1.f));
     // the night: frogs on wet ground, owls in the trees, bats overhead
     p.night.store(night ? 1.f : 0.f);
     p.frogs.store(night && wx_.wet > 0.25f ? 0.5f * wx_.wet : 0.f);
@@ -2571,7 +2605,8 @@ void Engine::updateAudio(float dt) {
     p.space.store(b && b->id == "wastes" ? 0.18f : (crowdNear_ > 0.2f ? 0.22f : 0.35f));
     // submerged: everything muffles and narrows, and the bubbles come up past your ears
     p.under.store(swim_ > 0.5f ? 1.f : 0.f);
-    float master = soundOn_.load() ? 4.5f : 0.f;
+    // Leave headroom when multiple ambient beds and one-shots play together.
+    float master = soundOn_.load() ? 1.6f : 0.f;
     if (b && b->id == "wastes") master *= 0.62f;  // the drone needs less level than the green country
     if (swim_ > 0.5f) master *= 0.7f;
     p.master.store(master);
@@ -2593,7 +2628,9 @@ void Engine::updateAudio(float dt) {
     // the horse: a hoofbeat every quarter of its stride, a little stutter in the gait
     if (riding_) {
         const float speed = std::hypot(player_.vx, player_.vz);
-        float stride = 2.6f * std::pow(std::fmax(speed, 0.1f) / kWalkSpeed, 0.6f);
+        // A hoofbeat every quarter of a stride, and the stride itself is ground distance now, so
+        // the beats land with the hooves at any pace (the old pow curve left them drifting at speed).
+        const float stride = std::fmax(speed, 0.1f) / (0.5f * PI / kHorseStride);
         int beat = (int)std::floor(stride * 4.f);
         if (beat != lastHoof_) {
             lastHoof_ = beat;
@@ -3080,20 +3117,43 @@ FrameParams Engine::frameParams() {
                 }
             }
             // Walk cycle from the authoritative NpcAgent simulation (smoothly blended via walkBlend_[p.key]).
+            // A step is a fixed length of ground, so the pose is a function of speed as well as phase:
+            // the leg amplitude scales with the stride, which is what keeps the stance foot planted
+            // (no skating), and the run blend takes the amplitude further and opens the arms.
             float rawW = 0.f;
+            float pace = 0.f;  // 0 strolling .. 1 hurrying: how far past a stroll they are going
             float wp = p.phase;
             auto agIt = npcAgents_.find(p.key);
             if (agIt != npcAgents_.end()) {
                 const NpcAgent& ag = agIt->second;
                 wp = ag.walkPhase;
-                if (ag.speed > 0.05f) rawW = clampf(ag.speed / std::max(ag.maxSpeed, 0.1f), 0.f, 1.f);
+                if (ag.speed > 0.05f) {
+                    rawW = clampf(ag.speed / std::max(ag.maxSpeed, 0.1f), 0.f, 1.f);
+                    // the townsfolk stroll at maxSpeed; anything past it is a hurry (they only ever
+                    // hurry when fleeing, which is the one time a bigger stride is right)
+                    pace = clampf((ag.speed - ag.maxSpeed) / std::max(ag.maxSpeed, 0.1f), 0.f, 1.f);
+                }
             }
             float& wb = walkBlend_[p.key];
             wb = lerpf(wb, rawW, 1.f - std::exp(-10.f * pdt));
+            // pace is smoothed on its own, slower, so a jog that lasts a beat still reads as one
+            float& pb = paceBlend_[p.key];
+            pb = lerpf(pb, pace, 1.f - std::exp(-6.f * pdt));
             const bool walking = wb > 0.05f;
-            const float walkLift = wb * std::fabs(std::sin(wp)) * 0.028f;
-            const float walkRoll = wb * std::sin(wp) * 0.018f;
-            const float walkLean = wb * 0.04f;
+            // The stance foot is planted for ~52% of the cycle, so it travels stride*0.52 m through
+            // character space while the body carries it. The shipping pose (28 degrees of thigh swing)
+            // moves it 0.538 m, which is exactly a 1.0 m stride - the pose was tuned for one speed.
+            // So the amplitude is scaled by the stride against that reference: a short step gets a
+            // short swing, a long one a long one, and the foot stays where it landed instead of
+            // skating across the ground. wb gates it, so an idle pose is untouched.
+            const float stride = lerpf(kNpcStride, kNpcStride * 1.55f, pb);
+            const float amp = wb * stride * kFootTravelPerStride;
+            const float liftA = wb * (1.f + 0.35f * pb);
+            const float rollA = wb * (1.f + 0.5f * pb);
+            const float leanA = wb * (1.f + 1.1f * pb);
+            const float walkLift = std::fabs(std::sin(wp)) * 0.028f * liftA;
+            const float walkRoll = std::sin(wp) * 0.018f * rollA;
+            const float walkLean = 0.04f * leanA;
             {
                 // the one you're talking to turns their body towards you; close by, anyone gives a small turn
                 float want = std::atan2(dx, dz) - p.yaw;
@@ -3150,9 +3210,12 @@ FrameParams Engine::frameParams() {
             o.level = characterLevel(d);
             const bool far = o.level == 1;
             // Articulated humanoid rig pose (walk cycle + relaxed idle/talking gesture).
-            // Hips and torso stay identity when cloth or soft is present so their body-space anchors match;
-            // on bandit_4 (whose tabard shares a few vertices with thigh_L/R), leg swing gates off while
-            // the cloth sim is live.
+            // Hips and torso swing with the stride. The cloth, chest and tail sims never read them -
+            // their anchors are body.point(mix(rest, breath*rest, w)), which is the same transform
+            // whatever the rig does, and the tail is the one part that wants the hips' rotation
+            // (engine.cpp passes o.rig[RIG_HIPS] as its parent, and its comment says so) - so the
+            // freeze that used to sit here was guarding nothing. Only bandit_4's tabard, which shares
+            // a few vertices with thigh_L/R, still gates its legs off while the cloth sim is live.
             const float wRig = wb;
             const float idleRig = 1.f - wb;
             if (mRig && (wRig > 1e-3f || idleRig > 1e-3f)) {
@@ -3160,17 +3223,23 @@ FrameParams Engine::frameParams() {
                 Mat4 loc[16];
                 for (int s = 0; s < 16; ++s) loc[s] = Mat4::identity();
                 const float s = std::sin(wp), c = std::cos(wp);
-                if (!p.cloth && !p.soft) {
-                    loc[RIG_HIPS] = Mat4::rotY(s * 5.f * wRig * D);
-                    loc[RIG_TORSO] = Mat4::rotY(-s * 8.f * wRig * D) * Mat4::rotX(3.f * wRig * D);
-                }
+                // the counter-rotation grows with the pace: a stroll barely twists, a run swings.
+                // wRig gates it: at rest the hips and torso are exactly identity, so the idle pose
+                // is unchanged (and the chest's anchors stay where the static mesh puts them).
+                const float twist = lerpf(1.f, 1.7f, pb) * amp * wRig;
+                loc[RIG_HIPS] = Mat4::rotY(s * 5.f * twist * D);
+                loc[RIG_TORSO] = Mat4::rotY(-s * 8.f * twist * D) * Mat4::rotX(3.f * twist * D);
                 const float legW = (p.cloth && p.mesh == "bandit_4" && d < kClothSimDistance) ? 0.f : wRig;
                 if (legW > 1e-3f) {
-                    // Legs: opposite thigh swing, knee bend on lift/carry, ankle flex
-                    const float thL = -s * 28.f * legW * D;
-                    const float thR = s * 28.f * legW * D;
-                    const float shL = (12.f + 28.f * std::max(0.f, c)) * legW * D;
-                    const float shR = (12.f + 28.f * std::max(0.f, -c)) * legW * D;
+                    // Legs: opposite thigh swing, knee bend on lift/carry, ankle flex. The swing is
+                    // `amp`, so a step's length on the ground matches the stride that produced it.
+                    const float A = 28.f * amp;
+                    const float kB = (12.f + 14.f * pb) * amp;   // the standing knee bend, more at a run
+                    const float kA = (28.f + 12.f * pb) * amp;   // ...and how much it folds on the carry
+                    const float thL = -s * A * legW * D;
+                    const float thR = s * A * legW * D;
+                    const float shL = (kB + kA * std::max(0.f, c)) * legW * D;
+                    const float shR = (kB + kA * std::max(0.f, -c)) * legW * D;
                     const float ftL = (-8.f * c + 6.f * s) * legW * D;
                     const float ftR = (8.f * c - 6.f * s) * legW * D;
                     loc[RIG_THIGH_L] = Mat4::rotX(thL);
@@ -3183,10 +3252,14 @@ FrameParams Engine::frameParams() {
                 // Arms: counter-swing opposite the legs + relaxed idle elbow bend + conversational gesture when talking
                 const float idleArm = (0.5f + 0.5f * std::sin(t * 1.1f + p.phase)) * idleRig;
                 const float talkGest = talking ? (0.5f + 0.5f * std::sin(t * 2.4f + p.phase)) * idleRig : 0.f;
-                const float uaL = (s * 24.f * wRig - 3.f * idleArm - 8.f * talkGest) * D;
-                const float uaR = (-s * 24.f * wRig - 3.f * idleArm - 14.f * talkGest) * D;
-                const float faL = ((-14.f - 14.f * std::max(0.f, -s)) * wRig - (8.f + 4.f * idleArm) * idleRig - 18.f * talkGest) * D;
-                const float faR = ((-14.f - 14.f * std::max(0.f, s)) * wRig - (8.f + 4.f * idleArm) * idleRig - 26.f * talkGest) * D;
+                // the swing is scaled by amp like the legs, so a step and the arm that drives it
+                // agree; a run swings the arms further and bends the elbows more
+                const float armA = 24.f * amp * (1.f + 1.1f * pb);
+                const float elbowA = 14.f * amp + 16.f * pb * wRig;
+                const float uaL = (s * armA * wRig - 3.f * idleArm - 8.f * talkGest) * D;
+                const float uaR = (-s * armA * wRig - 3.f * idleArm - 14.f * talkGest) * D;
+                const float faL = ((-elbowA - elbowA * std::max(0.f, -s)) * wRig - (8.f + 4.f * idleArm) * idleRig - 18.f * talkGest) * D;
+                const float faR = ((-elbowA - elbowA * std::max(0.f, s)) * wRig - (8.f + 4.f * idleArm) * idleRig - 26.f * talkGest) * D;
                 loc[RIG_UPPERARM_L] = Mat4::rotX(uaL);
                 loc[RIG_FOREARM_L] = Mat4::rotX(faL);
                 loc[RIG_UPPERARM_R] = Mat4::rotX(uaR);
@@ -3258,6 +3331,7 @@ FrameParams Engine::frameParams() {
     msCloth_ = msCloth_ * 0.9f + clothMs * 0.1f;
     if (heads_.size() > 512) heads_.clear();
     if (walkBlend_.size() > 512) walkBlend_.clear();
+    if (paceBlend_.size() > 512) paceBlend_.clear();
     if (tails_.size() > 256) tails_.clear();
     if (softs_.size() > 256) softs_.clear();
     if (cloths_.size() > 256) cloths_.clear();

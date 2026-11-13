@@ -293,6 +293,7 @@ private:
     float placeTimer_ = 0;
     std::unordered_map<std::string, Vec3> heads_;  // per person key: smoothed head yaw (x), pitch (y), body turn (z)
     std::unordered_map<std::string, float> walkBlend_;  // per person key: smoothed 0..1 walk gait weight
+    std::unordered_map<std::string, float> paceBlend_;   // per person key: smoothed 0..1 stroll..run
     struct NpcAgent {
         enum Tier : uint8_t { TIER_FOREGROUND = 0, TIER_BACKGROUND = 1 };
         enum Activity : uint8_t { ACT_IDLE = 0, ACT_WALK = 1, ACT_BG_SPOT = 2 };
@@ -391,6 +392,7 @@ private:
     // weather (GL thread): rain = current intensity, target = where it's heading; wet lags behind
     struct { float rain = 0, target = 0, timer = 30, wet = 0, flash = 0, flashTimer = 10, flashT = 0; } wx_;
     float waterNear_ = 0, waterTimer_ = 0;
+    float canopy_ = 0, canopyTimer_ = 0;  // 0 open ground .. 1 under a closed canopy (the leaves' bed)
     std::vector<PointVertex> points_;
     Rng rng_{777};
 

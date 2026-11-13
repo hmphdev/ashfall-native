@@ -137,7 +137,7 @@ private:
     // thunder
     float thunderT_ = -1, thunderGain_ = 1, thunderLp_ = 0, thunderLp2_ = 0, rollPh_ = 0;
     // leaves: gusts of broad rustling noise, two clumps (near and far) for a little width
-    float leafPh_[2] = {0, 0}, leafGust_[2] = {0, 0}, leafTimer_[2] = {0, 0};
+    float leafPh_[2] = {0, 0}, leafGust_[2] = {0, 0}, leafTimer_[2] = {0, 0}, leafAge_[2] = {0, 0};
     Svf leafBand_[2];
     // ocean: a slow swell under randomly spaced breaking waves
     float swellPh_ = 0, swellAm_ = 0.5f, waveTimer_ = 2.f, swellLp_ = 0, swellLp2_ = 0;

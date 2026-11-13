@@ -255,10 +255,13 @@ void Audio::render(float* out, int frames, int rate) {
                 if (leafTimer_[c] <= 0) {
                     leafTimer_[c] = 1.2f + 3.5f * uni() / std::fmax(sLeaves_, 0.2f);
                     leafGust_[c] = 0.5f + 0.5f * uni();
+                    leafAge_[c] = 0;  // the gust starts here: age it from zero, not from a constant
                 }
-                // the gust rises, wobbles and falls; the wobble is the leaves themselves
-                float env = std::fmin(1.f, (1.2f + 3.5f - leafTimer_[c]) * 2.f) *
-                            std::exp(-std::fmax(0.f, (1.2f + 3.5f - leafTimer_[c]) - 0.5f) / 1.6f);
+                leafAge_[c] += dt;
+                // Age from the actual start: the random interval can exceed 4.7 s, so using a
+                // fixed interval minus the remaining time produces a negative, amplified envelope.
+                const float age = leafAge_[c];
+                float env = std::fmin(1.f, age * 2.f) * std::exp(-std::fmax(0.f, age - 0.5f) / 1.6f);
                 leafPh_[c] += dt * (5.f + 4.f * leafGust_[c]);
                 float wob = 0.55f + 0.45f * std::sin(leafPh_[c] * 3.1f) * std::sin(leafPh_[c] * 1.7f + c);
                 float f = svfF(1800.f + 2400.f * leafGust_[c], rate);

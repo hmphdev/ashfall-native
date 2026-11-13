@@ -887,6 +887,28 @@ int audioSelftest() {
     };
     for (const auto& b : beds) bed(b.name, b.secs, b.set);
 
+    // A long rustle interval used to produce a negative envelope, amplifying one channel.
+    {
+        const int n = probe(8.f, [](Audio::Params& p) {
+            p.master.store(1.f);
+            p.space.store(0.f);
+            p.leaves.store(0.55f);
+        });
+        double energy[2] = {}, peak = 0;
+        bool finite = true;
+        for (int i = 0; i < n; ++i) {
+            for (int c = 0; c < 2; ++c) {
+                const float sample = pcm[(size_t)i * 2 + c];
+                finite = finite && std::isfinite(sample);
+                energy[c] += (double)sample * sample;
+                peak = std::max(peak, (double)std::fabs(sample));
+            }
+        }
+        expect(finite, "leaves remain finite");
+        expect(peak < 0.2, "leaves gusts stay bounded");
+        expect(energy[0] < 9 * energy[1] && energy[1] < 9 * energy[0], "leaves are not dominated by one channel");
+    }
+
     // ---- the one-shots: trigger one, then check it sounded and stopped
     struct Shot { const char* name; float secs; void (*set)(Audio::Params&); };
     const Shot shots[] = {
