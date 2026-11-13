@@ -22,8 +22,8 @@ struct World;
 struct AmbientEvents {
     int plops = 0;            // fish leaving or hitting the water
     float plopGain = 0, plopPan = 0.5f;
-    int cries = 0;            // a raptor's scream or a crow's caw
-    int cryKind = 0;          // 0 hawk, 1 crow
+    int cries = 0;            // a raptor's scream, a crow's caw or a night call
+    int cryKind = 0;          // 0 hawk, 1 crow, 7 owl, 8 frog, 9 bat
     float cryGain = 0, cryPan = 0.5f;
 };
 
@@ -32,8 +32,9 @@ public:
     void build(const World& w, const std::string& biome, uint32_t seed);
     // Appends this frame's specks to `points` and creature triangles (three vertices each) to `tris`.
     // `carcasses` are world-space sites where circling crows gather and soaring raptors may stoop.
-    void update(float dt, float t, Vec3 cam, float camYaw, const World& w, float rain, std::vector<PointVertex>& points,
-                std::vector<LineVertex>& tris, AmbientEvents& ev, const std::vector<Vec3>* carcasses = nullptr);
+    void update(float dt, float t, Vec3 cam, float camYaw, const World& w, float rain, float night,
+                std::vector<PointVertex>& points, std::vector<LineVertex>& tris, AmbientEvents& ev,
+                const std::vector<Vec3>* carcasses = nullptr);
 
 private:
     enum class Fly { Circle, Soar, Dart, Bat };
@@ -71,14 +72,17 @@ private:
     struct Ring { Vec3 p; float t = -1; };
     Ring rings_[4];
     int ringNext_ = 0;
-    float fishChance_ = 0, leafRate_ = 0;
+    float fishChance_ = 0, leafRate_ = 0, nightChance_ = 0;
+    bool wetGround_ = false, hasTrees_ = false;
     uint8_t pollenR_ = 255, pollenG_ = 255, pollenB_ = 240;
     Vec3 leafLo_{0.3f, 0.5f, 0.2f}, leafHi_{0.9f, 0.6f, 0.2f};
     Vec3 tint_{1, 1, 1};
+    float nightTimer_ = 6.f;  // seconds until the next night call
 
     void tri(std::vector<LineVertex>& out, Vec3 a, Vec3 b, Vec3 c, uint8_t r, uint8_t g, uint8_t bl, uint8_t al);
     void drawBird(std::vector<LineVertex>& out, Vec3 p, Vec3 fwd, float span, float flapAngle, const Bird& b);
     bool findWater(const World& w, Vec3 cam, float rMin, float rMax, Vec3& out);
+    bool findNearGround(const World& w, Vec3 cam, float rMin, float rMax, Vec3& out);
 };
 
 }  // namespace ash

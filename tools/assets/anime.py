@@ -1543,11 +1543,13 @@ RECIPES = {
                  height=1.01, head=0.97, arm_down=66, elbow=34, tilt=-3, turn=8,
                  iris="slit", ears=True, tail=0.55, fur="#eceff4", fur_tip="#a8b2c2", ear_inner="#dcbcc8",
                  morph={"Fcl_EYE_Natural": 0.5, "Fcl_MTH_Fun": 0.1}, face=dict(blush=0.35, seed=43)),
-    # quiet catboy: charcoal hair, ears and tail, teal slits, near-black coat with teal piping, half-lidded
+    # quiet catboy: charcoal hair, ears and tail, teal slits, near-black coat with teal piping, half-lidded.
+    # A charcoal tail with no stripes crushes to black under the toon ramp, so his coat is a soft ash
+    # grey with darker bands and a lighter tip, which keeps the shingles and the silhouette readable.
     "ren": dict(base="seed", skin="#efd3c0", eyes="#36b4aa", hair="#38383e", top="#2a2d33", bottom="#23252a",
                 shoes="#1a1a1c", tie="#2f8a84", trim="#5fbab2", shirt="#d6d8da", height=1.03, head=0.98, arm_down=78,
-                tilt=-4, turn=-6, highlight=False, iris="slit", ears=True, tail=0.62, fur="#3a3a40",
-                fur_tip="#222226", ear_inner="#8a6c72", morph={"eye_zitome": 0.35}),
+                tilt=-4, turn=-6, highlight=False, iris="slit", ears=True, tail=0.62, fur="#4c4c55",
+                tabby="#2a2a30", fur_tip="#7a7a86", ear_inner="#8a6c72", morph={"eye_zitome": 0.35}),
     # travelling catboy: brown tabby ears and tail, green slits, dusty olive coat under a long sand-coloured
     # travel surcoat, easy smile
     "sora": dict(base="seed", skin="#e2b48e", eyes="#5ea84a", hair="#7a5232", top="#6e6444", bottom="#4a3e30",

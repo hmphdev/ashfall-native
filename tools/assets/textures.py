@@ -317,6 +317,38 @@ def hair_layer():
     return Layer("hair", rgb, alpha, n, cutout=True)
 
 
+def fur_layer():
+    """Animal fur (the catfolk tails): fine strands running along V, in clumps that read as separate locks
+    when the mesh wraps it around a tube. Roughness is high (fur is matte); the normal bends the toon
+    terminator along the strands so a flat vertex-coloured tube still catches light like fur, and the
+    shingled tufts' silhouette does the rest (catfolk.py). Grey-ish mid value: vertex colour does the
+    tinting, this only supplies the streak structure."""
+    rng = np.random.default_rng(17)
+    # strand direction: a few degrees of jitter, so the strands are not ruler-straight
+    ang = resize((rng.random((S // 2, S)) - 0.5).astype(np.float32), S, S)
+    yy, xx = np.mgrid[0:S, 0:S]
+    vv = (yy + ang * S * 0.35 + rng.random((S, S)) * 2.0) / S
+    # clumps: broad lobes with a hard-ish boundary, the fur's locks seen up close
+    lobes = np.zeros((S, S), np.float32)
+    for oct_, amp in ((3, 0.5), (7, 0.3), (14, 0.2)):
+        g = resize(rng.random((oct_, oct_)).astype(np.float32), S, S)
+        lobes += amp * g
+    clump = np.clip((lobes - 0.45) / 0.25, 0, 1)
+    # fine strand striping: many thin bright lines with dark gaps between them
+    strand_ph = (vv * 26 + lobes * 5) * math.pi
+    strand = 0.5 + 0.5 * np.cos(strand_ph)
+    strand = strand ** 1.6
+    fine = resize(rng.random((S // 4, S // 4)).astype(np.float32), S, S)
+    tone = 0.62 + 0.30 * clump + 0.22 * strand + 0.14 * (fine - 0.5)
+    rgb = np.clip(np.stack([tone * 1.02, tone, tone * 0.96], -1), 0, 1)
+    rough = np.clip(0.92 - 0.10 * clump - 0.05 * strand, 0.75, 1.0)
+    # normal: the strands tilt along their own direction (a groove down each one)
+    n = np.zeros((S, S, 2), np.float32)
+    n[..., 0] = (np.clip(np.gradient(strand, axis=1) * 6, -1, 1) * 0.7).astype(np.float32)
+    n[..., 1] = (np.clip(np.gradient(tone, axis=0) * 6, -1, 1) * 0.7).astype(np.float32)
+    return Layer("fur", rgb, rough.astype(np.float32), n)
+
+
 def eye_layer():
     """Eyeball texture for a sphere mapped with u = longitude, v = latitude; the iris is at v=0 (front)."""
     yy, xx = np.mgrid[0:S, 0:S] / S

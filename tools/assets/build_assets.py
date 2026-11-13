@@ -89,7 +89,7 @@ def build(only=None):
     meshes = []
 
     print("textures")
-    for l in (T.flat_layer(), T.soft_layer(), T.hair_layer(), T.eye_layer(), T.glow_cracks_layer()):
+    for l in (T.flat_layer(), T.soft_layer(), T.hair_layer(), T.fur_layer(), T.eye_layer(), T.glow_cracks_layer()):
         layers[l.name] = l
     layers.update(stylized_surfaces.surface_layers())
     layers.update(biome_surfaces.biome_layers())

@@ -12,6 +12,13 @@
 // Sides are told by the pivot's x sign, so any part name with a `soft` field works: two handles, one
 // per side.
 //
+// The sim (soft.cpp) is a *deforming* region, not a sliding rigid patch. Each side carries two masses
+// on springs: the pole (near the pivot, the part that is attached) and the free lower edge, which
+// lags it. Their offsets are combined per vertex by a directional blend that follows the body's own
+// axes, so a drop stretches the cross-section along the free edge and compresses it across, the two
+// sides can go out of phase, and the shading is rebuilt from the displaced neighbourhood so a fold
+// actually reads. The weights stay baked; only the displacement they carry is new.
+//
 // As with the tail (tail.h), the region's triangles are cut out of the static character batch and
 // redrawn from the sim: moveSoftLast moves them to the end of a person's index range, just before
 // the tail's - soft is gated at 12 m, the tail at 40 m, so a cut composed from the end stays correct
@@ -26,6 +33,7 @@
 namespace ash {
 
 constexpr float kSoftSimDistance = 12.f;  // metres: beyond, the chest is the static one in the mesh
+constexpr float kSoftFade = 1.5f;         // the last metres before the gate blend the deformation out
 
 struct SoftRig {
     struct Side { Vec3 pivot; float radius = 0; float soft = 0.5f; };
@@ -48,28 +56,40 @@ struct SoftRig {
 uint32_t moveSoftLast(std::vector<uint32_t>& idx, uint32_t first, uint32_t count, uint32_t base,
                       const PakRig& rig);
 
-// The live chest: each side is one point mass (its handle) on a spring towards its anchor - where
-// the pivot sits this frame, breathing included, exactly where the static mesh would draw it - so a
-// walk, a turn or a bob arrives late and settles; its own weight sags it a little, and the anchor's
-// acceleration drags it along (the tail's rootVel idea, smoothed so a snapped transform is not a
-// shove). The skin rides along: every vertex takes its handle's offset from the anchor, rotated
-// into the body's frame, times its baked weight - zero at the support boundary, so the region hands
-// back to the static mesh exactly and the seam never shows. Appended to the tail's dynamic batch.
+// The live chest: each side carries two masses, the pole (near the pivot) and the free lower edge,
+// each a damped spring towards where the body carries it (the anchor: the pivot this frame, breathing
+// included, exactly where the static mesh would draw it). The pole follows the body's motion; the
+// edge is a slower spring aimed at the pole's *displaced* position, so it lags, swings further and
+// goes out of phase with the other side. Weight sags both, and the anchor's acceleration (smoothed,
+// so a snapped transform is not a shove) drags them along, like the tail's rootVel idea.
+//
+// skin() combines them into a deformation instead of a rigid translation: a vertex takes a blend of
+// the two offsets that its baked weight and its height on the side choose, then that displacement is
+// split along the body's axes - along the offset it compresses the cross-section, across it the skin
+// stretches, which is what makes a drop read as squish rather than slide. Normals are rebuilt from
+// the displaced neighbourhood (the tail's frame idiom), so a crease shades; the result hands back to
+// the static mesh exactly at the support boundary, and the last kSoftFade metres fade the whole
+// deformation out before the 12 m gate. Appended to the tail's dynamic batch.
 struct SoftSim {
-    Vec3 pos[2], vel[2];        // handle point masses, world space
-    Vec3 lastAnchor[2];         // the anchors at the last substep, for the anchor's velocity
-    Vec3 lastAnchorVel[2];      // the anchor's last smoothed velocity, for its acceleration (inertia)
+    Vec3 pos[2][2], vel[2][2];  // [side][0] the pole, [side][1] the free lower edge, world space
+    Vec3 lastAnchor[2][2];      // the anchors at the last substep, for the anchor's velocity
+    Vec3 lastAnchorVel[2][2];   // the anchor's last smoothed velocity, for its acceleration (inertia)
     bool live = false;
     float acc = 0, lastT = -1;
 
     // Advances to time t (seconds) at fixed 60 Hz substeps; body/breath are this frame's pose.
     void step(const SoftRig& rig, const Mat4& body, const Mat4& breath, float t);
-    // Appends the skinned region (world space) of skin `which` (0 full, 1 lod) to verts/idx.
-    void skin(const SoftRig& rig, const Mat4& body, const Mat4& breath, int which,
+    // Appends the skinned region (world space) of skin `which` (0 full, 1 lod) to verts/idx, with
+    // the deformation faded by `fade` (1 live, 0 the authored rest pose: the gate hand-back).
+    void skin(const SoftRig& rig, const Mat4& body, const Mat4& breath, int which, float fade,
               std::vector<Vertex>& verts, std::vector<uint32_t>& idx) const;
 
+    // The farthest either handle has travelled from its own anchor this step, in metres (headless
+    // film and the seam check read it; 0 when nothing is live).
+    float maxOffset() const;
+
 private:
-    void substep(const SoftRig& rig, const Vec3 anchor[2]);  // one 1/60 s tick of both handles
+    void substep(const SoftRig& rig, const Vec3 anchor[2][2]);  // one 1/60 s tick of all four masses
 };
 
 }  // namespace ash

@@ -84,6 +84,10 @@ jobs:
         run: |
           mkdir -p out
           ASH_ASSETS=app/src/main/assets ASH_SELFTEST=1 build/headless/headless out
+      - name: audio selftest
+        run: |
+          mkdir -p out
+          ASH_ASSETS=app/src/main/assets ASH_AUDIOTEST=1 build/headless/headless out
       - name: soft-chest film (GIF)
         run: |
           ASH_ASSETS=app/src/main/assets ASH_SOFT=mara:40:0.075:1.2:0.5236 build/headless/headless out 640 400

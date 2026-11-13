@@ -210,8 +210,10 @@ def part_hair(out, ears, hs, hair_layers, n_items):
 
 def tail(out, r, fur, tip, lname, limg):
     """A fluffy tail from the lower back, back then curving up, in shingled fur locks with a brush at the tip;
-    8 chain bones. Flat fur colour on anime_white (the hair texture's painted shine smeared into grey bands
-    round a tube), with the locks' tips lighter and their roots darker so the fur reads in toon light."""
+    8 chain bones. The tail rides the shared `fur` layer (fine strands along V, clumped lobes, a grooved
+    normal) so it catches the toon light like fur instead of a flat vertex-coloured pipe: colour still comes
+    from the vertices (fur, tabby rings, darker tip, lighter lock tips and darker lock roots), the texture
+    supplies the strand structure and the shingled tufts break the silhouette."""
     L = float(r["tail"])
     pts_body = out.body_ref[0].data
     hips = out.pivots[rig.PART["hips"]]
@@ -231,11 +233,12 @@ def tail(out, r, fur, tip, lname, limg):
     pts = np.array(pts)
     pts[:, 0] += 0.035 * np.sin(np.pi * s) * s * r.get("tail_sway", 1.0)  # a lazy S to one side
     # pinched where it leaves the back, thickest just past the root and tapering to half by the tip, with a
-    # slight brush near the end that comes to a point
-    rad = 0.03 * (1 - 0.5 * s) * (0.65 + 0.35 * np.clip(s / 0.15, 0, 1) ** 0.7)
-    brush = np.exp(-((s - 0.84) / 0.1) ** 2)
-    rad = rad * (1 + 0.22 * brush) * np.clip((1 - s) / 0.1, 0, 1) ** 0.6
-    rad[-1] = 0.002  # closed tip
+    # brush near the end that comes to a point. Housecat-thin (3 cm) reads as stringy at 2-5 m: the volume
+    # starts at 4.5 cm and the brush swells to nearly double, so the silhouette holds at gameplay distance.
+    rad = 0.045 * (1 - 0.42 * s) * (0.68 + 0.32 * np.clip(s / 0.15, 0, 1) ** 0.7)
+    brush = np.exp(-((s - 0.84) / 0.13) ** 2)
+    rad = rad * (1 + 0.55 * brush) * np.clip((1 - s) / 0.12, 0, 1) ** 0.6
+    rad[-1] = 0.003  # closed tip
     segs = 16
     P, N, UV, I = tube(pts, list(rad), segs)
     ring = np.repeat(np.arange(n), segs + 1)
@@ -246,7 +249,7 @@ def tail(out, r, fur, tip, lname, limg):
     t = lk - np.floor(lk)
     th = np.tile(np.arange(segs + 1) / segs * 2 * math.pi, n)
     clump = 0.5 + 0.5 * np.cos(5 * th + (np.floor(lk) * 2.3)[ring])
-    fluff = (0.03 + 0.24 * clump ** 3) * (t ** 1.5)[ring]
+    fluff = (0.05 + 0.30 * clump ** 3) * (t ** 1.5)[ring]
     fluff *= (np.clip(s / 0.12, 0, 1) * np.clip((1 - s) / 0.08, 0, 1))[ring]  # smooth root, closed tip
     P = P + N * (rad[ring] * fluff)[:, None]
     # normals from the surface, so the shingles catch the light (the seam column shares its twin's)
@@ -269,12 +272,22 @@ def tail(out, r, fur, tip, lname, limg):
         col[band_k] = stripe
     kt = np.clip((s - 0.8) / 0.12, 0, 1)[:, None]
     col = col * (1 - kt) + tip * kt
-    col = np.clip(col[ring] * (0.93 + 0.35 * (fluff / 0.27))[:, None], 0, 1)
+    # the shingles carry the read, so their contrast has to survive the fur's own darkness: on a pale
+    # coat a 0.90-1.32 swing is plenty, but a charcoal fur (#3a3a40, linear ~0.045) crushes both ends of
+    # the toon band to black and the locks vanish. Widen the range as the fur darkens instead.
+    lum = float(np.dot(fur, [0.2126, 0.7152, 0.0722]))
+    lo, hi = (0.90, 1.32) if lum > 0.5 else (0.72, 1.62)
+    col = np.clip(col[ring] * (lo + (hi - lo) * (fluff / 0.35))[:, None], 0, 1)
     # rig: an 8-bone chain, tail_0 from the root, a joint every eighth of the length (the engine resamples it
     # into a finer rope; the bones are what other tools and the static pose see)
     joints = list(range(0, 40, 5))
     ids = out.chain("tail", "hips", [pts[j] for j in joints], swing=0.8)
     seg = np.searchsorted(joints, np.arange(n), side="right") - 1
     part = np.array(ids)[seg][ring]
-    out.emit(P, Nn, UV * [1, 0.5], I, "anime_white", rig.white(), col, np.zeros(len(P)), True, part=part)
+    # u wraps the tail a few times so the clumps never line up into a stripe; v runs along it at ~1.6
+    # tiles per metre. At gameplay distance the tail is only ~5-10 px across, so ~26 strand bands down
+    # 0.6 m resolve as visible shingles, while the clumped lobes stay larger than a pixel (the 130
+    # strands of a finer scale all mip into one flat grey and read as nothing).
+    uv = np.stack([UV[:, 0] * 3.0, UV[:, 1] * 1.6], 1)
+    out.emit(P, Nn, uv, I, "fur", rig.white(), col, np.zeros(len(P)), True, part=part)
     print(f"    tail {L:.2f} m from y {y0:.3f}, root z {back:.3f}")

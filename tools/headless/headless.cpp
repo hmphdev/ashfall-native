@@ -39,6 +39,10 @@
 // ASH_WORLDTEST=1: runs the world-generation selftest (worldgen.h worldSelftest) - the trail graph's
 // contracts over the cells around the spawn village - and exits before any GL work. Reads ASH_SEED
 // itself (default 20251029), prints WORLDTEST PASS or WORLDTEST FAIL <name>.
+//
+// ASH_AUDIOTEST=1: the procedural audio selftest (audio.h) - renders each voice in isolation and
+// checks it produces energy and silence outside its window, then exits. Prints AUDIOTEST PASS or
+// AUDIOTEST FAIL <name>.
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
@@ -115,6 +119,14 @@ struct Shot {
 
 // ASH_SELFTEST=1: the soft rig and sim on a synthetic rig and mesh - no pack carries soft parts yet,
 // so this is the only exercise of the build/reorder/sim path until the asset pipeline lands (soft.h).
+//
+// The rig's edge anchor is a private helper of soft.cpp, so the test writes its own copy: the pole's
+// pivot for mass 0, a third of the support radius below it for the free lower edge (mass 1).
+static ash::Vec3 edgeAnchorOf(const ash::SoftRig& rig, int side, int mass = 1) {
+    if (mass == 0) return rig.side[side].pivot;
+    return rig.side[side].pivot - ash::Vec3{0, rig.side[side].radius * 0.33f, 0};
+}
+
 int softSelftest() {
     using namespace ash;  // the engine names below are unqualified, like the tail tests would be
     int fails = 0;
@@ -245,9 +257,9 @@ int softSelftest() {
             std::vector<Vertex> verts;
             std::vector<uint32_t> idx;
             verts.push_back(Vertex{});  // someone else's region is already in the buffer
-            atRest.skin(*r, body, br, which, verts, idx);
+            atRest.skin(*r, body, br, which, 1.f, verts, idx);
             expect(verts.size() == sk.verts.size() + 1 && idx.size() == sk.idx.size(), "skin size");
-            bool seam = true, noBreath = true, remap = true;
+            bool seam = true, noBreath = true, remap = true, nrmOk = true;
             for (size_t i = 0; i < sk.verts.size(); ++i) {
                 const Vertex& x = sk.verts[i];
                 Vec3 rest{x.px, x.py, x.pz};
@@ -256,36 +268,124 @@ int softSelftest() {
                 seam = seam && length(Vec3{got.px, got.py, got.pz} - want) < 1e-5f;
                 noBreath = noBreath && got.a == 0;
                 remap = remap && idx[i] == 1 + sk.idx[i];
+                // at rest the normals are the packed ones through the body's rotation, unchanged:
+                // a rest frame that rebuilt them would not match the static mesh's shading
+                Vec3 n = normalize(body.dir({x.nx / 127.f, x.ny / 127.f, x.nz / 127.f}));
+                nrmOk = nrmOk && std::fabs(got.nx - std::lround(clampf(n.x, -1, 1) * 127)) <= 1 &&
+                        std::fabs(got.ny - std::lround(clampf(n.y, -1, 1) * 127)) <= 1 &&
+                        std::fabs(got.nz - std::lround(clampf(n.z, -1, 1) * 127)) <= 1;
             }
             expect(seam, "skin at rest is the static mesh's formula");
             expect(noBreath, "skin output a == 0");
             expect(remap, "skin idx offset by the pre-append size");
+            expect(nrmOk, "skin at rest keeps the packed normals");
         }
 
         // (e) a 1 cm displacement rings out: the offset decays (peak past 0.5 s under the peak in
         // the first 0.1 s; it settles onto the sag, not exactly 0)
         SoftSim decay;
         decay.step(*r, body, br, 0.f);
-        decay.pos[0] += Vec3{0.01f, 0, 0};
+        decay.pos[0][0] += Vec3{0.01f, 0, 0};
         const Vec3 anchor0 = body.point(br.point(r->side[0].pivot));
         float early = 0, late = 0;
         for (int n = 1; n <= 180; ++n) {  // 3 s at 60 Hz
             decay.step(*r, body, br, n / 60.f);
-            float off = length(decay.pos[0] - anchor0);
+            float off = length(decay.pos[0][0] - anchor0);
             if (n <= 6) early = std::max(early, off);  // the first 0.1 s
             if (n >= 30) late = std::max(late, off);   // past 0.5 s
         }
         expect(late < early, "a displacement decays");
 
-        // (f) a 10 cm anchor jump (a teleport) after those 3 s: both handles stay within
-        // radius * 0.6 of their anchors - the clamp, not the springs, does the work
+        // (e2) the free edge lags the pole: the same shove moves the lower mass further and later,
+        // which is what makes the bottom of the region swing instead of the whole patch sliding
+        {
+            SoftSim lag;
+            lag.step(*r, body, br, 0.f);
+            const Vec3 pole0 = lag.pos[0][0], edge0 = lag.pos[0][1];
+            lag.pos[0][0] = pole0 + Vec3{0.01f, 0, 0};
+            lag.pos[0][1] = edge0 + Vec3{0.01f, 0, 0};
+            float polePeak = 0, edgePeak = 0;
+            for (int n = 1; n <= 90; ++n) {  // 1.5 s: enough for the edge's slower spring to answer
+                lag.step(*r, body, br, n / 60.f);
+                const Vec3 pa = body.point(br.point(r->side[0].pivot));
+                polePeak = std::max(polePeak, length(lag.pos[0][0] - pa));
+                edgePeak = std::max(edgePeak, length(lag.pos[0][1] - pa));
+            }
+            expect(edgePeak > polePeak * 1.05f, "the free edge swings wider than the pole");
+        }
+
+        // (e3) the deformation is not a rigid translation: a shove changes the region's shape.
+        // A vert sitting along the shove axis is dragged with it (par = 0.05 m), while one across
+        // that axis is only pinched by the squash (par = 0), so the two travel different distances
+        // even though both carry the same weight - a rigid slide would move them identically.
+        {
+            SoftSim deform;
+            deform.step(*r, body, br, 0.f);
+            const Vec3 anchorL = body.point(br.point(r->side[0].pivot));
+            const Vec3 shove{0.02f, 0, 0};
+            deform.pos[0][0] = anchorL + shove;
+            deform.pos[0][1] = body.point(br.point(edgeAnchorOf(*r, 0))) + shove;
+            std::vector<Vertex> verts;
+            std::vector<uint32_t> idx;
+            deform.skin(*r, body, br, 0, 1.f, verts, idx);
+            int iAlong = -1, iAcross = -1;
+            for (size_t i = 0; i < r->skin[0].verts.size(); ++i) {
+                if (r->skin[0].side[i] != 0) continue;
+                if (std::fabs(r->skin[0].verts[i].px - 0.13f) < 1e-4f) iAlong = (int)i;  // 5 cm along +x
+                if (std::fabs(r->skin[0].verts[i].py - 1.05f) < 1e-4f) iAcross = (int)i;  // 10 cm along -y
+            }
+            expect(iAlong >= 0 && iAcross >= 0, "deformation: a vert along and across the shove");
+            if (iAlong >= 0 && iAcross >= 0) {
+                auto moved = [&](int i) {
+                    const Vertex& x = r->skin[0].verts[i];
+                    Vec3 want = body.point(lerp(Vec3{x.px, x.py, x.pz}, br.point(Vec3{x.px, x.py, x.pz}),
+                                                x.a / 255.f));
+                    return length(Vec3{verts[i].px, verts[i].py, verts[i].pz} - want);
+                };
+                const float along = moved(iAlong), across = moved(iAcross);
+                expect(along > 0.005f, "deformation: the vert along the shove travels with it");
+                expect(across > 1e-4f, "deformation: the vert across it is pinched too");
+                expect(along > across * 3.f, "deformation: the shape changes, not a rigid slide");
+            }
+        }
+
+        // (e4) the fade: half way out the deformation is half strength, and at 0 it is the rest pose
+        {
+            SoftSim f;
+            f.step(*r, body, br, 0.f);
+            const Vec3 aL = body.point(br.point(r->side[0].pivot));
+            f.pos[0][0] = aL + Vec3{0.02f, 0, 0};
+            f.pos[0][1] = body.point(br.point(edgeAnchorOf(*r, 0))) + Vec3{0.02f, 0, 0};
+            float full = 0, half = 0, none = 0;
+            auto measure = [&](float fade) {
+                std::vector<Vertex> verts;
+                std::vector<uint32_t> idx;
+                f.skin(*r, body, br, 0, fade, verts, idx);
+                float m = 0;
+                for (size_t i = 0; i < r->skin[0].verts.size(); ++i) {
+                    const Vertex& x = r->skin[0].verts[i];
+                    Vec3 want = body.point(lerp(Vec3{x.px, x.py, x.pz},
+                                                 br.point(Vec3{x.px, x.py, x.pz}), x.a / 255.f));
+                    m = std::max(m, length(Vec3{verts[i].px, verts[i].py, verts[i].pz} - want));
+                }
+                return m;
+            };
+            full = measure(1.f), half = measure(0.5f), none = measure(0.f);
+            expect(none < 1e-6f, "fade 0 is the rest pose");
+            expect(half > 0.3f * full && half < 0.7f * full, "fade scales the deformation");
+        }
+
+        // (f) a 10 cm anchor jump (a teleport) after those 3 s: every handle stays within
+        // radius * 0.6 of its own anchor - the clamp, not the springs, does the work
         const Mat4 jumped = Mat4::translation({0.1f, 0, 0}) * body;
         float worst[2] = {0, 0};
         for (int n = 1; n <= 120; ++n) {
             decay.step(*r, jumped, br, 3.f + n / 60.f);
-            for (int h = 0; h < 2; ++h)
-                worst[h] = std::max(worst[h],
-                                    length(decay.pos[h] - jumped.point(br.point(r->side[h].pivot))));
+            for (int h = 0; h < 2; ++h) {
+                for (int e = 0; e < 2; ++e)
+                    worst[h] = std::max(worst[h],
+                                        length(decay.pos[h][e] - jumped.point(br.point(edgeAnchorOf(*r, h, e)))));
+            }
         }
         expect(worst[0] <= r->side[0].radius * 0.6f + 1e-6f && worst[1] <= r->side[1].radius * 0.6f + 1e-6f,
                "an anchor jump stays within radius * 0.6");
@@ -310,10 +410,10 @@ int softSelftest() {
         one.step(*r, body, br, 0.f);
         const Vec3 anchor0 = body.point(br.point(r->side[0].pivot));
         const Vec3 offset{0.01f, 0, 0};  // world: 1 cm along +x
-        one.pos[0] = anchor0 + offset;
+        one.pos[0][0] = anchor0 + offset;
         std::vector<Vertex> verts;
         std::vector<uint32_t> idx;
-        one.skin(*r, body, br, 0, verts, idx);
+        one.skin(*r, body, br, 0, 1.f, verts, idx);
         // body = translation * rotY(0.7) * rotZ(0.1), so R-transpose = rotZ(-0.1) * rotY(-0.7)
         const Mat4 rT = Mat4::rotZ(-0.1f) * Mat4::rotY(-0.7f);
         auto want = [&](const Vertex& x, float w) {
@@ -336,8 +436,20 @@ int softSelftest() {
         if (partial >= 0) {
             const Vertex& x = r->skin[0].verts[partial];
             const Vec3 got = {verts[partial].px, verts[partial].py, verts[partial].pz};
-            expect(length(got - want(x, r->skin[0].w[partial])) < 1e-5f,
-                   "skin offset: partial weight and the soft_L side");
+            const Vec3 rest = body.point(lerp(Vec3{x.px, x.py, x.pz},
+                                              br.point(Vec3{x.px, x.py, x.pz}), x.a / 255.f));
+            // the vertex also carries the squash, so its travel is not the translation alone: what
+            // pins the transpose is the component along the shove's body-space direction, which must
+            // come out at the vertex's weight (within the few percent the squash adds along that
+            // axis). A wrong transpose - a body rotation applied twice, or none - would rotate this
+            // component to a different length or sign.
+            const float w = r->skin[0].w[partial];
+            const Vec3 dir = normalize(rT.dir(offset));
+            const float along = dot(got - rest, dir);
+            expect(std::fabs(along - length(rT.dir(offset)) * w) < 0.05f * length(rT.dir(offset)) * w,
+                   "skin offset: partial weight carries the offset's body-space direction");
+            expect(length(got - rest) > std::fabs(along),
+                   "skin offset: a partial vert is deformed as well as carried");
         }
     }
 
@@ -701,6 +813,123 @@ int rigSelftest() {
 
 }  // namespace
 
+// The procedural audio selftest: each voice is rendered on its own into a scratch buffer, and we
+// check it (a) makes a sound at all and (b) goes quiet again when its level drops to zero. That
+// catches a voice whose envelope never fires, one that is stuck on, and one that is silent.
+int audioSelftest() {
+    using namespace ash;
+    int fails = 0;
+    auto expect = [&](bool ok, const char* what) {
+        if (!ok) { std::printf("FAIL %s\n", what); ++fails; }
+    };
+    const int rate = 48000;
+    const int frames = rate * 24;  // the longest probe is the night bed's 20 s, plus headroom
+    std::vector<float> pcm((size_t)frames * 2);
+    auto rms = [&](int from, int to) {
+        double s = 0;
+        int n = 0;
+        for (int i = from; i < to; ++i)
+            for (int c = 0; c < 2; ++c) { s += (double)pcm[(size_t)i * 2 + c] * pcm[(size_t)i * 2 + c]; ++n; }
+        return n ? std::sqrt(s / n) : 0.0;
+    };
+    // Renders `seconds` of audio with every level at zero except the ones `set` turns on.
+    auto probe = [&](float secs, auto&& set) {
+        Audio a;
+        set(a.params);
+        const int n = (int)(secs * rate);
+        a.render(pcm.data(), n, rate);
+        return n;
+    };
+    // A continuous bed must sound while its level is up, and be silent when the level is down.
+    // Each bed is named by the Params field it drives.
+    using BedSet = void (*)(Audio::Params&, float);
+    auto bed = [&](const char* name, float secs, BedSet set) {
+        const int n = probe(secs, [&](Audio::Params& p) { set(p, 1.f); });
+        const double on = rms((int)(0.05f * rate), n - (int)(0.15f * rate));
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "%s sounds (rms %.4f)", name, on);
+        expect(on > 1e-4, buf);
+        const int m = probe(secs, [&](Audio::Params& p) { set(p, 0.f); });
+        const double off = rms(0, m);
+        std::snprintf(buf, sizeof buf, "%s is silent when switched off (rms %.6f)", name, off);
+        expect(off < 1e-5, buf);
+    };
+    // A one-shot must sound after it is triggered and decay to silence before the probe ends.
+    auto oneShot = [&](const char* name, float secs, void (*set)(Audio::Params&)) {
+        const int n = probe(secs, set);
+        const double on = rms((int)(0.01f * rate), n - (int)(0.05f * rate));
+        char buf[128];
+        std::snprintf(buf, sizeof buf, "%s sounds (rms %.4f)", name, on);
+        expect(on > 1e-4, buf);
+        const double off = rms(n - rate / 10, n);
+        std::snprintf(buf, sizeof buf, "%s decays to silence (tail rms %.5f)", name, off);
+        expect(off < on * 0.35 + 1e-4, buf);
+    };
+
+    // ---- the ambient beds: each must make sound and stop when its level drops
+    struct Bed { const char* name; float secs; BedSet set; };
+    // The stochastic beds (birdsong, the owl's hoot, the frog chorus) only sound when their timer
+    // comes round, so they get a longer probe than the beds that sound continuously.
+    const Bed beds[] = {
+        {"wind", 0.9f, [](Audio::Params& p, float v) { p.master.store(1.f); p.wind.store(v); }},
+        {"rain", 0.9f, [](Audio::Params& p, float v) { p.master.store(1.f); p.rain.store(v); }},
+        {"water", 0.9f, [](Audio::Params& p, float v) { p.master.store(1.f); p.water.store(v); }},
+        {"fire", 0.9f, [](Audio::Params& p, float v) { p.master.store(1.f); p.fire.store(v); }},
+        {"birds", 12.f, [](Audio::Params& p, float v) { p.master.store(1.f); p.birds.store(v); }},
+        {"crickets", 0.9f, [](Audio::Params& p, float v) { p.master.store(1.f); p.crickets.store(v); }},
+        {"drone", 0.9f, [](Audio::Params& p, float v) { p.master.store(1.f); p.drone.store(v); }},
+        {"leaves", 0.9f, [](Audio::Params& p, float v) { p.master.store(1.f); p.leaves.store(v); }},
+        {"ocean", 0.9f, [](Audio::Params& p, float v) { p.master.store(1.f); p.ocean.store(v); }},
+        {"crowd", 0.9f, [](Audio::Params& p, float v) { p.master.store(1.f); p.crowd.store(v); }},
+        {"night", 20.f, [](Audio::Params& p, float v) { p.master.store(1.f); p.night.store(v); }},
+        {"frogs", 6.f, [](Audio::Params& p, float v) { p.master.store(1.f); p.frogs.store(v); }},
+        {"under", 0.9f, [](Audio::Params& p, float v) { p.master.store(1.f); p.under.store(v); }},
+    };
+    for (const auto& b : beds) bed(b.name, b.secs, b.set);
+
+    // ---- the one-shots: trigger one, then check it sounded and stopped
+    struct Shot { const char* name; float secs; void (*set)(Audio::Params&); };
+    const Shot shots[] = {
+        {"step:grass", 0.6f, [](Audio::Params& p) { p.master.store(1.f); p.steps.fetch_add(1); }},
+        {"step:wood", 0.6f, [](Audio::Params& p) { p.master.store(1.f); p.stepSurface.store((int)Surface::Wood); p.steps.fetch_add(1); }},
+        {"step:stone", 0.6f, [](Audio::Params& p) { p.master.store(1.f); p.stepSurface.store((int)Surface::Stone); p.steps.fetch_add(1); }},
+        {"step:leaves", 0.6f, [](Audio::Params& p) { p.master.store(1.f); p.stepSurface.store((int)Surface::Leaves); p.steps.fetch_add(1); }},
+        {"hoof", 0.6f, [](Audio::Params& p) { p.master.store(1.f); p.hooves.fetch_add(1); }},
+        {"stroke", 1.2f, [](Audio::Params& p) { p.master.store(1.f); p.strokes.fetch_add(1); }},
+        {"flutter", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.flutters.fetch_add(1); }},
+        {"thunder", 9.f, [](Audio::Params& p) { p.master.store(1.f); p.thunders.fetch_add(1); }},
+        {"plop", 1.2f, [](Audio::Params& p) { p.master.store(1.f); p.plops.fetch_add(1); }},
+        {"chime", 5.f, [](Audio::Params& p) { p.master.store(1.f); p.chimes.fetch_add(1); }},
+        {"cry:hawk", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(0); p.cries.fetch_add(1); }},
+        {"cry:crow", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(1); p.cries.fetch_add(1); }},
+        {"cry:wolf", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(2); p.cries.fetch_add(1); }},
+        {"cry:boar", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(3); p.cries.fetch_add(1); }},
+        {"cry:deer", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(4); p.cries.fetch_add(1); }},
+        {"cry:rabbit", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(5); p.cries.fetch_add(1); }},
+        {"cry:horse", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(6); p.cries.fetch_add(1); }},
+        {"cry:owl", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(7); p.cries.fetch_add(1); }},
+        {"cry:frog", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(8); p.cries.fetch_add(1); }},
+        {"cry:bat", 2.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(9); p.cries.fetch_add(1); }},
+        {"cry:howl", 4.5f, [](Audio::Params& p) { p.master.store(1.f); p.cryKind.store(10); p.cries.fetch_add(1); }},
+    };
+    for (const auto& s : shots) oneShot(s.name, s.secs, s.set);
+
+    // ---- master off must mean silence (the Sound setting)
+    {
+        const int n = probe(0.5f, [](Audio::Params& p) {
+            p.master.store(0.f);
+            p.wind.store(1.f);
+            p.rain.store(1.f);
+            p.water.store(1.f);
+        });
+        expect(rms(0, n) < 1e-5, "master 0 is silent");
+    }
+
+    if (!fails) std::printf("AUDIOTEST PASS\n");
+    else std::printf("AUDIOTEST FAIL %d\n", fails);
+    return fails ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
 #if defined(__ANDROID__)
     (void)tlsAlignPad;
@@ -724,6 +953,9 @@ int main(int argc, char** argv) {
         const uint32_t ws = std::getenv("ASH_SEED") ? (uint32_t)std::atoll(std::getenv("ASH_SEED")) : 20251029u;
         return ash::worldSelftest(ws);
     }
+
+    // ASH_AUDIOTEST=1: the procedural audio voices, before any GL or world work
+    if (std::getenv("ASH_AUDIOTEST")) return audioSelftest();
 
     auto getPlatformDisplay = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
     // Android's vendor driver has no surfaceless platform; ASH_EGL_DEFAULT=1 uses the default display
@@ -1195,8 +1427,18 @@ int main(int argc, char** argv) {
                 // a frame drawn for every simulated one, as on the phone (the tails step when drawn)
                 auto run = [&](int n) { for (int k = 0; k < n; ++k) engine.simulate(1, 1.f / 60.f), engine.renderNow(); };
                 run(90);  // settle
+                float tipMin = 1e9f, tipMax = -1e9f, swMin = 1e9f, swMax = -1e9f;
                 for (int i = 0; i < frames; ++i) {
                     run(std::max(1, (int)std::lround(gap * 60)));
+                    // the tip's distance from its rest pose, and its excursion sideways of the rest
+                    // curve: the second is the wag and the sweep, without the droop the first is
+                    // mostly made of (a dead tail reads ~0 swing at every shot)
+                    const float tip = engine.tailOffset(key);
+                    const float sw = engine.tailSwing(key);
+                    if (tip >= 0.f) tipMin = std::min(tipMin, tip), tipMax = std::max(tipMax, tip);
+                    if (sw >= 0.f) swMin = std::min(swMin, sw), swMax = std::max(swMax, sw);
+                    std::printf("tail %2d (t=%5.2f s): tip from rest %.4f m, sideways %.4f m\n", i,
+                                (i + 1) * gap, tip, sw);
                     glBindFramebuffer(GL_READ_FRAMEBUFFER, msaaFbo);
                     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo);
                     glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
@@ -1204,6 +1446,8 @@ int main(int argc, char** argv) {
                     glFinish();
                     writePpm(out + "/tail_" + std::to_string(i) + ".ppm", W, H);
                 }
+                std::printf("%s: tip travel %.4f .. %.4f m, sideways %.4f .. %.4f m over %d shots\n", key,
+                            tipMin, tipMax, swMin, swMax, frames);
                 std::printf("%s\n", engine.frameStats().c_str());
             }
             if (found) break;

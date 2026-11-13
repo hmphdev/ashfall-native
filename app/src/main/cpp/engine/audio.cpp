@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "math.h"
 #include "platform.h"
 
 #if defined(__ANDROID__)
@@ -85,20 +86,29 @@ void Audio::poll() {
 // ---------------------------------------------------------------- synthesis
 
 namespace {
+// cryKind, the voice a creature call uses:
+//   0 hawk   1 crow    2 wolf (snarl/growl)  3 boar     4 deer     5 rabbit
+//   6 horse  7 owl     8 frog               9 bat      10 wolf howl
+//
 // Per surface: body low-pass (Hz) and level, texture band centre (Hz), damping and level, grain rate
-// (per second; 0 = smooth noise), grain decay (s), length (s), toe level relative to the heel.
+// (per second; 0 = smooth noise), grain decay (s), length (s), toe level relative to the heel, and
+// how resonant the body is (a board rings, snow and sand don't).
 float fade(float a, float b, float x) { x = std::fmin(1.f, std::fmax(0.f, (x - a) / (b - a))); return x * x * (3 - 2 * x); }
 
-struct StepVoice { float bodyHz, body, texHz, texQ, tex, grains, grainDecay, dur, toe; };
+struct StepVoice { float bodyHz, body, texHz, texQ, tex, grains, grainDecay, dur, toe, ring; };
 const StepVoice kStepVoices[] = {
-    {140, 0.55f, 1700, 1.4f, 0.20f, 700, 0.0025f, 0.24f, 0.7f},   // grass: soft thud, leafy rustle
-    {170, 0.75f, 2300, 1.2f, 0.12f, 350, 0.0015f, 0.20f, 0.6f},   // dirt: firmer thud, a little grit
-    {120, 0.40f, 1400, 1.8f, 0.16f, 0, 0, 0.30f, 0.8f},           // sand: muffled, a slow soft shush
-    {150, 0.45f, 1900, 1.0f, 0.26f, 1300, 0.0018f, 0.30f, 0.9f},  // snow: packed crunch
-    {220, 0.60f, 2800, 0.9f, 0.10f, 120, 0.0010f, 0.14f, 0.5f},   // rock: short knock, tiny scuff
-    {260, 0.35f, 900, 1.2f, 0.30f, 0, 0, 0.36f, 0.6f},            // water: a slosh
-    {110, 0.45f, 1100, 1.8f, 0.14f, 200, 0.0030f, 0.28f, 0.8f},   // ash: dull and powdery
+    {140, 0.55f, 1700, 1.4f, 0.20f, 700, 0.0025f, 0.24f, 0.7f, 0.0f},   // grass: soft thud, leafy rustle
+    {170, 0.75f, 2300, 1.2f, 0.12f, 350, 0.0015f, 0.20f, 0.6f, 0.0f},   // dirt: firmer thud, a little grit
+    {120, 0.40f, 1400, 1.8f, 0.16f, 0, 0, 0.30f, 0.8f, 0.0f},           // sand: muffled, a slow soft shush
+    {150, 0.45f, 1900, 1.0f, 0.26f, 1300, 0.0018f, 0.30f, 0.9f, 0.1f},  // snow: packed crunch
+    {220, 0.60f, 2800, 0.9f, 0.10f, 120, 0.0010f, 0.14f, 0.5f, 0.25f},  // rock: short knock, tiny scuff
+    {260, 0.35f, 900, 1.2f, 0.30f, 0, 0, 0.36f, 0.6f, 0.0f},            // water: a slosh
+    {110, 0.45f, 1100, 1.8f, 0.14f, 200, 0.0030f, 0.28f, 0.8f, 0.0f},   // ash: dull and powdery
+    {200, 0.50f, 1500, 2.2f, 0.16f, 260, 0.0012f, 0.18f, 0.5f, 0.55f},  // wood: a hollow board knock
+    {240, 0.65f, 3200, 0.8f, 0.08f, 200, 0.0010f, 0.13f, 0.45f, 0.35f}, // stone: hard, bright tap
+    {120, 0.42f, 2400, 1.1f, 0.24f, 1100, 0.0016f, 0.26f, 0.85f, 0.0f}, // leaves: dry, papery rustle
 };
+constexpr int kNumSurfaces = (int)(sizeof(kStepVoices) / sizeof(kStepVoices[0]));
 }  // namespace
 
 void Audio::triggerStep(int surface, float gain) {
@@ -107,7 +117,7 @@ void Audio::triggerStep(int surface, float gain) {
     const int foot = stepFoot_ ^= 1;
     s = Step{};
     s.t = 0;
-    s.surface = surface < 0 || surface > 6 ? 0 : surface;
+    s.surface = surface < 0 || surface >= kNumSurfaces ? 0 : surface;
     s.gain = gain * (0.75f + 0.5f * uni());
     s.pitch = 0.88f + 0.24f * uni();
     s.pan = foot ? 0.44f : 0.56f;  // left and right foot sit a little apart
@@ -121,13 +131,46 @@ void Audio::render(float* out, int frames, int rate) {
     const float tWind = params.wind.load(), tRain = params.rain.load(), tWater = params.water.load(),
                 tFlow = params.waterFlow.load(), tFire = params.fire.load(), tBirds = params.birds.load(),
                 tCrickets = params.crickets.load(), tDrone = params.drone.load(),
-                tMaster = paused_.load() ? 0.f : params.master.load();
+                tMaster = paused_.load() ? 0.f : params.master.load(),
+                tLeaves = params.leaves.load(), tOcean = params.ocean.load(), tCrowd = params.crowd.load(),
+                tNight = params.night.load(), tFrogs = params.frogs.load(), tUnder = params.under.load();
     const float tSpace = params.space.load(), tWaterCut = params.waterCut.load(), tFireCut = params.fireCut.load(),
                 tCryCut = params.cryCut.load(), tPlopCut = params.plopCut.load();
     int steps = params.steps.load();
     if (steps != seenSteps_) {
         seenSteps_ = steps;
         triggerStep(params.stepSurface.load(), params.stepGain.load());
+    }
+    int hooves = params.hooves.load();
+    if (hooves != seenHooves_) {
+        seenHooves_ = hooves;
+        Hoof& h = hooves_[hoofNext_];
+        hoofNext_ = (hoofNext_ + 1) % 4;
+        h = Hoof{};
+        h.t = 0;
+        h.gain = params.hoofGain.load() * (0.7f + 0.4f * uni());
+        h.pan = 0.32f + 0.36f * uni();  // the hooves land on both sides of the horse's body
+        h.pitch = 0.9f + 0.2f * uni();
+        h.dur = 0.1f + 0.04f * uni();
+    }
+    int strokes = params.strokes.load();
+    if (strokes != seenStrokes_) {
+        seenStrokes_ = strokes;
+        Stroke& st = strokes_[strokeNext_];
+        strokeNext_ = (strokeNext_ + 1) % 2;
+        st = Stroke{};
+        st.t = 0;
+        st.dur = 0.42f + 0.1f * uni();
+        st.gain = 0.5f + 0.3f * uni();
+        st.pan = strokeNext_ == 0 ? 0.36f : 0.64f;  // left arm, then right
+    }
+    int flutters = params.flutters.load();
+    if (flutters != seenFlutters_) {
+        seenFlutters_ = flutters;
+        flutter_ = Flutter{};
+        flutter_.t = 0;
+        flutter_.dur = 0.7f + 0.5f * uni();
+        flutter_.gain = 0.45f + 0.4f * uni();
     }
     int plops = params.plops.load();
     if (plops != seenPlops_) {
@@ -143,12 +186,10 @@ void Audio::render(float* out, int frames, int rate) {
     int cries = params.cries.load();
     if (cries != seenCries_) {
         seenCries_ = cries;
-        cry_ = Cry{};
-        cry_.t = 0;
-        cry_.kind = params.cryKind.load();
-        cry_.gain = params.cryGain.load();
-        cry_.pan = params.cryPan.load();
-        cry_.notes = cry_.kind == 1 ? 2 + (uni() < 0.5f ? 1 : 0) : 1;
+        if (cryTail_ - cryHead_ < kCryQueue) {  // drop only when the queue is genuinely backed up
+            cryQueue_[cryTail_ % kCryQueue] = {params.cryKind.load(), params.cryGain.load(), params.cryPan.load()};
+            ++cryTail_;
+        }
     }
     int chimes = params.chimes.load();
     if (chimes != seenChimes_) {
@@ -164,7 +205,8 @@ void Audio::render(float* out, int frames, int rate) {
         thunderGain_ = params.thunderGain.load();
     }
     const float windF0 = svfF(260, rate);
-    const float lpK = 1.f - std::exp(-kTau * 7000.f / rate);
+    // underwater the world loses its top end and its width, and everything slows down
+    const float underK = sUnder_;
 
     for (int i = 0; i < frames; ++i) {
         sWind_ += (tWind - sWind_) * k;
@@ -181,6 +223,12 @@ void Audio::render(float* out, int frames, int rate) {
         sFireCut_ += (tFireCut - sFireCut_) * k;
         sCryCut_ += (tCryCut - sCryCut_) * k;
         sPlopCut_ += (tPlopCut - sPlopCut_) * k;
+        sLeaves_ += (tLeaves - sLeaves_) * k;
+        sOcean_ += (tOcean - sOcean_) * k;
+        sCrowd_ += (tCrowd - sCrowd_) * k;
+        sNight_ += (tNight - sNight_) * k;
+        sFrogs_ += (tFrogs - sFrogs_) * k;
+        sUnder_ += (tUnder - sUnder_) * k;
         float L = 0, R = 0;
 
         // ---- wind: low rumble plus a whistling band that rises with the gusts
@@ -193,8 +241,31 @@ void Audio::render(float* out, int frames, int rate) {
                 float n = white();
                 windLp_[c] += (n - windLp_[c]) * 0.015f;
                 float band = windBand_[c].process(n, f, 0.45f);
-                float w = (windLp_[c] * 2.0f + band * 0.22f) * sWind_ * (0.3f + 0.7f * gust_);
+                // a second, slower band an octave up: the whistle you hear in a hard gust
+                float band2 = windBand_[c].process(n, f * 2.05f, 1.6f);
+                float w = (windLp_[c] * 2.0f + band * 0.22f + band2 * 0.09f * gust_) * sWind_ * (0.3f + 0.7f * gust_);
                 (c ? R : L) += w * 0.55f;
+            }
+        }
+
+        // ---- leaves: gusts of broad rustling, two clumps a little apart for width
+        if (sLeaves_ > 0.002f) {
+            for (int c = 0; c < 2; ++c) {
+                leafTimer_[c] -= dt;
+                if (leafTimer_[c] <= 0) {
+                    leafTimer_[c] = 1.2f + 3.5f * uni() / std::fmax(sLeaves_, 0.2f);
+                    leafGust_[c] = 0.5f + 0.5f * uni();
+                }
+                // the gust rises, wobbles and falls; the wobble is the leaves themselves
+                float env = std::fmin(1.f, (1.2f + 3.5f - leafTimer_[c]) * 2.f) *
+                            std::exp(-std::fmax(0.f, (1.2f + 3.5f - leafTimer_[c]) - 0.5f) / 1.6f);
+                leafPh_[c] += dt * (5.f + 4.f * leafGust_[c]);
+                float wob = 0.55f + 0.45f * std::sin(leafPh_[c] * 3.1f) * std::sin(leafPh_[c] * 1.7f + c);
+                float f = svfF(1800.f + 2400.f * leafGust_[c], rate);
+                float rustle = leafBand_[c].process(white(), f, 0.7f);
+                float flutter = leafBand_[c].process(white(), f * 0.45f, 2.2f);
+                float v = (rustle * 0.6f + flutter * 0.4f) * env * wob * sLeaves_ * 0.4f;
+                (c ? R : L) += v;
             }
         }
 
@@ -254,6 +325,47 @@ void Audio::render(float* out, int frames, int rate) {
             waterDistLp_[1] += (waterR - waterDistLp_[1]) * wc;
             L += waterDistLp_[0];
             R += waterDistLp_[1];
+        }
+
+        // ---- ocean: a slow swell under irregular breaking waves
+        if (sOcean_ > 0.002f) {
+            swellPh_ += dt * (0.09f + 0.05f * sFlow_);
+            swellAm_ += (0.5f + 0.5f * std::sin(swellPh_ * kTau) * std::sin(swellPh_ * kTau * 0.7f + 1.1f) - swellAm_) * dt * 1.5f;
+            // the swell's own low rumble, so it works wherever the wastes' drone is not
+            swellLp_ += (white() - swellLp_) * 0.006f;
+            swellLp2_ += (swellLp_ - swellLp2_) * 0.006f;
+            float rumble = (swellLp2_ * 3.5f + swellAm_ * 0.5f) * sOcean_ * 0.5f;
+            L += rumble;
+            R += rumble * 0.92f;
+            waveTimer_ -= dt;
+            if (waveTimer_ <= 0) {
+                waveTimer_ = (2.6f + 4.f * uni()) / (0.4f + 0.6f * sOcean_);
+                Wave& wv = waves_[waveNext_];
+                waveNext_ = (waveNext_ + 1) % 3;
+                wv = Wave{};
+                wv.t = 0;
+                wv.dur = 1.6f + 1.6f * uni();
+                wv.gain = (0.35f + 0.5f * uni()) * sOcean_;
+                wv.pan = 0.25f + 0.5f * uni();
+            }
+        }
+        for (auto& wv : waves_) {
+            if (wv.t < 0) continue;
+            wv.t += dt;
+            if (wv.t > wv.dur) { wv.t = -1; continue; }
+            const float u = wv.t / wv.dur;
+            // the wave draws up (a rising hiss), breaks (a burst of spray), then drains down the beach
+            float drawUp = std::fmin(1.f, u / 0.45f);
+            float burst = std::exp(-std::pow((u - 0.5f) * 3.2f, 2.f)) * 0.6f;
+            float drain = std::exp(-std::fmax(0.f, u - 0.6f) * 3.5f);
+            float env = (drawUp * 0.6f + burst) * drain;
+            // the hiss slides down as the water runs off the shingle
+            wv.f += (1400.f + 2600.f * (1.f - u) - wv.f) * dt * 3.f;
+            float hiss = wv.lp.process(white(), svfF(wv.f, rate), 0.5f);
+            float body = wv.lp.process(white(), svfF(320.f + 200.f * (1.f - u), rate), 0.8f);
+            float s = (hiss * 0.7f + body * 0.5f) * env * wv.gain * 0.7f;
+            L += s * (1.f - wv.pan);
+            R += s * wv.pan;
         }
 
         // ---- campfire: a soft roar and random crackling pops
@@ -353,6 +465,158 @@ void Audio::render(float* out, int frames, int rate) {
             R += s;
         }
 
+        // ---- a town: a faint wash of many voices, with the odd word or laugh coming through
+        if (sCrowd_ > 0.002f) {
+            crowdPh_ += dt * (0.7f + 0.5f * sCrowd_);
+            murmurLp_ += (white() - murmurLp_) * 0.02f;
+            for (int c = 0; c < 2; ++c) {
+                // two formants, gently detuned between the ears: voices, not a machine
+                float b1 = murmurBand_[c].process(murmurLp_, svfF(340.f + 40.f * c, rate), 1.4f);
+                float b2 = murmurBand_[c].process(murmurLp_, svfF(900.f + 90.f * c, rate), 1.1f);
+                float wob = 0.6f + 0.4f * std::sin(crowdPh_ * 2.3f + c * 1.7f);
+                float v = (b1 * 1.4f + b2 * 0.7f) * wob * sCrowd_ * 0.09f;
+                (c ? R : L) += v;
+            }
+            // one voice rises out of the wash for a moment: a syllable of filtered noise
+            voiceTimer_ -= dt;
+            if (voiceTimer_ <= 0) {
+                voiceTimer_ = 1.5f + 4.5f * uni() / std::fmax(sCrowd_, 0.25f);
+                voice_ = Voice{};
+                voice_.t = 0;
+                voice_.dur = 0.14f + 0.12f * uni();
+                voice_.gain = (0.05f + 0.09f * uni()) * sCrowd_;
+                voice_.hz = 260.f + 240.f * uni();
+                voice_.q = 2.2f + 1.6f * uni();
+                voice_.pan = 0.25f + 0.5f * uni();
+            }
+            if (voice_.t >= 0) {
+                voice_.t += dt;
+                if (voice_.t > voice_.dur) voice_.t = -1;
+                else {
+                    // the syllable's pitch slides a little, the way a spoken word does
+                    float f = voice_.hz * (1.f + 0.18f * std::sin(3.14159f * voice_.t / voice_.dur));
+                    float env = std::fmin(1.f, voice_.t / 0.03f) * (1.f - voice_.t / voice_.dur);
+                    float s = voice_.f.process(white(), svfF(f, rate), voice_.q) * env * voice_.gain;
+                    L += s * (1.f - voice_.pan);
+                    R += s * voice_.pan;
+                }
+            }
+        }
+
+        // ---- frogs: a wet-ground chorus of short croaks, each frog its own timer and voice
+        if (sFrogs_ > 0.01f) {
+            for (int f = 0; f < 3; ++f) {
+                if (frogT_[f] >= 0) {  // mid-croak: keep going
+                    frogT_[f] += dt;
+                    if (frogT_[f] > frogDur_[f]) { frogT_[f] = -1; continue; }
+                    const float t = frogT_[f];
+                    // a croak is a low buzzy pulse train, its throat wobbling
+                    float fz = frogHz_[f] * (1.f + 0.22f * std::sin(t * kTau * 55.f));
+                    frogPh_[f] += kTau * fz * dt;
+                    if (frogPh_[f] > kTau) frogPh_[f] -= kTau;
+                    float env = std::fmin(1.f, t / 0.012f) * (1.f - t / frogDur_[f]);
+                    float s = (std::sin(frogPh_[f]) * 0.7f + white() * 0.3f) * env * frogAmp_[f];
+                    L += s * (1.f - frogPan_[f]);
+                    R += s * frogPan_[f];
+                    continue;
+                }
+                frogTimer_[f] -= dt;
+                if (frogTimer_[f] > 0) continue;
+                frogTimer_[f] = 0.35f + 2.2f * uni() * uni() / std::fmax(sFrogs_, 0.3f);
+                frogT_[f] = 0;
+                frogDur_[f] = 0.1f + 0.14f * uni();
+                frogAmp_[f] = (0.05f + 0.09f * uni()) * sFrogs_;
+                frogHz_[f] = 180.f + 160.f * uni();
+                frogPan_[f] = 0.2f + 0.6f * uni();
+            }
+        }
+
+        // ---- owls: two soft hoots, the second lower, every few seconds
+        if (sNight_ > 0.05f) {
+            if (owlEnv_ <= 0.f) {
+                owlTimer_ -= dt;
+                if (owlTimer_ <= 0) {
+                    owlTimer_ = 6.f + 9.f * uni();
+                    owlEnv_ = 0.0001f;
+                }
+            }
+            if (owlEnv_ > 0.f) {
+                owlEnv_ += dt;
+                static const float hoot[2] = {380.f, 330.f};
+                const float noteDur = 0.34f, gap = 0.22f;
+                float t = owlEnv_;
+                if (t > 2 * noteDur + gap) {
+                    owlEnv_ = 0.f;  // both hoots are done
+                } else if (t < noteDur + gap) {
+                    if (t < noteDur) {  // the first hoot
+                        owlPh_ += kTau * hoot[0] * dt;
+                        float env = std::sin(3.14159f * t / noteDur);
+                        // a touch of breath: owls are never pure tones
+                        float s = (std::sin(owlPh_) * 0.8f + white() * 0.12f) * env * 0.09f * sNight_;
+                        L += s * 0.7f;
+                        R += s * 0.85f;
+                    }
+                    // else: the silence between the two hoots
+                } else {
+                    float nt = t - noteDur - gap;  // the second hoot, lower
+                    owlPh_ += kTau * hoot[1] * dt;
+                    float env = std::sin(3.14159f * nt / noteDur);
+                    float s = (std::sin(owlPh_) * 0.8f + white() * 0.12f) * env * 0.09f * sNight_;
+                    L += s * 0.7f;
+                    R += s * 0.85f;
+                }
+            }
+        }
+
+        // ---- bats: fast chirps of falling sweeps, high and dry, overhead
+        if (sNight_ > 0.1f) {
+            batTimer_ -= dt;
+            if (batTimer_ <= 0 && batT_ < 0) {
+                batTimer_ = 0.8f + 2.5f * uni();
+                batT_ = 0;
+                batF_ = 9000.f + 3000.f * uni();
+            }
+            if (batT_ >= 0) {
+                batT_ += dt;
+                const float chirp = 0.075f;
+                if (batT_ > chirp) { batT_ = -1; }
+                else {
+                    // each chirp sweeps down fast; the phase carries across so it stays one voice
+                    float f = batF_ * (1.f - 0.65f * (batT_ / chirp));
+                    batPh_ += kTau * f * dt;
+                    if (batPh_ > kTau) batPh_ -= kTau;
+                    float env = std::sin(3.14159f * batT_ / chirp);
+                    float s = std::sin(batPh_) * env * 0.05f * sNight_;
+                    L += s * 0.6f;
+                    R += s * 1.1f;  // they pass over one shoulder
+                }
+            }
+        }
+
+        // ---- underwater: a low rumble, a loss of top end and width, and bubbles rising
+        if (sUnder_ > 0.002f) {
+            underLp_ += (white() - underLp_) * 0.02f;
+            underLp2_ += (underLp_ - underLp2_) * 0.01f;
+            float s = underLp2_ * 12.f * sUnder_ * 0.5f;
+            L += s;
+            R += s;
+            bubTimer_ -= dt;
+            if (bubTimer_ <= 0) {
+                bubTimer_ = 0.05f + 0.4f * uni() * uni();
+                bubPh_ = 0;
+            }
+            bubPh_ += dt;
+            if (bubPh_ < 0.12f) {
+                // a bubble rises, so its resonance climbs, then it pops at the surface
+                float f = 400.f + 2600.f * (bubPh_ / 0.12f);
+                float env = std::sin(3.14159f * bubPh_ / 0.12f);
+                float ph = bubPh_ * f * kTau;
+                float b = std::sin(ph) * env * 0.1f * sUnder_;
+                L += b * 0.8f;
+                R += b * 1.1f;
+            }
+        }
+
         // ---- thunder: a sharp crack, then a rolling rumble over ~6 s
         if (thunderT_ >= 0) {
             thunderT_ += dt;
@@ -362,8 +626,13 @@ void Audio::render(float* out, int frames, int rate) {
             thunderLp2_ += (thunderLp_ - thunderLp2_) * 0.05f;
             rollPh_ += dt * (1.3f + 0.8f * std::sin(t * 0.7f));
             float rumbleEnv = std::fmin(1.f, t / 0.35f) * std::exp(-t / 2.2f) * (0.6f + 0.4f * std::sin(rollPh_ * kTau));
-            float crack = t < 0.4f ? n * std::exp(-t / 0.07f) * 0.5f * thunderGain_ : 0.f;
+            // a near strike is two cracks close together: the leader and the return stroke
+            float crack = n * std::exp(-t / 0.07f) * 0.5f;
+            float crack2 = n * std::exp(-std::fmax(0.f, t - 0.11f) / 0.05f) * 0.35f;
+            crack += t < 0.5f ? crack2 : 0.f;
+            crack *= thunderGain_;
             float s = (thunderLp2_ * 14.f * rumbleEnv + crack) * thunderGain_;
+            // the crack is a point in space, so it keeps its width; the roll spreads
             L += s;
             R += s * 0.9f;
             if (t > 7.f) thunderT_ = -1;
@@ -387,7 +656,18 @@ void Audio::render(float* out, int frames, int rate) {
             R += s * p.pan * 2.f;
         }
 
-        // ---- distant bird cries
+        // ---- creature calls
+        if (cry_.t < 0 && cryHead_ < cryTail_) {
+            const CryEvent& e = cryQueue_[cryHead_ % kCryQueue];
+            ++cryHead_;
+            if (cryHead_ == cryTail_) cryHead_ = cryTail_ = 0;  // empty: start over
+            cry_ = Cry{};
+            cry_.t = 0;
+            cry_.kind = e.kind;
+            cry_.gain = e.gain;
+            cry_.pan = e.pan;
+            cry_.notes = cry_.kind == 1 ? 2 + (uni() < 0.5f ? 1 : 0) : 1;
+        }
         if (cry_.t >= 0) {
             float t = cry_.t;
             cry_.t += dt;
@@ -418,7 +698,7 @@ void Audio::render(float* out, int frames, int rate) {
                 float sub = std::sin(cry_.phase * 0.5f);
                 float env = std::fmin(1.f, t / 0.05f) * (1.f - std::fmin(1.f, std::fmax(0.f, (t - 0.5f) / 0.35f)));
                 s = cry_.f.process(saw * 0.7f + sub * 0.5f + white() * 0.55f, svfF(380.f, rate), 0.75f) * env * 0.65f;
-            } else {  // boar: short low nasal grunt
+            } else if (cry_.kind == 3) {  // boar: short low nasal grunt
                 const float dur = 0.42f;
                 if (t > dur) cry_.t = -1;
                 float f = 140.f - 45.f * (t / dur) + 12.f * std::sin(t * kTau * 32.f);
@@ -426,6 +706,71 @@ void Audio::render(float* out, int frames, int rate) {
                 float saw = std::fmod(cry_.phase / kTau, 1.f) * 2.f - 1.f;
                 float env = std::fmin(1.f, t / 0.03f) * std::exp(-t / 0.16f);
                 s = cry_.f.process(saw * 0.8f + white() * 0.5f, svfF(480.f, rate), 0.8f) * env * 0.6f;
+            } else if (cry_.kind == 4) {  // deer: a high trembling bleat, rising then falling away
+                const float dur = 0.7f;
+                if (t > dur) cry_.t = -1;
+                float f = 700.f + 300.f * std::sin(3.14159f * t / dur) - 80.f * std::sin(t * kTau * 22.f);
+                cry_.phase += kTau * f * dt;
+                float tone = std::sin(cry_.phase) + 0.4f * std::sin(cry_.phase * 2.f);
+                float env = std::fmin(1.f, t / 0.05f) * (1.f - std::fmin(1.f, std::fmax(0.f, (t - 0.4f) / 0.3f)));
+                s = cry_.f.process(tone + white() * 0.2f, svfF(1500.f, rate), 1.1f) * env * 0.3f;
+            } else if (cry_.kind == 5) {  // rabbit: a thin squeal, all air and edge
+                const float dur = 0.3f;
+                if (t > dur) cry_.t = -1;
+                float f = 2200.f - 700.f * (t / dur) + 200.f * std::sin(t * kTau * 40.f);
+                cry_.phase += kTau * f * dt;
+                float tone = std::sin(cry_.phase) * 0.6f + std::fmod(cry_.phase / kTau, 1.f) * 0.4f;
+                float env = std::fmin(1.f, t / 0.02f) * (1.f - t / dur);
+                s = cry_.f.process(tone + white() * 0.5f, svfF(f, rate), 0.7f) * env * 0.35f;
+            } else if (cry_.kind == 6) {  // horse: a whinny, a tone wobbling fast up then down
+                const float dur = 1.2f;
+                if (t > dur) cry_.t = -1;
+                float sweep = std::sin(3.14159f * std::pow(t / dur, 0.7f));
+                float f = 480.f + 520.f * sweep - 200.f * std::pow(t / dur, 2.f);
+                cry_.phase += kTau * f * dt;
+                float tone = std::sin(cry_.phase) + 0.3f * std::sin(cry_.phase * 2.f);
+                // the whinny's rasp: amplitude modulated by the same fast wobble
+                float rasp = 0.6f + 0.4f * std::sin(t * kTau * 34.f);
+                float env = std::fmin(1.f, t / 0.08f) * (1.f - std::fmin(1.f, std::fmax(0.f, (t - 0.7f) / 0.5f)));
+                s = cry_.f.process(tone * rasp + white() * 0.25f, svfF(1200.f, rate), 0.9f) * env * 0.4f;
+            } else if (cry_.kind == 7) {  // owl: a two-note hoot, the second lower
+                const float noteDur = 0.3f, gap = 0.2f;
+                if (t > noteDur * 2 + gap) cry_.t = -1;
+                float nt = t < noteDur ? t : (t < noteDur + gap ? -1.f : t - noteDur - gap);
+                if (nt < 0) {
+                    s = 0.f;  // the silence between the hoots
+                } else {
+                    float f = nt < 0 ? 0.f : (t < noteDur ? 400.f : 330.f);
+                    cry_.phase += kTau * f * dt;
+                    float env = std::sin(3.14159f * nt / noteDur);
+                    s = cry_.f.process(std::sin(cry_.phase) + white() * 0.15f, svfF(700.f, rate), 1.4f) * env * 0.4f;
+                }
+            } else if (cry_.kind == 8) {  // frog: a low buzzy croak, its throat wobbling
+                const float dur = 0.22f;
+                if (t > dur) cry_.t = -1;
+                float f = 240.f * (1.f + 0.22f * std::sin(t * kTau * 55.f));
+                cry_.phase += kTau * f * dt;
+                float buzz = std::sin(cry_.phase) * 0.7f + white() * 0.3f;
+                float env = std::fmin(1.f, t / 0.015f) * (1.f - t / dur);
+                s = cry_.f.process(buzz, svfF(500.f, rate), 1.2f) * env * 0.6f;
+            } else if (cry_.kind == 9) {  // bat: a short dry chirp sweeping down
+                const float dur = 0.07f;
+                if (t > dur) cry_.t = -1;
+                float f = 9500.f * (1.f - 0.6f * (t / dur));
+                cry_.phase += kTau * f * dt;
+                float env = std::sin(3.14159f * t / dur);
+                s = cry_.f.process(std::sin(cry_.phase), svfF(f, rate), 1.6f) * env * 0.5f;
+            } else if (cry_.kind == 10) {  // wolf howl: a long wavering cry that rises and settles
+                const float dur = 2.6f;
+                if (t > dur) cry_.t = -1;
+                float u = t / dur;
+                float f = 300.f + 260.f * std::sin(3.14159f * u) - 60.f * u;
+                cry_.phase += kTau * f * dt;
+                // the waver: a slow vibrato that widens through the howl
+                float vib = 1.f + 0.006f * std::sin(t * kTau * 5.5f);
+                float tone = std::sin(cry_.phase * vib) + 0.25f * std::sin(cry_.phase * 2.f * vib);
+                float env = std::fmin(1.f, t / 0.35f) * (1.f - std::fmin(1.f, std::fmax(0.f, (u - 0.65f) / 0.35f)));
+                s = cry_.f.process(tone + white() * 0.1f, svfF(800.f, rate), 1.3f) * env * 0.55f;
             }
             cry_.lp += (s - cry_.lp) * 0.35f;  // distance takes the edge off
             s = cry_.lp * cry_.gain;
@@ -468,8 +813,64 @@ void Audio::render(float* out, int frames, int rate) {
                 s = (s * 0.1f + sweep * 0.5f) * env;
                 if (t > 4.f) chime_.t = -1;
             }
-            L += s;
-            R += s;
+            // the waygate chord is wide and far away; the ember bells sit close
+            if (chime_.kind == 0) {
+                L += s * 0.9f;
+                R += s * 1.1f;
+            } else {
+                L += s;
+                R += s;
+            }
+        }
+
+        // ---- the horse's hooves: a hard knock with a short ring, four beats with a stutter
+        for (auto& h : hooves_) {
+            if (h.t < 0) continue;
+            h.t += dt;
+            if (h.t > h.dur) { h.t = -1; continue; }
+            const float u = h.t / h.dur;
+            float env = std::fmin(1.f, u / 0.008f) * std::exp(-u * 5.f);
+            // the knock: a decaying resonant tone plus a click of contact
+            h.phase += kTau * (210.f + 60.f * std::sin(u * 9.f)) * h.pitch * dt;
+            float knock = std::sin(h.phase) * 0.5f + std::sin(h.phase * 2.7f) * 0.2f;
+            h.lp += (white() - h.lp) * 0.5f;
+            float s = (knock * 0.8f + h.lp * 0.5f) * env * h.gain * 0.5f;
+            L += s * (1.f - h.pan) * 1.6f;
+            R += s * h.pan * 1.6f;
+        }
+
+        // ---- swimming: one stroke per arm over, water pushed past the ear
+        for (auto& st : strokes_) {
+            if (st.t < 0) continue;
+            st.t += dt;
+            if (st.t > st.dur) { st.t = -1; continue; }
+            const float u = st.t / st.dur;
+            // the stroke: a broad swell, catching at the start and trailing off at the end
+            float env = std::pow(std::sin(3.14159f * u), 1.4f);
+            st.phase += dt * (1.6f + 1.2f * (1.f - u));
+            float f = svfF(500.f + 1400.f * std::fmax(0.f, 1.f - u * 1.6f), rate);
+            // a little bubbling on the trailing edge
+            float bub = st.f.process(white(), svfF(2200.f, rate), 2.5f) * std::exp(-std::fabs(u - 0.3f) * 6.f);
+            float s = (st.f.process(white(), f, 0.9f) * 0.6f + bub * 0.4f) * env * st.gain * 0.55f;
+            L += s * (1.f - st.pan) * 1.4f;
+            R += s * st.pan * 1.4f;
+        }
+
+        // ---- a gust catching your wings: a broad noise whoosh that swells and falls away
+        if (flutter_.t >= 0) {
+            flutter_.t += dt;
+            if (flutter_.t > flutter_.dur) flutter_.t = -1;
+            else {
+                const float u = flutter_.t / flutter_.dur;
+                // the gust arrives, peaks and passes; the wobble inside it is the wing's flex
+                float env = std::pow(std::sin(3.14159f * u), 1.2f);
+                float wob = 0.6f + 0.4f * std::sin(u * kTau * 11.f) * std::sin(u * kTau * 3.3f);
+                float f = svfF(700.f + 1800.f * env, rate);
+                float s = flutter_.f.process(white(), f, 0.8f) * env * wob * flutter_.gain * 0.6f;
+                // the wings are above and behind, so the whoosh leans wide
+                L += s * 0.75f;
+                R += s * 1.15f;
+            }
         }
 
         // ---- footsteps
@@ -488,6 +889,11 @@ void Audio::render(float* out, int frames, int rate) {
             st.body += (n - st.body) * bk;
             st.body2 += (st.body - st.body2) * bk;
             float s = st.body2 * 6.f * v.body;
+            // ring: a board or a flagstone answers back with a short resonant tone
+            if (v.ring > 0.f) {
+                st.phase += kTau * v.bodyHz * 2.4f * st.pitch * dt;
+                s += std::sin(st.phase) * v.ring * 0.5f * std::exp(-t / 0.05f);
+            }
             // texture: band-passed noise, gated into tiny random grains for the crunchy surfaces
             float texIn = n;
             if (v.grains > 0) {
@@ -501,20 +907,31 @@ void Audio::render(float* out, int frames, int rate) {
             st.tex += (tex - st.tex) * 0.5f;  // knock the fizz off the top
             s += st.tex * v.tex * (v.grains > 0 ? 2.8f : 1.3f);
             s *= env * st.gain;
+            // gear: belt, buckles and cloth answer the step a little after the foot lands
+            float gear = st.f.process(white(), svfF(3200.f, rate), 1.1f) *
+                         std::fmax(0.f, std::sin(3.14159f * std::fmin(1.f, (t - st.gap) / 0.09f))) * st.gain * 0.1f;
+            s += gear;
             L += s * (1.f - st.pan) * 2.f;
             R += s * st.pan * 2.f;
         }
 
-        // space: one short stereo reverb send, so the world sounds like a place and not a studio
-        const float send = (L + R) * 0.5f * sSpace_;
+        // space: one short stereo reverb send, so the world sounds like a place and not a studio.
+        // Underwater there is no reverb, only a long slow smear, so the send fades out.
+        const float send = (L + R) * 0.5f * sSpace_ * (1.f - underK);
         L += reverbSample(send, 0);
         R += reverbSample(send, 1);
 
-        // master: a gentle low-pass (~7 kHz) takes the digital fizz off the noise sources, then a soft clip
+        // master: a gentle low-pass takes the digital fizz off the noise sources, and underwater it
+        // closes right down; then a soft clip that only bites on the loudest moments
+        const float lpK = 1.f - std::exp(-kTau * (7000.f - 6300.f * underK) / rate);
         masterLp_[0] += (L - masterLp_[0]) * lpK;
         masterLp_[1] += (R - masterLp_[1]) * lpK;
-        L = masterLp_[0] * sMaster_;
-        R = masterLp_[1] * sMaster_;
+        // underwater you are inside the sound: the ears' own body narrows the image
+        float mid = (masterLp_[0] + masterLp_[1]) * 0.5f;
+        L = lerpf(masterLp_[0], mid, underK * 0.7f);
+        R = lerpf(masterLp_[1], mid, underK * 0.7f);
+        L *= sMaster_;
+        R *= sMaster_;
         out[i * 2] = L / (1.f + std::fabs(L));
         out[i * 2 + 1] = R / (1.f + std::fabs(R));
     }

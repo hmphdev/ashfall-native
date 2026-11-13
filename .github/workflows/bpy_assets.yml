@@ -1,0 +1,77 @@
+name: Blender (bpy) Custom 3D Asset & Showcase Pipeline
+
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "Blender Python asset script inside tools/assets/"
+        required: false
+        default: "blender_house.py"
+      asset_name:
+        description: "Mesh name exported into the ASHM .pak"
+        required: false
+        default: "ashfall_house_hero"
+
+jobs:
+  build-and-render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      GALLIUM_DRIVER: "llvmpipe"
+      LP_NUM_THREADS: "4"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blender & headless OpenGL dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            blender \
+            libegl1 \
+            libgl1 \
+            libgl1-mesa-dri \
+            libglx-mesa0 \
+            libosmesa6 \
+            mesa-utils \
+            xvfb
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python rendering libraries
+        run: |
+          pip install numpy scipy pillow moderngl glcontext
+
+      - name: Build 3D Asset in Blender (bpy) -> .blend + .npz + ASHM .pak
+        working-directory: tools/assets
+        run: |
+          SCRIPT="${{ github.event.inputs.script || 'blender_house.py' }}"
+          ASSET="${{ github.event.inputs.asset_name || 'ashfall_house_hero' }}"
+          blender --version
+          blender -b --factory-startup -P "$SCRIPT" -- \
+            --out bpy_scene.npz \
+            --blend "${ASSET}.blend" \
+            --pak "${ASSET}.pak" \
+            --asset-name "$ASSET"
+          ls -lh bpy_scene.npz "${ASSET}.blend" "${ASSET}.pak"
+
+      - name: Render Ashfall Showcase Views
+        working-directory: tools/assets
+        run: |
+          xvfb-run -a python3 render_showcase.py --scene bpy_scene.npz --outdir renders
+          ls -lh renders/
+
+      - name: Upload Rendered Images, Blender File & Engine ASHM Pak
+        uses: actions/upload-artifact@v4
+        with:
+          name: ashfall-bpy-assets
+          path: |
+            tools/assets/renders/*.png
+            tools/assets/*.blend
+            tools/assets/*.pak
+          retention-days: 14

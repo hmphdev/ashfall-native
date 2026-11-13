@@ -13,7 +13,7 @@ constexpr float kStep = 1.f / 60.f;
 constexpr float kDeg = PI / 180.f;
 constexpr int kSegs = TailRig::kSegs, kDense = TailRig::kDense, kSamples = TailRig::kSamples;
 
-struct Shape { float keys[TailSim::kKeys], freq, zeta, puff, wagAmp, wagSpeed, sweep, curl, flick, every, grav, hold, wrap; };
+struct Shape { float keys[TailSim::kKeys], freq, zeta, puff, wagAmp, wagSpeed, sweep, curl, flick, every, grav, hold, wrap, wagTip; };
 // keys: the bend of the tail at s = 0, 1/4, 1/2, 3/4, 1 of its length, in degrees above straight back
 // (90 = up, -90 = down, past -90 curls forward under); freq: the root spring's natural frequency (rad/s,
 // softer towards the tip), zeta its damping ratio (1 = no overshoot);
@@ -22,18 +22,22 @@ struct Shape { float keys[TailSim::kKeys], freq, zeta, puff, wagAmp, wagSpeed, s
 // grav: the tail's weight (rad/s^2 at the root, more towards the tip) - how much it sags below the shape;
 // hold: 0 = each segment only keeps its bend from its parent (loose, flowing), 1 = it holds its absolute place
 // wrap: degrees the tail curls round to one side towards the tip (round a leg: it cannot go through the skirt)
+// wagTip: how much the wag's amplitude is biased to the tip third - 0 sweeps the whole tail in lockstep
+// (the metronome that read as dead), 1 leaves the base poised and moves the tip, like a real cat
 const Shape kShapes[4] = {
     // neutral: out of the back, drooping under its own weight, the tip lifting into a J
-    {{-12, -42, -62, -52, -18}, 8, 0.4f, 1.0f, 7, 1.5f, 24, 16, 20, 4, 9, 0.25f, 0},
+    {{-12, -42, -62, -52, -18}, 8, 0.4f, 1.0f, 7, 1.5f, 24, 16, 20, 4, 9, 0.08f, 0, 0.75f},
     // happy: carried up, the tip hooked over (a question mark)
-    {{30, 72, 98, 124, 150}, 11, 0.55f, 1.05f, 9, 2.2f, 12, 14, 20, 3.5f, 3, 0.45f, 0},
+    {{30, 72, 98, 124, 150}, 11, 0.55f, 1.05f, 9, 2.2f, 12, 14, 20, 3.5f, 3, 0.12f, 0, 0.55f},
     // angry: puffed, arched up off the back and the tip hooked down, lashing side to side
-    {{28, 52, 34, -4, -40}, 14, 0.5f, 1.55f, 24, 6.0f, 0, 4, 28, 1.8f, 2.5f, 0.5f, 0},
+    {{28, 52, 34, -4, -40}, 14, 0.5f, 1.55f, 24, 6.0f, 0, 4, 28, 1.8f, 2.5f, 0.15f, 0, 0.3f},
     // scared: clamped down and curled forward under, round the legs, trembling
-    {{-65, -92, -105, -135, -165}, 16, 0.85f, 1.45f, 2, 24, 0, 0, 0, 99, 5, 0.55f, 70},
+    {{-65, -92, -105, -135, -165}, 16, 0.85f, 1.45f, 2, 24, 0, 0, 0, 99, 5, 0.18f, 70, 0.0f},
 };
 constexpr float kInertia = 3.f;  // how hard the root's acceleration swings the tail (per m/s^2)
+constexpr float kTurnInertia = 1.6f;  // ... and its turn rate (per rad/s): a spin on the spot swings it
 constexpr float kMaxAccel = 30.f;  // m/s^2: a teleport or a snapped transform is not a shove
+constexpr float kMaxTurn = 8.f;    // rad/s: a snapped yaw is not a spin
 
 // m is a rotation + translation (the character transform): its inverse is the transpose
 Mat4 rigidInverse(const Mat4& m) {
@@ -269,20 +273,22 @@ float TailRig::hullAt(Vec3 q) const {
     return lerpf(lerpf(at(r0, s0), at(r0, s1), ts), lerpf(at(r1, s0), at(r1, s1), ts), ty);
 }
 
-void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
+void TailSim::step(const TailRig& rig, const Mat4& body, const Mat4& parent, int mood, float t) {
     const Shape& want = kShapes[mood < 0 || mood > 3 ? 0 : mood];
     if (!live || lastT < 0 || t - lastT > 0.5f || t < lastT) {
         // first sight (or back after a while): already in the mood's shape, at rest
         std::copy(want.keys, want.keys + kKeys, keys);
         freq = want.freq, zeta = want.zeta, puff = want.puff, wagAmp = want.wagAmp, wagSpeed = want.wagSpeed;
         sweep = want.sweep, curl = want.curl, flick = want.flick, every = want.every;
-        grav = want.grav, hold = want.hold, wrap = want.wrap;
+        grav = want.grav, hold = want.hold, wrap = want.wrap, wagTip = want.wagTip;
         rootSteps = 0;
         flickT = -1;
         nextFlick = every * (0.3f + 0.7f * ((seed >> 8) % 1000) / 1000.f);
         Vec3 dir[kSegs], target[kSegs + 1];
         shape(rig, dir, target);
         for (int i = 0; i <= kSegs; ++i) p[i] = body.point(target[i]);
+        restTip = p[kSegs];
+        restDir = normalize(body.dir(dir[kSegs - 1]));
         for (int i = 0; i < kSegs; ++i) this->dir[i] = normalize(body.dir(dir[i])), spin[i] = {};
         live = true;
         acc = 0;
@@ -304,8 +310,9 @@ void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
     grav = lerpf(grav, want.grav, e);
     wrap = lerpf(wrap, want.wrap, e);
     hold = lerpf(hold, want.hold, e);
+    wagTip = lerpf(wagTip, want.wagTip, e);
     acc = std::min(acc + dt, 0.25f);
-    const Mat4 inv = rigidInverse(body);
+    const Mat4 inv = rigidInverse(body), parentInv = rigidInverse(parent);
     // dt is a difference of two large floats and can land a hair under kStep, which would skip a
     // substep and lag the wag a frame behind the body; the sliver of debt is carried, not forgiven
     while (acc >= kStep - 1e-4f) {
@@ -319,26 +326,43 @@ void TailSim::step(const TailRig& rig, const Mat4& body, int mood, float t) {
             if (flick > 1) flickT = 0, flickDir = (seed >> 16) & 1 ? 1.f : -1.f;
             nextFlick = every * (0.5f + ((seed >> 8) % 1000) / 1000.f);
         }
-        substep(rig, body, inv);
+        substep(rig, body, parent, inv, parentInv);
     }
 }
 
 void TailSim::shape(const TailRig& rig, Vec3* dir, Vec3* target) const {
     // the shape to aim for, in character space: each segment heads at the profile's bend for its place
     // along the tail, leaning by `side`; the wag swings it sideways, later and wider towards the tip (a
-    // travelling wave); idle life sweeps the whole tail slowly, curls the tip and twitches it
+    // travelling wave); idle life sweeps the whole tail slowly, curls the tip and twitches it.
+    //
+    // The bend profile is splined through the five keys rather than linearly interpolated: a straight
+    // lerp between them gives the rest curve four kinks, which the live tail then keeps as flat spots.
+    // The wag's envelope is biased to the tip (`wagTip`): a cat keeps the base of its tail poised and
+    // moves the tip, and a travelling wave that pauses and surges reads as alive where a full-length
+    // metronome reads as a machine. Phase modulation slows the sweep near each turn, so it hesitates.
     const float ph = (seed % 6283) / 1000.f;  // this one's own timing
     const float flickEnv = flickT >= 0 ? std::exp(-flickT * 4.f) * std::sin(flickT * 10.f) : 0.f;
+    // phase modulation: the wave lingers at each extreme instead of sweeping through at constant rate
+    const float mod = 1.f + 0.35f * std::sin(phase * 0.5f);
+    const float wave = std::sin(phase * mod - 2.6f);
     target[0] = rig.rest[0];
     for (int i = 0; i < kSegs; ++i) {
         float s = (i + 0.5f) / kSegs;
+        // Catmull-Rom through the keys: kKeys - 1 spans of s, the sample may fall in either half
         float x = s * (kKeys - 1);
         int k = std::min((int)x, kKeys - 2);
+        float u = x - k;
+        float k0 = keys[std::max(k - 1, 0)], k1 = keys[k], k2 = keys[k + 1], k3 = keys[std::min(k + 2, kKeys - 1)];
+        float pitch = k1 + 0.5f * (-k0 + k2) * u + (k0 - 2.5f * k1 + 2.f * k2 - k3) * u * u +
+                      (-k0 + 1.5f * k1 - 1.5f * k2 + k3) * u * u * u;
         float tipW = smoothstep(0.5f, 1.f, s);
-        float pitch = lerpf(keys[k], keys[k + 1], x - k);
+        // amplitude envelope: 1 at the root when wagTip is 0, concentrated in the tip third at 1
+        float env = 1.f - wagTip * smoothstep(0.45f, 1.f, s);
+        env *= 1.f - wagTip * 0.35f * smoothstep(0.f, 0.3f, s);  // ... and the very base stays still
         pitch += curl * tipW * std::sin(clock * 0.55f + ph * 1.7f);
         pitch += 0.4f * flick * flickEnv * tipW;
-        float yaw = side * s + wagAmp * s * std::sin(phase - 2.6f * s);
+        // the wave itself: wider towards the tip, its envelope keeping the base out of it
+        float yaw = side * s + wagAmp * s * env * wave;
         yaw += wrap * s * s * s * (side < 0 ? -1.f : 1.f);  // curled round towards its leaning side
         yaw += sweep * s * std::sin(clock * 0.42f + ph);
         yaw += flickDir * flick * flickEnv * tipW;
@@ -351,23 +375,39 @@ void TailSim::shape(const TailRig& rig, Vec3* dir, Vec3* target) const {
     }
 }
 
-void TailSim::substep(const TailRig& rig, const Mat4& body, const Mat4& inv) {
+void TailSim::substep(const TailRig& rig, const Mat4& body, const Mat4& parent, const Mat4& inv,
+                         const Mat4& parentInv) {
     Vec3 want[kSegs], target[kSegs + 1];
     shape(rig, want, target);
     // looser chains (higher swing) are softer springs
     const float w0 = freq * (1.3f - 0.5f * rig.swing);
     const Vec3 down{0, -1, 0};
-    // the root's acceleration: the tail lags a start, stop, turn or hop and swings back
-    const Vec3 root = body.point(target[0]);
+    // The root rides the rig's hips rather than the body alone: the hips rotate in the walk cycle (a
+    // yaw twist of up to ~8 degrees, engine.cpp's loc[RIG_HIPS]), so the root's world motion carries the
+    // stride, and its acceleration - linear (a start, a stop, a hop) and the swing the hips' rotation
+    // adds on top of the body's - swings the tail the other way, trailing and ringing back.
+    const Vec3 root = body.point(parent.point(target[0]));
     // (rootSteps: 0 = no last position, 1 = no last velocity yet, 2 = both; a teleport starts over)
     Vec3 accel{};
     if (rootSteps > 0 && length(root - p[0]) > 1.f) rootSteps = 0;
     if (rootSteps > 0) {
         Vec3 vel = (root - p[0]) * (1.f / kStep);
         if (rootSteps > 1) accel = (vel - rootVel) * (1.f / kStep);
-        rootVel = vel;
         float am = length(accel);
         if (am > kMaxAccel) accel = accel * (kMaxAccel / am);
+        rootVel = vel;
+    }
+    // the hips' rotation this step, as an angular velocity about the root: a yaw change is exactly a
+    // turn, and a spin on the spot barely moves the root linearly, so this is the only term that sees
+    // it. Measured from a point one unit out along the hips' own +Z (its rest direction), swung round
+    // by `parent` against where `body` puts it - both are rotations about the same root.
+    Vec3 turn{};
+    {
+        const Vec3 a = parentInv.dir(parent.dir(Vec3{0, 0, 1}));
+        const Vec3 b = inv.dir(body.dir(Vec3{0, 0, 1}));
+        const Vec3 w = cross(a, b) * (1.f / std::max(1.f - dot(a, b), 1e-4f));
+        const float tm = length(w);
+        if (tm > kMaxTurn) turn = w * (kMaxTurn / tm); else turn = w;
     }
     rootSteps = std::min(rootSteps + 1, 2);
     p[0] = root;
@@ -389,7 +429,8 @@ void TailSim::substep(const TailRig& rig, const Mat4& body, const Mat4& inv) {
         const Vec3 rel = i > 0 ? spin[i] - prevSpin : spin[i];
         const Vec3 damp = rel * (2 * zeta * w * 0.75f) + spin[i] * (2 * zeta * w * 0.25f);
         Vec3 torque = cross(dir[i], goal) * (w * w) + cross(dir[i], down) * (grav * (0.5f + s)) +
-                      cross(dir[i], accel * -1.f) * (kInertia * (0.4f + 0.6f * s)) - damp;
+                      cross(dir[i], accel * -1.f) * (kInertia * (0.4f + 0.6f * s)) -
+                      cross(dir[i], turn * -1.f) * (kTurnInertia * (0.4f + 0.6f * s)) - damp;
         spin[i] = spin[i] + torque * kStep;
         spin[i] = spin[i] - dir[i] * dot(spin[i], dir[i]);  // no twist about its own axis
         float a = length(spin[i]) * kStep;
@@ -431,7 +472,24 @@ void TailSim::skin(const TailRig& rig, const Mat4& body, int which, std::vector<
     Vec3 q[kSegs + 1], dense[kDense + 1], T[kDense + 1], N[kDense + 1];
     for (int i = 0; i <= kSegs; ++i) q[i] = inv.point(p[i]);
     curve(q, kSegs, dense);
+    // Parallel transport along a 3D curve accumulates holonomy: a tail that swings both up and
+    // sideways ends up with its fur corkscrewed round the tube. Roll-correct every frame towards the
+    // frame gravity would choose, so the strand texture and the shingled locks keep their orientation
+    // as it moves.
+    Vec3 up{0, 1, 0};
     frames(dense, kDense, arcRotate(rig.rootT, normalize(dense[1] - dense[0]), rig.rootN), T, N);
+    for (int i = 0; i <= kDense; ++i) {
+        Vec3 t = T[i], n = normalize(N[i] - t * dot(N[i], t));
+        // the frame's roll axis is the tangent crossed with up, sign-matched to where the frame is now
+        // (so the correction is continuous: it never flips the tail half a turn to agree with itself)
+        Vec3 bn = cross(t, up);
+        if (dot(bn, n) < 0) bn = bn * -1.f;
+        Vec3 fixed = normalize(cross(t, bn));
+        // up barely constrains the roll where the tail points along it, so lean on it less there
+        float w = 0.35f * (1.f - smoothstep(0.85f, 1.f, std::fabs(dot(t, up))));
+        N[i] = normalize(n * (1.f - w) + fixed * w);
+        N[i] = normalize(N[i] - t * dot(N[i], t));
+    }
     const TailRig::Skin& sk = rig.skin[which ? 1 : 0];
     const uint32_t base = (uint32_t)verts.size();
     for (size_t i = 0; i < sk.verts.size(); ++i) {

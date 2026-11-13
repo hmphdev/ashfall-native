@@ -666,9 +666,24 @@ std::string Engine::peopleNear(float radius) {
 float Engine::softOffset(const std::string& key) {
     auto it = softs_.find(key);
     if (it == softs_.end() || !it->second.live) return -1.f;
-    float m = 0;
-    for (int h = 0; h < 2; ++h) m = std::max(m, length(it->second.pos[h] - it->second.lastAnchor[h]));
-    return m;
+    return it->second.maxOffset();
+}
+
+float Engine::tailOffset(const std::string& key) {
+    auto it = tails_.find(key);
+    if (it == tails_.end() || !it->second.live) return -1.f;
+    return length(it->second.p[TailRig::kSegs] - it->second.restTip);
+}
+
+float Engine::tailSwing(const std::string& key) {
+    // the tip's excursion perpendicular to the rest curve's direction there - the wag and the sweep,
+    // without the droop the tip's distance from rest is mostly made of
+    auto it = tails_.find(key);
+    if (it == tails_.end() || !it->second.live) return -1.f;
+    const TailSim& ts = it->second;
+    Vec3 d = ts.p[TailRig::kSegs] - ts.restTip;
+    Vec3 axis = ts.restDir;
+    return length(d - axis * dot(d, axis));
 }
 
 // Test lab: displace every live chest from its anchor and drop its velocity. The next substep sees a
@@ -677,10 +692,11 @@ void Engine::softPoke(Vec3 worldOffset) {
     for (auto& kv : softs_) {
         SoftSim& ss = kv.second;
         if (!ss.live) continue;
-        for (int h = 0; h < 2; ++h) {
-            ss.pos[h] = ss.lastAnchor[h] + worldOffset;
-            ss.vel[h] = {};
-        }
+        for (int h = 0; h < 2; ++h)
+            for (int e = 0; e < 2; ++e) {
+                ss.pos[h][e] = ss.lastAnchor[h][e] + worldOffset;
+                ss.vel[h][e] = {};
+            }
     }
 }
 
@@ -1226,6 +1242,11 @@ void Engine::updateGame(float dt) {
         }
         std::lock_guard<std::mutex> lock(talkMutex_);
         place_ = where + "|" + inside + "|" + kind;
+        // the acoustics of the place: a town has voices under everything, and the floor you walk on
+        crowdNear_ = inside.empty() ? 0.f : (kind == "city" ? 0.75f : kind == "village" ? 0.55f : 0.2f);
+        floorSurface_ = Surface::Stone;
+        if (kind == "village" || kind == "city") floorSurface_ = Surface::Wood;
+        else if (kind == "ruins" || kind == "outpost") floorSurface_ = Surface::Leaves;
     }
 }
 
@@ -1856,6 +1877,17 @@ void Engine::updateBeasts(float dt) {
         ambientEv_.cryGain = clampf(14.f / (d + 4.f), 0.08f, 0.65f);
         ambientEv_.cryPan = panToCam(ag.pos);
     };
+    // The sound each species makes when it is simply going about its day: deer bleat to each other,
+    // horses whinny, rabbits squeal, wolves howl at dusk. Crows and boars keep their alarm calls.
+    auto idleCall = [&](BeastAgent& ag) {
+        switch (ag.species) {
+            case BeastAgent::SP_DEER: return 4;    // a bleat
+            case BeastAgent::SP_HORSE: return 6;   // a whinny
+            case BeastAgent::SP_RABBIT: return 5;  // a squeal
+            case BeastAgent::SP_WOLF: return 10;   // a howl (heard far, so it carries)
+            default: return -1;
+        }
+    };
 
     auto pickWanderGoal = [&](const World& w, BeastAgent& ag) -> Vec3 {
         // Daytime grazers occasionally walk toward a nearby water shore to drink.
@@ -2147,6 +2179,7 @@ void Engine::updateBeasts(float dt) {
         switch (ag.state) {
             case BeastAgent::ST_GRAZE: {
                 ag.stamina = std::min(1.f, ag.stamina + 0.16f * dt);
+                // the occasional contented call, more likely at dawn and dusk
                 if (ag.stateTimer <= 0.f) {
                     if (!isNight || ag.species == BeastAgent::SP_WOLF) {
                         ag.goal = pickWanderGoal(w, ag);
@@ -2157,6 +2190,9 @@ void Engine::updateBeasts(float dt) {
                         ag.stateTimer = ag.rng.range(5.f, 10.f);
                     }
                 }
+                const int k = idleCall(ag);
+                if (k >= 0 && ag.rng.next() < dt * (ag.species == BeastAgent::SP_WOLF ? 0.05f : 0.08f))
+                    emitCall(ag, k);
                 break;
             }
             case BeastAgent::ST_WANDER: {
@@ -2282,6 +2318,11 @@ void Engine::updateBeasts(float dt) {
                 float d = std::hypot(dx, dz);
                 if (d < 1e-3f) { dx = std::sin(ag.yaw); dz = std::cos(ag.yaw); d = 1.f; }
                 ag.stamina = std::max(0.15f, ag.stamina - 0.11f * dt);
+                // a startled rabbit squeals, a bolting deer bleats its alarm
+                const int k = idleCall(ag);
+                if (k >= 0 && (ag.species == BeastAgent::SP_RABBIT || ag.species == BeastAgent::SP_DEER) &&
+                    ag.rng.next() < dt * 1.2f)
+                    emitCall(ag, k);
                 if (ag.stateTimer <= 0.f && d > 22.f) {
                     ag.state = BeastAgent::ST_GRAZE;
                     ag.stateTimer = ag.rng.range(4.f, 8.f);
@@ -2459,18 +2500,19 @@ void Engine::updateWeather(float dt) {
 
 namespace {
 // What each biome sounds like when nothing else is happening.
-struct SoundProfile { const char* id; float wind, birds, crickets, drone; Surface ground; };
+// How loud and how near each ambient bed is, per biome: leaves rustling, the crowd in town.
+struct SoundProfile { const char* id; float wind, birds, crickets, drone, leaves; Surface ground; };
 const SoundProfile kSoundProfiles[] = {
-    {"plains", 0.35f, 0.8f, 0.1f, 0.f, Surface::Grass},
-    {"desert", 0.5f, 0.f, 0.f, 0.f, Surface::Sand},
-    {"mountains", 0.6f, 0.35f, 0.f, 0.f, Surface::Grass},
-    {"snowy_mountains", 0.75f, 0.f, 0.f, 0.f, Surface::Snow},
-    {"forest", 0.2f, 1.f, 0.05f, 0.f, Surface::Grass},
-    {"redwood", 0.15f, 0.7f, 0.f, 0.f, Surface::Grass},
-    {"snowfields", 0.7f, 0.f, 0.f, 0.f, Surface::Snow},
-    {"wastes", 0.28f, 0.f, 0.f, 1.f, Surface::Ash},
-    {"ocean", 0.6f, 0.15f, 0.f, 0.f, Surface::Sand},
-    {"beach", 0.55f, 0.25f, 0.f, 0.f, Surface::Sand},
+    {"plains", 0.35f, 0.8f, 0.1f, 0.f, 0.55f, Surface::Grass},
+    {"desert", 0.5f, 0.f, 0.f, 0.f, 0.1f, Surface::Sand},
+    {"mountains", 0.6f, 0.35f, 0.f, 0.f, 0.15f, Surface::Grass},
+    {"snowy_mountains", 0.75f, 0.f, 0.f, 0.f, 0.f, Surface::Snow},
+    {"forest", 0.2f, 1.f, 0.05f, 0.f, 0.85f, Surface::Grass},
+    {"redwood", 0.15f, 0.7f, 0.f, 0.f, 0.6f, Surface::Grass},
+    {"snowfields", 0.7f, 0.f, 0.f, 0.f, 0.f, Surface::Snow},
+    {"wastes", 0.28f, 0.f, 0.f, 1.f, 0.1f, Surface::Ash},
+    {"ocean", 0.6f, 0.15f, 0.f, 0.f, 0.1f, Surface::Sand},
+    {"beach", 0.55f, 0.25f, 0.f, 0.f, 0.15f, Surface::Sand},
 };
 }  // namespace
 
@@ -2478,7 +2520,7 @@ void Engine::updateAudio(float dt) {
     audio_.poll();
     auto& p = audio_.params;
     const Biome* b = dominant_ >= 0 ? &biomes()[dominant_] : nullptr;
-    SoundProfile prof{"", 0.3f, 0.f, 0.f, 0.f, Surface::Grass};
+    SoundProfile prof{"", 0.3f, 0.f, 0.f, 0.f, 0.f, Surface::Grass};
     if (b)
         for (const auto& sp : kSoundProfiles)
             if (b->id == sp.id) prof = sp;
@@ -2487,22 +2529,35 @@ void Engine::updateAudio(float dt) {
     const bool snow = b && b->snow;
     const float rain = wx_.rain;
     const float x = camPos_.x, z = camPos_.z;
+    const float hours = clockHours_.load();
+    const bool night = hours < 5.5f || hours > 19.5f;
     // wind picks up with altitude and in storms; birds go quiet when it rains
     float alt = clampf((camPos_.y - 3.f) / 20.f, 0.f, 1.f);
     p.wind.store(clampf(prof.wind + alt * 0.3f + rain * (snow ? 0.4f : 0.25f), 0.f, 1.f));
-    p.birds.store(prof.birds * (1.f - 0.9f * rain));
-    p.crickets.store(prof.crickets * (1.f - rain));
+    p.birds.store(prof.birds * (1.f - 0.9f * rain) * (night ? 0.15f : 1.f));
+    p.crickets.store(prof.crickets * (1.f - rain) * (night ? 1.f : 0.35f));
     p.drone.store(prof.drone);
     p.rain.store(snow ? 0.f : rain);
+    // leaves: the wind through the foliage, quiet in the rain (wet leaves don't rustle) and at night
+    p.leaves.store(prof.leaves * (1.f - 0.85f * rain) * (0.45f + 0.55f * p.wind.load()) * (night ? 0.6f : 1.f));
+    // the night: frogs on wet ground, owls in the trees, bats overhead
+    p.night.store(night ? 1.f : 0.f);
+    p.frogs.store(night && wx_.wet > 0.25f ? 0.5f * wx_.wet : 0.f);
     waterTimer_ -= dt;
     if (waterTimer_ <= 0 && probe_.gen) {
         waterTimer_ = 0.35f;
         const float sd = probe_.shoreDistance(x, z);
         waterNear_ = 1.f - smoothstep(0.f, 22.f, sd);
         p.waterCut.store(1.f - smoothstep(3.f, 50.f, sd));
+        // the sea: close to the shore the swell and the breaking waves come up
+        p.ocean.store(sd > -1.f && sd < 45.f ? 1.f - smoothstep(4.f, 45.f, std::fabs(sd)) : 0.f);
+        p.waterFlow.store(clampf(0.35f + 0.65f * (sd < 0.f ? 0.f : 1.f) * std::fmin(1.f, std::fabs(sd) / 12.f), 0.f, 1.f));
     }
     p.water.store(swim_ > 0.5f ? 1.f : waterNear_);
-    if (swim_ > 0.5f) p.waterCut.store(1.f);
+    if (swim_ > 0.5f) {
+        p.waterCut.store(1.f);
+        p.ocean.store(0.f);  // underwater the shore is a long way off
+    }
     float fire = 0, fireD = 1e9f;
     for (const auto& f : fires_) {
         const float d = std::hypot(f.pos.x - x, f.pos.z - z);
@@ -2511,9 +2566,14 @@ void Engine::updateAudio(float dt) {
     }
     p.fire.store(fire);
     p.fireCut.store(1.f - smoothstep(4.f, 55.f, fireD));
-    p.space.store(b && b->id == "wastes" ? 0.18f : 0.35f);
+    // inside a town the world closes in: a wash of voices, and the reverb tightens up
+    p.crowd.store(crowdNear_);
+    p.space.store(b && b->id == "wastes" ? 0.18f : (crowdNear_ > 0.2f ? 0.22f : 0.35f));
+    // submerged: everything muffles and narrows, and the bubbles come up past your ears
+    p.under.store(swim_ > 0.5f ? 1.f : 0.f);
     float master = soundOn_.load() ? 4.5f : 0.f;
     if (b && b->id == "wastes") master *= 0.62f;  // the drone needs less level than the green country
+    if (swim_ > 0.5f) master *= 0.7f;
     p.master.store(master);
 
     // a footstep every half walk cycle (the camera bob is sin(walkPhase_))
@@ -2522,11 +2582,38 @@ void Engine::updateAudio(float dt) {
         lastStep_ = step;
         Surface s = prof.ground;
         if (probe_.gen && probe_.waterDepth(x, z) > 0.05f) s = Surface::Water;
+        // inside a building the floor under you is what you hear: boards, flagstones or dry leaves
+        if (crowdNear_ > 0.25f) s = floorSurface_;
         float speed = std::hypot(player_.vx, player_.vz) / kWalkSpeed;
         p.stepSurface.store((int)s);
         // quiet when strolling, heavier when running
         p.stepGain.store(0.18f + 0.22f * clampf(speed, 0.f, 1.f) + 0.3f * sprintK_);
         p.steps.fetch_add(1);
+    }
+    // the horse: a hoofbeat every quarter of its stride, a little stutter in the gait
+    if (riding_) {
+        const float speed = std::hypot(player_.vx, player_.vz);
+        float stride = 2.6f * std::pow(std::fmax(speed, 0.1f) / kWalkSpeed, 0.6f);
+        int beat = (int)std::floor(stride * 4.f);
+        if (beat != lastHoof_) {
+            lastHoof_ = beat;
+            p.hoofGain.store(0.5f + 0.5f * clampf(speed / kWalkSpeed, 0.f, 1.f));
+            p.hooves.fetch_add(1);
+        }
+        // and your wings catch the wind as you go
+        gustTimer_ -= dt;
+        if (gustTimer_ <= 0) {
+            gustTimer_ = 3.f + 6.f * rng_.next();
+            p.flutters.fetch_add(1);
+        }
+    }
+    // swimming: one stroke per arm over, at the pace of the crawl
+    if (swim_ > 0.5f) {
+        strokeTimer_ -= dt;
+        if (strokeTimer_ <= 0) {
+            strokeTimer_ = 0.85f + 0.2f * rng_.next();
+            p.strokes.fetch_add(1);
+        }
     }
     // creature sounds raised by the ambient life last frame
     if (ambientEv_.plops) {
@@ -2765,7 +2852,7 @@ void Engine::updateParticles(float dt) {
     }
     creatures_.clear();
     plap(5);
-    if (probe_.gen) ambient_.update(dt, t, camPos_, player_.yaw, probe_, wx_.rain, points_, creatures_, ambientEv_, &carcassSites_);
+    if (probe_.gen) ambient_.update(dt, t, camPos_, player_.yaw, probe_, wx_.rain, audio_.params.night.load(), points_, creatures_, ambientEv_, &carcassSites_);
 
     for (auto& sp : splashes_) {
         if (sp.life <= 0) continue;
@@ -3122,7 +3209,10 @@ FrameParams Engine::frameParams() {
                     ts.side = 12.f * std::sin(p.phase * 7.3f);
                     ts.seed = (uint32_t)std::hash<std::string>()(p.key) | 1u;
                 }
-                ts.step(*p.tail, o.body, mood, t);
+                // the tail rides the rig's hips, not the body: the hips carry the walk cycle, so the
+                // tail inherits the stride and the turn (and turns in place swing it: the hips' angular
+                // velocity is measured in their own frame, where the body's linear one is ~zero)
+                ts.step(*p.tail, o.body, o.rigOn ? o.rig[RIG_HIPS] : o.body, mood, t);
                 ts.skin(*p.tail, o.body, far ? 1 : 0, tailVerts_, tailIdx_);
                 o.tail = true;
             }
@@ -3133,8 +3223,11 @@ FrameParams Engine::frameParams() {
                 (far ? p.lodSoftIdx : p.softIdx)) {
                 auto sb = std::chrono::steady_clock::now();
                 SoftSim& ss = softs_[p.key];
+                // the gate hand-back is a fade and not a pop, like the cloth's: the last metres
+                // blend the deformation out so the region lands on the static mesh exactly
+                const float fade = 1.f - smoothstep(kSoftSimDistance - kSoftFade, kSoftSimDistance, d);
                 ss.step(*p.soft, o.body, o.breath, t);
-                ss.skin(*p.soft, o.body, o.breath, far ? 1 : 0, tailVerts_, tailIdx_);
+                ss.skin(*p.soft, o.body, o.breath, far ? 1 : 0, fade, tailVerts_, tailIdx_);
                 o.soft = true;
                 softMs += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - sb).count();
                 ++softSimmed_;

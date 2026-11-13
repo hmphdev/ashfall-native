@@ -58,6 +58,19 @@ bool AmbientLife::findWater(const World& w, Vec3 cam, float rMin, float rMax, Ve
     return false;
 }
 
+// Any dry ground nearby, for a call to come from (an owl's perch is somewhere in the trees).
+bool AmbientLife::findNearGround(const World& w, Vec3 cam, float rMin, float rMax, Vec3& out) {
+    for (int i = 0; i < 12; ++i) {
+        float a = rng_.range(0, PI * 2), r = rng_.range(rMin, rMax);
+        float x = cam.x + std::cos(a) * r, z = cam.z + std::sin(a) * r;
+        if (w.shoreDistance(x, z) > 0.5f && !w.blocked(x, z, 0.4f)) {
+            out = {x, w.height(x, z), z};
+            return true;
+        }
+    }
+    return false;
+}
+
 void AmbientLife::build(const World& w, const std::string& biome, uint32_t seed) {
     (void)w;
     biome_ = biome;
@@ -72,6 +85,8 @@ void AmbientLife::build(const World& w, const std::string& biome, uint32_t seed)
     devil_.t = -1;
     for (auto& r : rings_) r.t = -1;
     fishChance_ = leafRate_ = 0;
+    nightChance_ = 0;
+    wetGround_ = hasTrees_ = false;
     const std::string& id = biome_;
     tint_ = id == "village" ? Vec3{0.75f, 0.62f, 0.55f} : id == "wastes" ? Vec3{0.8f, 0.55f, 0.45f} : Vec3{1, 1, 1};
 
@@ -225,6 +240,27 @@ void AmbientLife::build(const World& w, const std::string& biome, uint32_t seed)
     } else if (id == "wastes") {
         flock(3, {0, 0, -4}, 9, 11, 0.6f, 0.4f, 14);  // crows over the chapel
     }
+    // The night chorus depends on the habitat: owls want trees, frogs want wet ground, and bats are
+    // everywhere there are insects.
+    nightChance_ = 1.f;
+    hasTrees_ = true;
+    if (id == "forest" || id == "redwood") {
+        nightChance_ = 1.4f;   // deep cover: the owls are close and loud
+        wetGround_ = true;
+    } else if (id == "plains" || id == "mountains") {
+        nightChance_ = 0.8f;
+    } else if (id == "desert" || id == "beach" || id == "ocean") {
+        nightChance_ = 0.45f;  // dry open ground: few frogs, fewer owls
+        hasTrees_ = false;
+    } else if (id == "snowy_mountains" || id == "snowfields") {
+        nightChance_ = 0.3f;   // the cold keeps things quiet
+    } else if (id == "wastes") {
+        nightChance_ = 0.15f;  // nothing lives here
+        hasTrees_ = false;
+    } else if (id == "village") {
+        nightChance_ = 0.9f;   // owls in the eaves, frogs in the mill pond
+        wetGround_ = true;
+    }
     if (leafRate_ > 0)
         for (int i = 0; i < (int)(40 * leafRate_); ++i) {
             Leaf l;
@@ -235,7 +271,7 @@ void AmbientLife::build(const World& w, const std::string& biome, uint32_t seed)
     fishTimer_ = rng_.range(2, 6);
 }
 
-void AmbientLife::update(float dt, float t, Vec3 cam, float yaw, const World& w, float rain,
+void AmbientLife::update(float dt, float t, Vec3 cam, float yaw, const World& w, float rain, float night,
                          std::vector<PointVertex>& points, std::vector<LineVertex>& tris, AmbientEvents& ev,
                          const std::vector<Vec3>* carcasses) {
     const float ground = w.height(cam.x, cam.z);
@@ -371,6 +407,36 @@ void AmbientLife::update(float dt, float t, Vec3 cam, float yaw, const World& w,
             ev.cryKind = haveSoarer ? 0 : 1;
             ev.cryGain = clampf(18.f / (d + 6.f), 0.08f, 0.6f);
             ev.cryPan = panFor(cam, yaw, src);
+        }
+    }
+
+    // ---- night calls: an owl in the trees, frogs on wet ground, bats overhead
+    if (nightChance_ > 0.f && night > 0.5f) {
+        nightTimer_ -= dt;
+        if (nightTimer_ <= 0) {
+            nightTimer_ = rng_.range(3, 12) / nightChance_;
+            Vec3 src;
+            bool ok = false;
+            if (wetGround_ && rng_.next() < 0.55f) {
+                // frogs: somewhere damp and low, close enough to hear the chorus
+                ok = findWater(w, cam, 2, 20, src);
+                if (ok) src.y = w.height(src.x, src.z) + 0.2f;
+            } else if (hasTrees_ && rng_.next() < 0.7f) {
+                // an owl in the canopy above
+                ok = findNearGround(w, cam, 8, 26, src);
+                if (ok) src.y = w.height(src.x, src.z) + rng_.range(6, 14);
+            } else {
+                // a bat passing overhead
+                src = cam + Vec3{rng_.range(-14, 14), rng_.range(6, 11), rng_.range(-14, 14)};
+                ok = true;
+            }
+            if (ok) {
+                float d = length(src - cam);
+                ev.cries++;
+                ev.cryKind = wetGround_ && rng_.next() < 0.5f ? 8 : (hasTrees_ ? 7 : 9);
+                ev.cryGain = clampf(16.f / (d + 5.f), 0.06f, 0.5f);
+                ev.cryPan = panFor(cam, yaw, src);
+            }
         }
     }
 

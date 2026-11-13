@@ -39,6 +39,30 @@ float cellSize(int grid) { return grid == 0 ? kBigCell : kCampCell; }
 // Stretches 4-octave value noise (which bunches around 0.47) to use most of 0..1.
 float stretch(float v, float k = 2.7f) { return clampf((v - 0.47f) * k + 0.5f, 0.f, 1.f); }
 
+// A ridge field as a 0..1 mask along its crests.
+//
+// Two numbers here are measured, not guessed. Sweeping the threshold over the real field gives:
+//
+//   - ridged fbm does not cluster near 1, it clusters near 0.75, and its 99th percentile is 0.992.
+//     A threshold at 0.985 therefore keeps the top ~1% of the field, which is a thin line.
+//   - the band's width is how far the mask is allowed to fall, in field units. A band of 0.012 at the
+//     spine's frequency measures ~30 m of channel, which is enough to hold a visible sheet of water
+//     with banks beside it, and keeps the land at ~2% channel cover.
+//
+// `top` is the ridge value the mask keeps and `band` how far it falls off over.
+float ridgeField(float x, float z, float freq, float phase, float top, float band) {
+    const float v = fbm((double)x * freq + phase, (double)z * freq - phase * 0.5);
+    const float r = 1.f - std::fabs(v * 2.f - 1.f);   // 0..1, peaked along the ridge lines
+    return clampf((r - top) / band, 0.f, 1.f);
+}
+
+// The river spine field: one channel roughly every 1.4 km, so a 320 m cell sees at most one spine and
+// the tributaries branch off it rather than each spawning their own.
+float riverSpine(float x, float z, float phase) { return ridgeField(x, z, 1.f / 700.f, phase, 0.985f, 0.012f); }
+// A tributary field: more frequent than the spine, so a tributary is thinner and meets the spine at
+// an angle instead of running parallel to it.
+float riverTributary(float x, float z, float phase) { return ridgeField(x, z, 1.f / 230.f, phase + 13.7f, 0.993f, 0.009f); }
+
 std::string makeName(Rng& r, StructureKind k) {
     static const char* a[] = {"Ash", "Bright", "Cold", "Elder", "Fern", "Glen", "Grey", "Hollow", "Iron", "Kings",
                               "Lark", "Mill", "North", "Oak", "Raven", "Red", "Salt", "Silver", "Stone", "Thorn",
@@ -154,6 +178,55 @@ float WorldGen::noise(int i, float x, float z, float freq) const {
     return fbm((double)x * freq + off_[i][0], (double)z * freq + off_[i][1]);
 }
 
+// The two river fields, as masks: `x` for the broad spine, `y` for the narrower tributaries. The
+// field is ridged rather than a noise zero because a river is a line: the crest of a ridged field is
+// a narrow curve, and where a spine crest meets a tributary crest the two channels join, which is
+// what a network needs and a contour cannot give. Both are already stretched to 0..1 by ridgeField,
+// so this is the pair as it comes.
+Vec2 WorldGen::riverChannels(float x, float z) const {
+    const float spine = riverSpine(x, z, off_[7][0]);
+    const float trib = riverTributary(x, z, off_[7][1]);
+    return {spine, trib};
+}
+
+// How much this spot wants to be settled, from the ground around it: flat, dry, above the water, near
+// water, and off the steepest ground. Deliberately not a function of the arbitrary cell slot, so the
+// cell's candidate can be placed where the land invites it.
+//
+// It must only ever call `raw`. `height` goes through `ground`, which flattens the terrain under every
+// nearby structure, which asks `cellStructure`, which calls `rollCell` - which is the caller. Scoring
+// with anything that touches the structure cache therefore recurses until the stack runs out, which
+// is exactly what the first version of this did.
+float WorldGen::settlementSiteScore(float x, float z, float footprint) const {
+    const float r = std::max(6.f, footprint * 0.55f);
+    // One ring of eight samples does all the work: relief and slope for the pad, and the height of the
+    // ground just outside it for the water test. Keeping the score to these samples (plus the centre)
+    // is what stops a cell roll from costing a full terrain sweep - this runs inside `ground`'s
+    // structure lookup, so it is on the per-query path.
+    float lo = 1e9f, hi = -1e9f, wet = 0.f;
+    for (int k = 0; k < 8; ++k) {
+        const float a = (float)k * (PI / 4.f);
+        const float h = raw(x + std::cos(a) * r, z + std::sin(a) * r, nullptr);
+        lo = std::min(lo, h);
+        hi = std::max(hi, h);
+        // a channel, a lake shore or the sea just outside the pad
+        wet = std::max(wet, raw(x + std::cos(a) * (r + 26.f), z + std::sin(a) * (r + 26.f), nullptr) < kSeaLevel + 0.9f
+                                  ? 1.f : 0.f);
+    }
+    const float centre = raw(x, z, nullptr);
+    const float relief = hi - lo;
+    const float slope = relief / (2.f * r);
+    if (centre < kSeaLevel + 1.2f) return -1e6f;  // wet: the pad would be built in the water
+    // flat, gentle ground first
+    float s = 1.f - clampf(slope / 0.22f, 0.f, 1.f);
+    s *= 1.f - clampf(relief / (footprint * 0.9f + 4.f), 0.f, 1.f);
+    // water in earshot: the reason a place exists at all
+    s += 0.55f * wet;
+    // and a little height: nobody settles the lowest dip in a valley
+    s += 0.25f * clampf((centre - kSeaLevel) / 22.f, 0.f, 1.f);
+    return s;
+}
+
 Climate WorldGen::climate(float x, float z) const {
     Climate c;
     c.temp = stretch(noise(0, x, z, 1.f / 2400.f), 2.1f);
@@ -259,17 +332,46 @@ float WorldGen::raw(float x, float z, Ground* out) const {
         float r2 = 1.f - std::fabs(noise(5, x, z, 0.019f) * 2.f - 1.f);
         h += mk * (r1 * r1 * 62.f + r2 * r2 * 16.f);
     }
-    // rivers: where a slow noise crosses its middle, a channel winds through a shallow valley down to
-    // the water level (so the sea level fills it); not in the dry lands, not high in the mountains
+    // rivers: a drainage network over the same landform. The spine is the valley; the tributaries
+    // cut into it and meet it, so where the two fields overlap the deeper one wins. Both are gated the
+    // way they were (inland, wet lands, below the mountains), but they now widen the valley they sit
+    // in instead of only lowering a line: the banks fall away from the water, which is what makes a
+    // channel read as a river and not as a slot cut into a hillside.
+    //
+    // The carve has to answer one question and answer it with the height it writes: can this channel
+    // hold water?  Water stands at sea level, so the bed must be below it and the banks above it, and
+    // both must stay true however the terrain happens to sit.  Writing `bed + rise` unconditionally
+    // puts the bed above sea level on any hill and the channel dries up, which is what the first cut
+    // of this did (measured: bed 20 m above the sea, nothing wet anywhere).
     float river = 0;
-    const float rk = inland * riverOk * (1.f - smoothstep(0.56f, 0.68f, c.mount));
+    // The gate has to reach 1 *before* the river is allowed to run: a partial gate leaves a dip in the
+    // ground that never fills with water, which is the worst of both worlds. inland and riverOk are
+    // already 0..1 smoothsteps, so the mountain term is the only thing that can leave it partial.
+    const float rk = inland * riverOk * (1.f - smoothstep(0.58f, 0.62f, c.mount));
     if (rk > 0.01f) {
-        float rv = std::fabs(noise(3, x + 911.f, z - 377.f, 0.0021f) * 2.f - 1.f);
-        float channel = 1.f - smoothstep(0.011f, 0.022f, rv);
-        float valley = 1.f - smoothstep(0.022f, 0.085f, rv);
-        h = lerpf(h, std::min(h, kSeaLevel + 0.9f), valley * rk);
-        h = lerpf(h, kSeaLevel - 1.9f, channel * rk);
-        river = channel * rk;
+        const Vec2 ch = riverChannels(x, z);
+        // the tributary eats into the spine's mask where they overlap, so a join is a real fork
+        const float spine = std::max(0.f, ch.x - 0.35f * ch.y);
+        const float cut = std::max(spine, 0.45f * ch.y);  // 1 on the centreline, 0 out on the bank
+        // The carve is a function of the mask itself, so the bank is exactly as wide as the mask is:
+        // the terrain follows the water rather than the water following the terrain. Two things keep
+        // it from flattening the country it runs through, which is the failure the crest test caught:
+        //   - the bank's rise is a fraction of the height it found, not a fixed 6.5 m, so on the
+        //     gentle rolling plains a river is a shallow swale rather than a 6.5 m trench;
+        //   - the carve is scaled by the mask value, so ground the mask barely touches is barely
+        //     touched, and a crest a field's width away from the channel is left alone.
+        const float t = 1.f - clampf(cut, 0.f, 1.f);
+        const float bed = kSeaLevel - 2.4f;              // deep enough to hold a visible sheet of water
+        const float rise = std::max(1.2f, std::min(6.5f, (h - bed) * 0.55f));
+        const float above = rise * (t * t * (3.f - 2.f * t));  // smoothstep: flat at the water, steep at the top
+        // The carve's own weight. `rk` gates the channel out at the dry lands and high in the mountains
+        // and has to reach 1 before the river runs, or a partial gate leaves a dip that never fills.
+        // `cut` is the second half of it: it is 1 on the centreline and 0 at the mask's edge, so
+        // ground the field barely touches keeps its own relief and a crest a field's width off the
+        // channel survives. Without it the whole 30 m band is flattened and the plains lose their
+        // rises (measured: crests fell from 17% of the plains to 9.5%).
+        h = lerpf(h, bed + above, rk * cut);
+        river = cut * rk;
     }
     if (out) {
         out->h = h;
@@ -332,9 +434,16 @@ Structure WorldGen::rollCell(int grid, int cx, int cz) const {
     Structure s;
     s.id = key;
     s.seed = rng.nextU();
+    // The cell's candidate slot, and the site the ground actually offers. The slot is a seeded point
+    // in the cell; the site is the best of a small ring of samples around it, scored on the ground
+    // (flat, dry, above the water, near water). A settlement then sits where the land invites it
+    // rather than wherever the slot happened to land, and the slot still decides which cell's ground
+    // is in play, so the world stays a pure function of the seed and the cell.
     const float margin = grid == 0 ? 75.f : 22.f;
-    s.x = cx * cs + margin + rng.next() * (cs - 2 * margin);
-    s.z = cz * cs + margin + rng.next() * (cs - 2 * margin);
+    const float slotX = cx * cs + margin + rng.next() * (cs - 2 * margin);
+    const float slotZ = cz * cs + margin + rng.next() * (cs - 2 * margin);
+    s.x = slotX;
+    s.z = slotZ;
     const bool forced = grid == 0 && key == spawnCell_;
     const Climate c = climate(s.x, s.z);
     const BiomeMix m = biomes(c);
@@ -367,6 +476,35 @@ Structure WorldGen::rollCell(int grid, int cx, int cz) const {
         case StructureKind::RUINS: s.radius = 24.f; break;
         case StructureKind::OASIS: s.radius = 22.f; break;
         default: s.radius = 10.f; break;
+    }
+    // Move the pad to the best ground within the cell's inner area: the slot is the cell's claim on
+    // the world, the score is where the land actually wants a settlement. The search stays inside the
+    // cell (minus a margin for the pad itself) so a settlement never spills into its neighbour, and
+    // it is a fixed seeded pattern of samples, so the result is still a pure function of the seed.
+    if (!forced) {
+        const float pad = s.radius * 1.35f;
+        const float reach = cs * 0.5f - pad - 8.f;
+        if (reach > 4.f) {
+            float bestScore = -1e30f, bestX = slotX, bestZ = slotZ;
+            // Eight samples on a seeded ring: the pattern is a pure function of the cell, so the pad is
+            // too. Eight is where the score stops improving (12 samples cost 40% more query time for no
+            // better siting), and the slot itself is the ninth candidate, so a cell whose whole ground
+            // is bad still falls back to where it started.
+            const int kSamples = 8;
+            for (int i = 0; i < kSamples; ++i) {
+                const float a = (float)i / kSamples * 2.f * PI + rng.next() * 0.6f;
+                const float rr = reach * (0.3f + 0.7f * rng.next());
+                const float qx = slotX + std::cos(a) * rr, qz = slotZ + std::sin(a) * rr;
+                // keep the pad inside the cell, whatever the ring did
+                const float clx = clampf(qx, cx * cs + pad + 4.f, (cx + 1) * cs - pad - 4.f);
+                const float clz = clampf(qz, cz * cs + pad + 4.f, (cz + 1) * cs - pad - 4.f);
+                const float score = settlementSiteScore(clx, clz, s.radius);
+                if (score > bestScore) { bestScore = score; bestX = clx; bestZ = clz; }
+            }
+            if (settlementSiteScore(slotX, slotZ, s.radius) > bestScore) { bestX = slotX; bestZ = slotZ; }
+            s.x = bestX;
+            s.z = bestZ;
+        }
     }
     // the flat sits at the average height of its ground; nothing is built in (or right above) water
     float sum = raw(s.x, s.z, nullptr), lo = sum;

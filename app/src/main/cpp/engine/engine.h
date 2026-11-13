@@ -123,6 +123,11 @@ public:
     // Headless debug (soft.h): that person's largest soft-handle displacement from its anchor this
     // frame, in metres (the film loop prints it to watch the springs move); -1: no live chest.
     float softOffset(const std::string& key);
+    // Headless debug (tail.h): that person's tail tip displacement from where its rest curve puts it,
+    // in metres - the wag and the swing are what this measures (-1: no live tail).
+    float tailOffset(const std::string& key);
+    // ... and its excursion perpendicular to the rest curve there (the wag and the sweep).
+    float tailSwing(const std::string& key);
     // Test lab (soft.h): shove every live chest handle by a world-space offset and let the springs
     // pull it back - an impulse, not an amplification of the shipped tuning. Debug-only.
     void softPoke(Vec3 worldOffset);
@@ -230,8 +235,11 @@ private:
     std::atomic<bool> sprintWanted_{false};
     std::atomic<float> staminaOut_{1.f};
     Audio audio_;
-    int lastStep_ = 0;
+    int lastStep_ = 0, lastHoof_ = 0;
     float thunderDelay_ = -1, thunderGain_ = 1;
+    float crowdNear_ = 0;      // how deep inside a town you are (the wash of voices)
+    Surface floorSurface_ = Surface::Stone;    // what you're walking on indoors
+    float strokeTimer_ = 0, gustTimer_ = 3.f;
     int appliedQuality_ = -1;
 
     // outputs (read from the UI thread)

@@ -150,6 +150,11 @@ private:
     std::vector<int64_t> shrineCells_;
 
     float raw(float x, float z, Ground* g) const;  // height before structures flatten it
+    // The two river masks at a spot (0..1): `x` the broad spine, `y` the narrower tributaries.
+    Vec2 riverChannels(float x, float z) const;
+    // Scores a possible settlement pad from the ground around it, not from the arbitrary cell slot.
+    // The score deliberately includes water access: settlements should have a reason to be here.
+    float settlementSiteScore(float x, float z, float footprint) const;
     Structure cellStructure(int grid, int cx, int cz) const;     // grid 0: big (320 m), 1: camps (128 m)
     Structure rollCell(int grid, int cx, int cz) const;          // ...without the cache
     float noise(int i, float x, float z, float freq) const;

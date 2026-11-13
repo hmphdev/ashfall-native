@@ -15,14 +15,26 @@
 // Each segment's spring aims at its bend *relative to its parent's actual direction* (as VRM SpringBone and
 // Dynamic Bone do), blended with a little of the absolute shape (`hold`) so the pose is kept: a bend at the
 // root carries the rest of the tail with it instead of every segment fighting for its own place. Weight
-// (`grav`) sags the tail more towards the tip, and the root's acceleration swings it the other way, so it
-// trails a start, a stop, a turn or a hop and swings back.
+// (`grav`) sags the tail more towards the tip, and the root's acceleration - linear and angular, so a turn
+// on the spot swings it too - trails a start, a stop, a turn or a hop and swings back.
 //
 //   mood      shape                                         spring     puff   wag             weight
 //   neutral   leaves the back, droops, the tip flicks up    loose      1      small, slow     heavy
-//   happy     up, the tip curled over (a question mark)     medium     1      slow            held up
+//   happy     up, the tip curled over (a question mark)     medium     1      slow, tip only  held up
 //   angry     puffed, arched up from the root, tip down     firm       1.55x  fast lashing    held up
 //   scared    down and curled in under, round the legs      firm       1.45x  a tremble       clamped
+//
+// What makes a tail read as alive rather than dead (each item below is in the code where it belongs):
+//   1. the root follows the rig's hips, not just the body: hips rotate in the walk cycle, so the tail
+//      inherits the stride (engine.cpp passes o.rig[RIG_HIPS] as the tail's parent)
+//   2. turns swing the tail: the root's angular velocity feeds the same inertia term as its acceleration
+//      (a character spinning on the spot has almost no linear acceleration at the hips)
+//   3. the wag is a travelling wave, not a metronome: its amplitude is concentrated in the tip third and
+//      phase-modulated, so it pauses and surges like a real cat instead of sweeping end to end in lockstep
+//   4. `hold` is small: bends propagate root to tip instead of every segment snapping to its own target
+//   5. the pitch profile is splined, so the rest curve is smooth rather than a 4-kink polygon
+//   6. the skin's frame is roll-corrected against gravity and the spine, so the fur never corkscrews
+//   7. the tail is a fur tube with strand texture, clumped silhouette and shingled locks (catfolk.py)
 #pragma once
 #include <memory>
 #include <vector>
@@ -75,6 +87,8 @@ struct TailSim {
     static constexpr int kKeys = 5;  // the shape's bend profile: degrees above straight back at s = 0 .. 1
     Vec3 p[TailRig::kSegs + 1];                     // the rope's points (world space), chained from dir
     Vec3 dir[TailRig::kSegs], spin[TailRig::kSegs];  // each segment's direction and angular velocity (world)
+    Vec3 restTip{};                                 // the rest curve's tip in world space (the probe's datum)
+    Vec3 restDir{};                                 // ... and its direction there, for the swing probe
     bool live = false;
     float acc = 0, phase = 0, lastT = -1;
     float side = 0;  // degrees: this one's tail leans a little to one side (set before the first step)
@@ -83,13 +97,17 @@ struct TailSim {
     float clock = 0, nextFlick = 2, flickT = -1, flickDir = 1;
     // the shape now, eased towards the mood's
     float keys[kKeys] = {}, freq = 7, zeta = 0.5f, puff = 1, wagAmp = 5, wagSpeed = 1.6f, grav = 8, hold = 0.3f, wrap = 0;
+    // the wag's envelope: `wagTip` biases the amplitude to the tip third (a metronome at 1, a cat at 0)
+    float wagTip = 1.f;
     // the root's last velocity (world), for its acceleration
     Vec3 rootVel{};
     int rootSteps = 0;
     float sweep = 0, curl = 0, flick = 0, every = 4;
 
-    // Advances to time t (seconds) at a fixed 60 Hz; body is the character's transform this frame.
-    void step(const TailRig& rig, const Mat4& body, int mood, float t);
+    // Advances to time t (seconds) at a fixed 60 Hz; body is the character's transform this frame and
+    // parent the tail root's own transform (the rig's hips: it carries the walk cycle), so the tail
+    // inherits the hips' rotation as well as the body's.
+    void step(const TailRig& rig, const Mat4& body, const Mat4& parent, int mood, float t);
     // Appends the skinned tail (world space) of skin `which` (0 full, 1 lod).
     void skin(const TailRig& rig, const Mat4& body, int which, std::vector<Vertex>& verts,
               std::vector<uint32_t>& idx) const;
@@ -97,7 +115,8 @@ struct TailSim {
 private:
     // the shape now (character space): each segment's direction, and the points they chain into
     void shape(const TailRig& rig, Vec3* dir, Vec3* target) const;
-    void substep(const TailRig& rig, const Mat4& body, const Mat4& inv);
+    void substep(const TailRig& rig, const Mat4& body, const Mat4& parent, const Mat4& inv,
+                   const Mat4& parentInv);
 };
 
 }  // namespace ash
