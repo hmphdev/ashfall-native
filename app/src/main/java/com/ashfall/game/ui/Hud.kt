@@ -9,23 +9,24 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,12 +37,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -56,17 +61,26 @@ fun StatsChip(fps: Int, quality: String, hint: String, hintVisible: Boolean, not
     Column(modifier, horizontalAlignment = Alignment.End) {
         if (fps > 0 || quality.isNotEmpty()) BasicText(
             if (fps > 0) "$fps fps · $quality" else quality,
-            style = Ash.chip,
+            style = Ash.stat,
             modifier = Modifier
-                .background(Color(0x6B08090B), RoundedCornerShape(3.dp))
-                .border(1.dp, Color(0x0FFFFFFF), RoundedCornerShape(3.dp))
+                .clip(RoundedCornerShape(10.dp))
+                .background(Ash.Glass)
+                .border(1.dp, Ash.GlassStroke, RoundedCornerShape(10.dp))
                 .combinedClickable(onClick = onTap, onLongClick = onLongPress)
-                .padding(horizontal = 8.dp, vertical = 5.dp),
+                .padding(horizontal = 11.dp, vertical = 7.dp),
         )
         Spacer(Modifier.height(8.dp))
-        BasicText(hint, style = Ash.chip.copy(textAlign = TextAlign.End, lineHeight = 15.sp), modifier = Modifier.alpha(hintAlpha))
+        BasicText(hint, style = Ash.chip.copy(textAlign = TextAlign.End, lineHeight = 16.sp), modifier = Modifier.alpha(hintAlpha))
         AnimatedVisibility(visible = notice != null, enter = fadeIn(), exit = fadeOut()) {
-            BasicText(notice ?: "", style = Ash.chip.copy(color = Ash.Accent), modifier = Modifier.padding(top = 6.dp))
+            BasicText(
+                notice ?: "",
+                style = Ash.chip.copy(color = Ash.Accent),
+                modifier = Modifier
+                    .padding(top = 8.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Ash.Glass)
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
+            )
         }
     }
 }
@@ -74,7 +88,7 @@ fun StatsChip(fps: Int, quality: String, hint: String, hintVisible: Boolean, not
 @Composable
 fun Reticle(near: Boolean, hidden: Boolean) {
     val size by animateDpAsState(if (near) 9.dp else 4.dp, tween(150), label = "reticleSize")
-    val color by animateColorAsState(if (near) Ash.Accent.copy(alpha = 0.9f) else Ash.Paper.copy(alpha = 0.38f), tween(150), label = "reticleColor")
+    val color by animateColorAsState(if (near) Ash.Accent.copy(alpha = 0.95f) else Ash.Paper.copy(alpha = 0.45f), tween(150), label = "reticleColor")
     val alpha by animateFloatAsState(if (hidden) 0f else 1f, tween(150), label = "reticleAlpha")
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Box(Modifier.size(size).alpha(alpha).shadow(3.dp, CircleShape).background(color, CircleShape))
@@ -94,16 +108,16 @@ fun TalkButton(visible: Boolean, label: String, onClick: () -> Unit, modifier: M
         Box(
             Modifier
                 .scale(if (pressed) 0.96f else 1f)
-                .shadow(14.dp, RoundedCornerShape(26.dp))
-                .background(Ash.Accent.copy(alpha = 0.92f), RoundedCornerShape(26.dp))
-                .border(1.dp, Ash.Accent.copy(alpha = 0.5f), RoundedCornerShape(26.dp))
+                .shadow(14.dp, Ash.pill, ambientColor = Color(0x55FF9A3C), spotColor = Color(0x55FF9A3C))
+                .clip(Ash.pill)
+                .background(Ash.Accent)
                 .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-                .height(52.dp)
+                .height(50.dp)
                 .widthIn(min = 84.dp)
-                .padding(horizontal = 22.dp),
+                .padding(horizontal = 24.dp),
             contentAlignment = Alignment.Center,
         ) {
-            BasicText(label, style = Ash.button)
+            BasicText(label, style = Ash.prominent)
         }
     }
 }
@@ -116,9 +130,9 @@ fun LoadingVeil(visible: Boolean, subtitle: String = "BUILDING THE VILLAGE") {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            BasicText("ASHFALL", style = Ash.title.copy(fontSize = 22.sp, letterSpacing = 0.3.em, fontFamily = FontFamily.Serif))
+            BasicText("ASHFALL", style = Ash.heroSmall.copy(letterSpacing = (-0.03f).em))
             Spacer(Modifier.height(12.dp))
-            BasicText(subtitle, style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.45f), letterSpacing = 0.24.em))
+            BasicText(subtitle, style = Ash.footnote)
         }
     }
 }
@@ -133,21 +147,23 @@ data class CompassMark(val bearing: Float, val color: Color, val big: Boolean = 
 @Composable
 fun CompassStrip(yawNow: () -> Float, marks: List<CompassMark>, modifier: Modifier = Modifier) {
     // yaw is read inside the draw block, so turning only redraws the strip (no recomposition)
-    val density = androidx.compose.ui.platform.LocalDensity.current
+    val density = LocalDensity.current
     val paint = remember {
         android.graphics.Paint().apply {
             isAntiAlias = true
             textAlign = android.graphics.Paint.Align.CENTER
-            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SERIF, android.graphics.Typeface.NORMAL)
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.NORMAL)
         }
     }
-    androidx.compose.foundation.Canvas(modifier.width(300.dp).height(30.dp)) {
+    Canvas(modifier.width(300.dp).height(30.dp)) {
         val w = size.width
         val yaw = yawNow()
         val cx = w / 2
         val span = (100.0 * Math.PI / 180.0).toFloat()
         fun x(rel: Float) = cx + rel / span * (w / 2)
-        drawRect(Color(0x4408090B))
+        // a soft fade at the edges so the strip melts into the world instead of ending
+        drawRect(Brush.horizontalGradient(
+            listOf(Color(0x00000000), Color(0x55000000), Color(0x55000000), Color(0x00000000))))
         // ticks every 15 degrees, letters on the cardinals
         for (i in 0 until 24) {
             val b = (i * 15.0 * Math.PI / 180.0).toFloat()
@@ -157,11 +173,15 @@ fun CompassStrip(yawNow: () -> Float, marks: List<CompassMark>, modifier: Modifi
             val fade = 1f - kotlin.math.abs(rel) / span
             if (i % 6 == 0) {
                 paint.textSize = with(density) { 12.sp.toPx() }
-                paint.color = android.graphics.Color.argb((fade * 230).toInt(), 233, 225, 211)
-                drawContext.canvas.nativeCanvas.drawText(listOf("N", "E", "S", "W")[i / 6], px, size.height * 0.68f, paint)
+                paint.color = android.graphics.Color.argb((fade * 220).toInt(), 245, 245, 247)
+                drawContext.canvas.nativeCanvas.drawText(listOf("N", "E", "S", "W")[i / 6], px, size.height * 0.72f, paint)
             } else {
-                drawLine(Ash.Paper.copy(alpha = 0.35f * fade), androidx.compose.ui.geometry.Offset(px, size.height * 0.62f),
-                    androidx.compose.ui.geometry.Offset(px, size.height * (if (i % 2 == 0) 0.92f else 0.8f)), strokeWidth = 1.5f)
+                drawLine(
+                    Ash.Paper.copy(alpha = 0.35f * fade),
+                    Offset(px, size.height * 0.68f),
+                    Offset(px, size.height * (if (i % 2 == 0) 0.95f else 0.85f)),
+                    strokeWidth = 1.5f,
+                )
             }
         }
         for (m in marks) {
@@ -171,13 +191,18 @@ fun CompassStrip(yawNow: () -> Float, marks: List<CompassMark>, modifier: Modifi
             val r = if (m.big) 5.5f else 3.5f
             val c = if (kotlin.math.abs(rel) > span) m.color.copy(alpha = 0.45f) else m.color
             // a little diamond
-            val path = androidx.compose.ui.graphics.Path().apply {
+            val path = Path().apply {
                 moveTo(px, size.height * 0.22f - r); lineTo(px + r, size.height * 0.22f)
                 lineTo(px, size.height * 0.22f + r); lineTo(px - r, size.height * 0.22f); close()
             }
             drawPath(path, c)
         }
-        drawLine(Ash.Accent, androidx.compose.ui.geometry.Offset(cx, size.height * 0.5f), androidx.compose.ui.geometry.Offset(cx, size.height), strokeWidth = 2f)
+        drawLine(
+            Ash.Accent,
+            Offset(cx, size.height * 0.52f),
+            Offset(cx, size.height),
+            strokeWidth = 2f,
+        )
     }
 }
 
@@ -187,13 +212,20 @@ fun ObjectiveLine(embers: Int, total: Int, text: String, modifier: Modifier = Mo
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             for (i in 0 until total) {
-                Box(Modifier.padding(end = 4.dp).size(7.dp).background(
-                    if (i < embers) Color(0xFFFF9A3C) else Ash.Paper.copy(alpha = 0.18f), CircleShape))
+                Box(
+                    Modifier.padding(end = 4.dp).size(7.dp).background(
+                        if (i < embers) Ash.Ember else Ash.Paper.copy(alpha = 0.18f), CircleShape,
+                    ),
+                )
             }
         }
-        Spacer(Modifier.height(5.dp))
-        BasicText(text, style = Ash.chip.copy(color = Ash.Paper.copy(alpha = 0.8f), fontSize = 11.sp,
-            shadow = Shadow(Ash.Shadow, blurRadius = 6f)), modifier = Modifier.widthIn(max = 260.dp))
+        Spacer(Modifier.height(6.dp))
+        BasicText(
+            text,
+            style = Ash.chip.copy(color = Ash.Paper.copy(alpha = 0.85f), fontSize = 12.sp, lineHeight = 16.sp),
+            shadow = Shadow(Ash.Shadow, blurRadius = 6f),
+            modifier = Modifier.widthIn(max = 250.dp),
+        )
     }
 }
 
@@ -205,12 +237,17 @@ fun Toast(title: String?, subtitle: String?) {
     AnimatedVisibility(title != null, enter = fadeIn(tween(500)) + scaleIn(initialScale = 0.92f), exit = fadeOut(tween(900))) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(Modifier.padding(bottom = 120.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                BasicText(last[0] ?: "", style = Ash.title.copy(fontSize = 22.sp, color = Color(0xFFFFC07A), letterSpacing = 0.3.em,
-                    shadow = Shadow(Color(0xCC000000), blurRadius = 16f), textAlign = TextAlign.Center))
+                BasicText(
+                    last[0] ?: "",
+                    style = Ash.title.copy(fontSize = 26.sp, letterSpacing = (-0.02f).em,
+                        shadow = Shadow(Color(0xCC000000), blurRadius = 16f), textAlign = TextAlign.Center),
+                )
                 if (!last[1].isNullOrBlank()) {
                     Spacer(Modifier.height(6.dp))
-                    BasicText(last[1]!!, style = Ash.caption.copy(fontSize = 11.sp, shadow = Shadow(Ash.Shadow, blurRadius = 8f),
-                        textAlign = TextAlign.Center))
+                    BasicText(
+                        last[1] ?: "",
+                        style = Ash.chip.copy(shadow = Shadow(Ash.Shadow, blurRadius = 8f), textAlign = TextAlign.Center),
+                    )
                 }
             }
         }

@@ -2,26 +2,27 @@ package com.ashfall.game.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.geometry.Size
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ashfall.game.NativeEngine
@@ -37,13 +38,13 @@ class StickState {
 
 /**
  * Floating joystick: it appears wherever the thumb lands in the left zone, which is far
- * more forgiving on phones than the web spike's fixed stick. Idle, it shows a faint hint.
+ * more forgiving on phones than a fixed stick. Idle, it shows a faint hint.
  */
 @Composable
 fun MovePad(stick: StickState, modifier: Modifier = Modifier) {
     var origin by remember { mutableStateOf<Offset?>(null) }
     var knob by remember { mutableStateOf(Offset.Zero) }
-    val activeAlpha by animateFloatAsState(if (origin != null) 1f else 0.55f, label = "stick")
+    val activeAlpha by animateFloatAsState(if (origin != null) 1f else 0.5f, label = "stick")
 
     Box(
         modifier.pointerInput(Unit) {
@@ -83,14 +84,16 @@ fun MovePad(stick: StickState, modifier: Modifier = Modifier) {
         },
     ) {
         Canvas(Modifier.fillMaxSize()) {
-            val baseR = 65.dp.toPx()
-            val center = origin ?: Offset(28.dp.toPx() + baseR, size.height - 28.dp.toPx() - baseR)
-            drawCircle(Color(0x4D08090B).copy(alpha = 0.3f * activeAlpha), baseR, center)
-            drawCircle(Color(0x38E9E1D3).copy(alpha = 0.22f * activeAlpha), baseR, center, style = Stroke(1.dp.toPx()))
+            val baseR = 62.dp.toPx()
+            val center = origin ?: Offset(30.dp.toPx() + baseR, size.height - 30.dp.toPx() - baseR)
+            // the ring: a faint filled disc with a hairline, so it reads without a hard edge
+            drawCircle(Color(0x33000000).copy(alpha = 0.55f * activeAlpha), baseR, center)
+            drawCircle(Ash.Paper.copy(alpha = 0.16f * activeAlpha), baseR, center, style = Stroke(1.dp.toPx()))
             val k = center + knob
-            drawCircle(Color(0x10000000), 28.dp.toPx(), k + Offset(0f, 4.dp.toPx()))
-            drawCircle(Color(0x38E9E1D3).copy(alpha = 0.22f * activeAlpha), 26.dp.toPx(), k)
-            drawCircle(Color(0x66E9E1D3).copy(alpha = 0.4f * activeAlpha), 26.dp.toPx(), k, style = Stroke(1.dp.toPx()))
+            // the knob: white at 55% with a soft drop shadow, the way iOS draws a scroll knob
+            drawCircle(Color(0x1A000000), 27.dp.toPx(), k + Offset(0f, 3.dp.toPx()))
+            drawCircle(Ash.Paper.copy(alpha = 0.55f * activeAlpha), 27.dp.toPx(), k)
+            drawCircle(Ash.Paper.copy(alpha = 0.85f), 27.dp.toPx(), k, style = Stroke(1.dp.toPx()))
         }
     }
 }
@@ -127,19 +130,27 @@ fun SprintButton(on: Boolean, stamina: Float, onToggle: () -> Unit, modifier: Mo
     val winded = stamina < 0
     val level by animateFloatAsState(kotlin.math.abs(stamina), label = "stamina")
     Box(
-        modifier.size(64.dp).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onToggle),
+        modifier.size(58.dp).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onToggle),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(Modifier.fillMaxSize()) {
             val r = size.minDimension / 2 - 3.dp.toPx()
-            drawCircle(Color(if (on) 0x66C9A36A else 0x4D08090B), r)
-            drawCircle(Color(0x30E9E1D3), r, style = Stroke(2.dp.toPx()))
+            val track = if (on) Ash.Accent.copy(alpha = 0.18f) else Color(0x33000000)
+            drawCircle(track, r)
+            drawCircle(Ash.Paper.copy(alpha = 0.14f), r, style = Stroke(1.5f.dp.toPx()))
             drawArc(
-                if (winded) Color(0xCCD0503C) else Color(0xE6C9A36A), -90f, 360f * level, false,
+                if (winded) Ash.Danger else Ash.Accent, -90f, 360f * level, false,
                 topLeft = Offset(center.x - r, center.y - r), size = Size(r * 2, r * 2),
-                style = Stroke(3.dp.toPx()),
+                style = Stroke(2.5f.dp.toPx(), cap = StrokeCap.Round),
             )
         }
-        BasicText("RUN", style = Ash.button.copy(color = if (on) Ash.Ink else Ash.Paper.copy(alpha = 0.8f), fontSize = 11.sp))
+        BasicText(
+            "RUN",
+            style = Ash.button.copy(
+                color = if (on) Ash.Accent else Ash.Paper.copy(alpha = 0.85f),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+        )
     }
 }

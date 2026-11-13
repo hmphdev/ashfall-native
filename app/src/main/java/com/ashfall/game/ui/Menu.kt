@@ -1,13 +1,13 @@
 package com.ashfall.game.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -32,7 +31,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -69,31 +68,57 @@ class MenuActions(
     val perfReport: () -> Unit,
 )
 
-/** Pause menu: the world stops behind it. */
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Pause menu: the world stops behind it.
+ *
+ * The whole thing is three grouped lists, the way the Settings app reads: where you are, the world,
+ * the story. Every row is a label and a value; nothing needs a caption to explain it.
+ */
 @Composable
 fun PauseMenu(s: MenuState, a: MenuActions) {
     var confirmNew by remember { mutableStateOf(false) }
-    MenuSheet(title = "PAUSED", onClose = a.resume) {
-        Section("JOURNEY")
-        BasicText(s.journal, style = Ash.chip.copy(fontSize = 12.sp, lineHeight = 17.sp, color = Ash.Paper.copy(alpha = 0.8f)))
-        Spacer(Modifier.height(8.dp))
-        Setting("World map", "Open ›", a.map)
-        Section("WORLD")
-        Setting("Weather", s.weather.label(), a.weather)
-        Setting("Sound", if (s.sound) "On" else "Off", a.sound)
-        Section("GRAPHICS")
-        Setting("Graphics", "${s.graphics}  ›", a.graphics)
-        Setting("FPS counter", if (s.showFps) "Shown" else "Hidden", a.fps)
-        Setting("Perf report", "Run ›", a.perfReport)
-        Section("STORY")
-        Setting("AI providers", s.aiLabel, a.ai)
-        Setting(
-            if (confirmNew) "Tap again: forget this story and world?" else "New story, new world",
-            s.storyTitle ?: "—",
-        ) { if (confirmNew) a.newStory() else confirmNew = true }
-        Spacer(Modifier.height(16.dp))
-        Row { Spacer(Modifier.weight(1f)); Chip("RESUME  ›", accent = true, onClick = a.resume) }
+    MenuSheet(title = "Paused", onClose = a.resume, action = { Chip("Resume", accent = true, onClick = a.resume) }) {
+        SectionHeader("JOURNEY")
+        Group {
+            row("Story", value = s.storyTitle ?: "—", note = s.journal.replace("\n", "  ·  "))
+            separator()
+            row("World map", value = "Open", chevron = true, onClick = a.map)
+        }
+
+        SectionHeader("WORLD")
+        Group {
+            row("Weather", value = s.weather.label(), note = "How often the sky turns", chevron = true, onClick = a.weather)
+            separator()
+            controlRow("Sound", "Wind, water and fire") { Toggle(s.sound, a.sound) }
+        }
+
+        SectionHeader("GRAPHICS")
+        Group {
+            row(
+                "Graphics",
+                value = s.graphics,
+                note = "Resolution, shadows, grass distance",
+                chevron = true,
+                onClick = a.graphics,
+            )
+            separator()
+            controlRow("FPS counter", "Shown on the HUD") { Toggle(s.showFps, a.fps) }
+            separator()
+            row("Perf report", value = "Run", note = "Cycles effects off to see what they cost", chevron = true, onClick = a.perfReport)
+        }
+
+        SectionHeader("STORY")
+        Group {
+            row("AI providers", value = s.aiLabel, note = "How people talk. Keys stay on this phone.", chevron = true, onClick = a.ai)
+            separator()
+            row(
+                if (confirmNew) "Tap again to erase this story" else "New story, new world",
+                note = if (confirmNew) "Everyone you've met and found goes with it" else (s.storyTitle ?: "—"),
+                onClick = { if (confirmNew) a.newStory() else confirmNew = true },
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+        GhostButton("Back to the world", onClick = a.resume)
     }
 }
 
@@ -109,101 +134,128 @@ fun GraphicsMenu(g: GraphicsSettings, screenShort: Int, fps: Int, gpuMs: Float, 
     val render = g.renderShort(screenShort.takeIf { it > 0 } ?: 720)
     val drawn = if (g.dynamicFps > 0) (render * renderScale).roundToInt() else render
     val upscaling = screenShort > 0 && (render < screenShort || g.dynamicFps > 0)
-    MenuSheet(title = "GRAPHICS", onClose = onClose) {
+    MenuSheet(title = "Graphics", onClose = onClose, action = { Chip("Done", accent = true, onClick = onClose) }) {
         // live result
         val parts = buildList {
             if (fps > 0) add("$fps fps")
             if (gpuMs >= 0f) add(String.format(Locale.US, "GPU %.1f ms", gpuMs))
             add(if (upscaling) "${drawn}p → ${screenShort}p ${if (g.engineUpscales(screenShort)) "SGSR" else "bilinear"}" else "${drawn}p native")
         }
-        BasicText(parts.joinToString("   ·   "), style = Ash.chip.copy(fontSize = 11.sp, color = Ash.Accent))
-        Spacer(Modifier.height(4.dp))
-        BasicText("Changes apply right away. GPU time is the number to watch: under 16.7 ms holds 60 fps, under 33 ms holds 30.",
-            style = Ash.chip.copy(fontSize = 10.sp, lineHeight = 14.sp))
-
-        Section("PRESET")
-        Pills(Quality.entries.map { it to it.label.lowercase().replaceFirstChar { c -> c.titlecase() } }, preset) { onChange(it.settings) }
-        if (preset == null) {
-            Spacer(Modifier.height(5.dp))
-            BasicText("Custom: your own mix below. Pick a preset to start over from it.", style = Ash.chip.copy(fontSize = 10.sp))
+        Group {
+            custom {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    BasicText(parts.joinToString("   ·   "), style = Ash.stat.copy(color = Ash.Accent))
+                }
+            }
+            separator()
+            custom {
+                BasicText(
+                    "Changes apply right away. GPU time is the number to watch: under 16.7 ms holds 60 fps, under 33 ms holds 30.",
+                    style = Ash.chip,
+                )
+            }
         }
 
-        Section("RESOLUTION")
+        SectionHeader("PRESET")
+        PillRow(
+            Quality.entries.map { it to it.label.lowercase().replaceFirstChar { c -> c.titlecase() } },
+            preset,
+        ) { onChange(it.settings) }
+        if (preset == null) {
+            Spacer(Modifier.height(6.dp))
+            BasicText("Custom: your own mix below. Pick a preset to start over from it.", style = Ash.footnote)
+        }
+
+        SectionHeader("RESOLUTION")
         val resOptions = buildList {
             for (r in GraphicsSettings.RESOLUTIONS) if (screenShort <= 0 || r < screenShort) add(r to "${r}p")
             // a preset's 720 on a 720p screen is native: keep its value so it still reads as that preset
             val native = if (g.resolution <= 0 || (screenShort > 0 && g.resolution >= screenShort)) g.resolution else 0
             add(native to if (screenShort > 0) "Native ${screenShort}p" else "Native")
         }
-        Option("Render resolution", "The biggest GPU cost: pixels drawn scale with its square. 600p draws 30% fewer than 720p.",
-            resOptions, g.resolution) { onChange(g.copy(resolution = it)) }
-        Option("Upscaler",
+        Option(
+            "Render resolution",
+            "The biggest GPU cost: pixels drawn scale with its square. 600p draws 30% fewer than 720p.",
+            resOptions, g.resolution,
+        ) { onChange(g.copy(resolution = it)) }
+        Option(
+            "Upscaler",
             if (upscaling) "SGSR sharpens edges back when the scene is smaller than the screen (about 1–2 ms on these GPUs). Bilinear is free but soft."
             else "Nothing to upscale at native resolution.",
-            Upscaler.entries.map { it to it.label }, g.upscaler, enabled = upscaling) { onChange(g.copy(upscaler = it)) }
-        Option("Dynamic resolution", "Holds the frame rate by drawing up to 35% fewer pixels only when the GPU falls behind; full resolution otherwise.",
-            GraphicsSettings.DYNAMIC_FPS.map { it to if (it == 0) "Off" else "$it fps" }, g.dynamicFps) { onChange(g.copy(dynamicFps = it)) }
+            Upscaler.entries.map { it to it.label }, g.upscaler, enabled = upscaling,
+        ) { onChange(g.copy(upscaler = it)) }
+        Option(
+            "Dynamic resolution",
+            "Holds the frame rate by drawing up to 35% fewer pixels only when the GPU falls behind; full resolution otherwise.",
+            GraphicsSettings.DYNAMIC_FPS.map { it to if (it == 0) "Off" else "$it fps" }, g.dynamicFps,
+        ) { onChange(g.copy(dynamicFps = it)) }
 
-        Section("LIGHT")
-        Option("Shadows", "High has soft edges (4 lookups a pixel). Off also skips drawing the shadow map.",
-            listOf(0 to "Off", 1 to "Low", 2 to "Medium", 3 to "High"), g.shadows) { onChange(g.copy(shadows = it)) }
-        Option("Normal maps", "Surface relief on nearby textures. Subtle on the painted style, costs texture reads.",
-            onOff, g.normalMaps) { onChange(g.copy(normalMaps = it)) }
-        Option("Sun shafts", "Light rays when facing the sun. Nearly free when the sun is off screen.",
-            onOff, g.sunShafts) { onChange(g.copy(sunShafts = it)) }
+        SectionHeader("LIGHT")
+        Option(
+            "Shadows",
+            "High has soft edges (4 lookups a pixel). Off also skips drawing the shadow map.",
+            listOf(0 to "Off", 1 to "Low", 2 to "Medium", 3 to "High"), g.shadows,
+        ) { onChange(g.copy(shadows = it)) }
+        Option(
+            "Normal maps",
+            "Surface relief on nearby textures. Subtle on the painted style, costs texture reads.",
+            onOff, g.normalMaps,
+        ) { onChange(g.copy(normalMaps = it)) }
+        Option(
+            "Sun shafts",
+            "Light rays when facing the sun. Nearly free when the sun is off screen.",
+            onOff, g.sunShafts,
+        ) { onChange(g.copy(sunShafts = it)) }
 
-        Section("WORLD")
-        Option("Grass distance", "Grass blades are thin, dense geometry: the heaviest thing to fill on low-end GPUs.",
-            listOf(20 to "Near", 32 to "Medium", 48 to "Far"), g.grassDistance) { onChange(g.copy(grassDistance = it)) }
-        Option("Detail distance", "How far small props and plant clumps are drawn.",
-            listOf(75 to "Short", 90 to "Medium", 100 to "Full"), g.detailDistance) { onChange(g.copy(detailDistance = it)) }
-        Option("Building outlines", "Ink lines on buildings and props (an extra pass over them). People always keep theirs.",
-            onOff, g.outlines) { onChange(g.copy(outlines = it)) }
+        SectionHeader("WORLD")
+        Option(
+            "Grass distance",
+            "Grass blades are thin, dense geometry: the heaviest thing to fill on low-end GPUs.",
+            listOf(20 to "Near", 32 to "Medium", 48 to "Far"), g.grassDistance,
+        ) { onChange(g.copy(grassDistance = it)) }
+        Option(
+            "Detail distance",
+            "How far small props and plant clumps are drawn.",
+            listOf(75 to "Short", 90 to "Medium", 100 to "Full"), g.detailDistance,
+        ) { onChange(g.copy(detailDistance = it)) }
+        Option(
+            "Building outlines",
+            "Ink lines on buildings and props (an extra pass over them). People always keep theirs.",
+            onOff, g.outlines,
+        ) { onChange(g.copy(outlines = it)) }
 
-        Section("IMAGE")
-        Option("Anti-aliasing", "FXAA: smooths jagged edges in one cheap pass.", onOff, g.fxaa) { onChange(g.copy(fxaa = it)) }
-        Option("Texture filtering", "Keeps the ground sharp at shallow angles. Some GPUs (Mali) ignore it.",
-            listOf(1 to "1x", 2 to "2x", 4 to "4x"), g.anisotropy) { onChange(g.copy(anisotropy = it)) }
-
-        Spacer(Modifier.height(16.dp))
-        Row { Spacer(Modifier.weight(1f)); Chip("DONE", accent = true, onClick = onClose) }
+        SectionHeader("IMAGE")
+        Option(
+            "Anti-aliasing",
+            "FXAA: smooths jagged edges in one cheap pass.",
+            onOff, g.fxaa,
+        ) { onChange(g.copy(fxaa = it)) }
+        Option(
+            "Texture filtering",
+            "Keeps the ground sharp at shallow angles. Some GPUs (Mali) ignore it.",
+            listOf(1 to "1x", 2 to "2x", 4 to "4x"), g.anisotropy,
+        ) { onChange(g.copy(anisotropy = it)) }
     }
 }
 
 private val onOff = listOf(false to "Off", true to "On")
 
-/** One option: its name and what it costs on the left, the choices as pills. */
+/**
+ * One option: its name and what it costs on the left, the choices as a segmented control (or a row
+ * of pills when the labels are too wide for one).
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun <T> Option(name: String, hint: String, options: List<Pair<T, String>>, value: T, enabled: Boolean = true,
                        onPick: (T) -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp).alpha(if (enabled) 1f else 0.45f)) {
-        BasicText(name, style = Ash.choice)
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp).disabled(enabled)) {
+        BasicText(name, style = Ash.action)
         Spacer(Modifier.height(2.dp))
-        BasicText(hint, style = Ash.chip.copy(fontSize = 10.sp, lineHeight = 14.sp))
-        Spacer(Modifier.height(6.dp))
-        Pills(options, value, enabled, onPick)
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun <T> Pills(options: List<Pair<T, String>>, value: T?, enabled: Boolean = true, onPick: (T) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for ((v, label) in options) {
-            val on = v == value
-            val shape = RoundedCornerShape(3.dp)
-            BasicText(
-                label,
-                style = if (on) Ash.button.copy(fontSize = 12.sp) else Ash.choice.copy(fontSize = 12.sp),
-                modifier = Modifier
-                    .background(if (on) Ash.Accent.copy(alpha = 0.92f) else Ash.Paper.copy(alpha = 0.05f), shape)
-                    .border(1.dp, if (on) Color.Transparent else Ash.Paper.copy(alpha = 0.14f), shape)
-                    .clickable(enabled = enabled && !on) { onPick(v) }
-                    .heightIn(min = 34.dp)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-        }
+        BasicText(hint, style = Ash.footnote)
+        Spacer(Modifier.height(8.dp))
+        val wide = options.any { it.second.length > 8 } || options.sumOf { it.second.length } > 18
+        if (wide) PillRow(options, value) { onPick(it) }
+        else Segmented(options, value) { onPick(it) }
     }
 }
 
@@ -220,77 +272,81 @@ fun AiSettings(config: LlmConfig, router: LlmRouter, onChange: (LlmConfig) -> Un
     var open by remember { mutableStateOf<String?>(null) }
     val results = remember { mutableStateMapOf<String, String>() }
     val scope = rememberCoroutineScope()
-    MenuSheet(title = "AI PROVIDERS", onClose = onClose) {
+    MenuSheet(title = "AI providers", onClose = onClose, action = { Chip("Done", accent = true, onClick = onClose) }) {
         BasicText(
             "People talk through these, tried top to bottom: if one fails, rate-limits or times out, the next answers. " +
                 "Keys stay on this phone.",
-            style = Ash.chip.copy(fontSize = 11.sp, lineHeight = 15.sp),
+            style = Ash.chip,
         )
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         if (env == null) {
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Chip("PASTE .env") { env = "" }
-            }
+            Chip("Paste .env") { env = "" }
         } else {
             Field("Paste your roleplay-cli .env", env!!, onTyping, multiline = true) { env = it }
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                Chip("IMPORT", accent = true) {
+                Chip("Import", accent = true) {
                     val (next, n) = EnvImport.apply(config, env!!)
                     onChange(next)
                     notice = "Imported $n provider key${if (n == 1) "" else "s"}"
                     env = null
                 }
-                Chip("CANCEL") { env = null }
+                Chip("Cancel") { env = null }
             }
         }
-        notice?.let { Spacer(Modifier.height(6.dp)); BasicText(it, style = Ash.chip.copy(color = Ash.Accent)) }
-        Section("ROUTING ORDER")
+        notice?.let { Spacer(Modifier.height(8.dp)); BasicText(it, style = Ash.chip.copy(color = Ash.Accent)) }
+
+        SectionHeader("ROUTING ORDER")
         for (p in config.providers) {
             val id = p.kind.id
             val expanded = open == id
-            Column(
-                Modifier.fillMaxWidth().padding(vertical = 3.dp)
-                    .background(Ash.Paper.copy(alpha = if (expanded) 0.06f else 0.03f), RoundedCornerShape(3.dp))
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    BasicText(if (p.enabled) "●" else "○", style = Ash.choice.copy(color = if (p.usable) Ash.Accent else Ash.Muted),
-                        modifier = Modifier.clickable { onChange(config.with(p.copy(enabled = !p.enabled))) }.padding(end = 8.dp))
-                    Column(Modifier.weight(1f).clickable { open = if (expanded) null else id }) {
-                        BasicText(p.kind.label, style = Ash.choice)
+            Group(Modifier.padding(vertical = 4.dp)) {
+                custom {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
                         BasicText(
-                            when {
-                                !p.enabled -> "off"
-                                p.usable -> p.model
-                                p.kind.needsKey -> "no key"
-                                else -> "not set up"
-                            },
-                            style = Ash.chip,
+                            if (p.enabled) "●" else "○",
+                            style = Ash.action.copy(color = if (p.usable) Ash.Accent else Ash.Faint, fontSize = 12.sp),
+                            modifier = Modifier.clickable { onChange(config.with(p.copy(enabled = !p.enabled))) }.padding(end = 10.dp),
                         )
+                        Column(
+                            Modifier.weight(1f).clickable { open = if (expanded) null else id },
+                        ) {
+                            BasicText(p.kind.label, style = Ash.action)
+                            BasicText(
+                                when {
+                                    !p.enabled -> "off"
+                                    p.usable -> p.model
+                                    p.kind.needsKey -> "no key"
+                                    else -> "not set up"
+                                },
+                                style = Ash.footnote,
+                            )
+                        }
+                        BasicText("▲", style = Ash.chip, modifier = Modifier.clickable { onChange(config.move(p.kind, -1)) }.padding(8.dp))
+                        BasicText("▼", style = Ash.chip, modifier = Modifier.clickable { onChange(config.move(p.kind, 1)) }.padding(8.dp))
                     }
-                    BasicText("▲", style = Ash.choice, modifier = Modifier.clickable { onChange(config.move(p.kind, -1)) }.padding(8.dp))
-                    BasicText("▼", style = Ash.choice, modifier = Modifier.clickable { onChange(config.move(p.kind, 1)) }.padding(8.dp))
                 }
                 if (expanded) {
-                    Spacer(Modifier.height(6.dp))
-                    if (p.kind.needsKey) Field("API key", p.apiKey, onTyping, secret = true) { onChange(config.with(p.copy(apiKey = it.trim(), touched = true))) }
-                    Field("Model", p.model, onTyping) { onChange(config.with(p.copy(model = it.trim(), touched = true))) }
-                    Field("Base URL", p.baseUrl, onTyping) { onChange(config.with(p.copy(baseUrl = it.trim(), touched = true))) }
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Chip("TEST") {
-                            results[id] = "Testing…"
-                            scope.launch { results[id] = router.test(p) }
+                    separator()
+                    custom {
+                        Column {
+                            if (p.kind.needsKey) Field("API key", p.apiKey, onTyping, secret = true) { onChange(config.with(p.copy(apiKey = it.trim(), touched = true))) }
+                            Field("Model", p.model, onTyping) { onChange(config.with(p.copy(model = it.trim(), touched = true))) }
+                            Field("Base URL", p.baseUrl, onTyping) { onChange(config.with(p.copy(baseUrl = it.trim(), touched = true))) }
+                            Spacer(Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Chip("Test") {
+                                    results[id] = "Testing…"
+                                    scope.launch { results[id] = router.test(p) }
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                BasicText(results[id] ?: "", style = Ash.chip, modifier = Modifier.weight(1f))
+                            }
                         }
-                        Spacer(Modifier.width(8.dp))
-                        BasicText(results[id] ?: "", style = Ash.chip.copy(fontSize = 11.sp), modifier = Modifier.weight(1f))
                     }
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
-        Row { Spacer(Modifier.weight(1f)); Chip("DONE", accent = true, onClick = onClose) }
     }
 }
 
@@ -298,61 +354,61 @@ fun AiSettings(config: LlmConfig, router: LlmRouter, onChange: (LlmConfig) -> Un
 private fun Field(label: String, value: String, onTyping: (Boolean) -> Unit, secret: Boolean = false, multiline: Boolean = false,
                   onValue: (String) -> Unit) {
     var reveal by remember { mutableStateOf(false) }
-    Column(Modifier.padding(vertical = 3.dp)) {
-        Row {
-            BasicText(label.uppercase(), style = Ash.chip.copy(fontSize = 9.sp), modifier = Modifier.weight(1f))
+    Column(Modifier.padding(vertical = 5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BasicText(label, style = Ash.section, modifier = Modifier.weight(1f))
             if (secret && value.isNotEmpty())
-                BasicText(if (reveal) "HIDE" else "SHOW", style = Ash.chip.copy(fontSize = 9.sp), modifier = Modifier.clickable { reveal = !reveal })
+                BasicText(
+                    if (reveal) "Hide" else "Show",
+                    style = Ash.chip.copy(color = Ash.Accent),
+                    modifier = Modifier.clickable { reveal = !reveal }.padding(4.dp),
+                )
         }
-        Spacer(Modifier.height(3.dp))
+        Spacer(Modifier.height(4.dp))
         BasicTextField(
             value, onValue,
-            textStyle = Ash.choice.copy(fontSize = 13.sp),
+            textStyle = Ash.choice,
             cursorBrush = SolidColor(Ash.Accent),
             singleLine = !multiline,
             visualTransformation = if (secret && !reveal) PasswordVisualTransformation() else VisualTransformation.None,
             modifier = Modifier.fillMaxWidth()
-                .then(if (multiline) Modifier.heightIn(min = 90.dp, max = 180.dp) else Modifier)
-                .background(Ash.Paper.copy(alpha = 0.06f), RoundedCornerShape(3.dp))
-                .border(1.dp, Ash.Paper.copy(alpha = 0.14f), RoundedCornerShape(3.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .then(if (multiline) Modifier.heightIn(min = 88.dp, max = 176.dp) else Modifier)
+                .clip(Ash.field)
+                .background(Ash.PanelHigher)
+                .border(1.dp, Ash.Hairline, Ash.field)
+                .padding(horizontal = 13.dp, vertical = 10.dp)
                 .onFocusChanged { onTyping(it.isFocused) },
         )
     }
 }
 
-@Composable
-private fun MenuSheet(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {
-    Box(Modifier.fillMaxSize().background(Color(0xB30B0C0E)).clickable(onClick = onClose).imePadding(), contentAlignment = Alignment.Center) {
-        val shape = RoundedCornerShape(6.dp)
-        Column(
-            Modifier.padding(16.dp).widthIn(max = 560.dp).fillMaxWidth()
-                .background(Ash.Panel, shape).border(1.dp, Ash.Accent.copy(alpha = 0.3f), shape)
-                .clickable(enabled = false) {}
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 18.dp),
-        ) {
-            BasicText(title, style = Ash.title)
-            Spacer(Modifier.height(8.dp))
-            content()
-        }
-    }
-}
 
+/**
+ * The sheet every menu lives in: a scrim over the world, one rounded card, a title, and an action on
+ * the right of the title. Tapping the scrim closes it.
+ */
 @Composable
-private fun Section(name: String) {
-    Spacer(Modifier.height(16.dp))
-    BasicText(name, style = Ash.speaker)
-    Spacer(Modifier.height(8.dp))
-}
-
-@Composable
-private fun Setting(name: String, value: String, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
+fun MenuSheet(title: String, onClose: () -> Unit, action: (@Composable () -> Unit)? = null,
+              content: @Composable () -> Unit) {
+    Box(
+        Modifier.fillMaxSize().background(Ash.Scrim).clickableNoRipple(onClose).imePadding(),
+        contentAlignment = Alignment.Center,
     ) {
-        BasicText(name, style = Ash.choice, modifier = Modifier.weight(1f))
-        BasicText(value, style = Ash.choice.copy(color = Ash.Accent))
+        Column(
+            Modifier.padding(18.dp).widthIn(max = 540.dp).fillMaxWidth()
+                .clip(Ash.sheet)
+                .background(Ash.Panel)
+                .border(1.dp, Ash.Hairline, Ash.sheet)
+                .clickableNoRipple {}
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp, vertical = 20.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                BasicText(title, style = Ash.title, modifier = Modifier.weight(1f))
+                if (action != null) action()
+            }
+            content()
+            Spacer(Modifier.height(8.dp))
+        }
     }
 }

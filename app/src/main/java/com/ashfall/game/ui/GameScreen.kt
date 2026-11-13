@@ -7,7 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -412,31 +410,28 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         if (!inSetup && !showTitle) Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).imePadding()) {
             // top left: menu, then the goal
             Column(Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 12.dp)) {
-                BasicText(
-                    "☰  ${campaign?.title?.uppercase() ?: "ASHFALL"}",
-                    style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.8f), fontSize = 10.sp),
-                    modifier = Modifier
-                        .background(Color(0x5508090B), RoundedCornerShape(3.dp))
-                        .clickable { menuOpen = true }
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                HudButton(
+                    glyph = "☰",
+                    label = "Menu",
+                    onClick = { menuOpen = true },
                 )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 ObjectiveLine(Quest.count(save.embers), Quest.TOTAL, Quest.objective(save.embers, save.beacon, save.revealed))
             }
             // top centre: the compass, and where you are
-            Column(Modifier.align(Alignment.TopCenter).padding(top = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.align(Alignment.TopCenter).padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 CompassStrip({ yaw.floatValue }, marks)
-                Spacer(Modifier.height(3.dp))
-                BasicText(listOf(place.label.uppercase(), clockText(clock)).filter { it.isNotBlank() }.joinToString("  ·  "),
-                    style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.6f), fontSize = 9.sp,
-                        shadow = Shadow(Ash.Shadow, blurRadius = 6f)))
+                Spacer(Modifier.height(4.dp))
+                BasicText(
+                    listOf(place.label.uppercase(), clockText(clock)).filter { it.isNotBlank() }.joinToString("  ·  "),
+                    style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.75f)),
+                    shadow = Shadow(Ash.Shadow, blurRadius = 6f),
+                )
             }
-            // top right: fps (tap: quality, long-press: perf probes), the map, notices
+            // top right: the map, then fps (tap: quality, long-press: perf probes), notices
             Column(Modifier.align(Alignment.TopEnd).padding(end = 16.dp, top = 12.dp), horizontalAlignment = Alignment.End) {
-                BasicText("MAP", style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.85f), fontSize = 10.sp),
-                    modifier = Modifier.background(Color(0x5508090B), RoundedCornerShape(3.dp)).clickable { mapPose = pose.copyOf(); mapOpen = true }
-                        .padding(horizontal = 12.dp, vertical = 8.dp))
-                Spacer(Modifier.height(8.dp))
+                HudButton(glyph = "◈", label = "Map", onClick = { mapPose = pose.copyOf(); mapOpen = true })
+                Spacer(Modifier.height(12.dp))
                 StatsChip(
                     fps = if (showFps) fps else 0,
                     quality = if (!showFps) "" else statsLabel(graphics, gpuMs, renderScale, probe),
@@ -463,7 +458,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                     visible = (ride.startsWith("Horse") || ride == "Riding") && !paused,
                     label = if (ride == "Riding") "Dismount" else "Ride",
                     onClick = { NativeEngine.mount() },
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 186.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 178.dp),
                 )
                 SprintButton(
                     on = sprintOn, stamina = stamina, onToggle = { sprintOn = !sprintOn },
@@ -535,10 +530,16 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 beacon = save.beacon,
                 ready = ready,
                 aiLabel = router.current()?.label ?: "Offline",
+                quality = graphics.preset() ?: Quality.BALANCED,
+                sound = sound,
+                weather = weather,
                 onContinue = { showTitle = false; hintVisible = true },
                 onBegin = { showTitle = false; hintVisible = true },
                 onNewStory = { beginNewStory() },
                 onAi = { aiOpen = true },
+                onGraphics = { graphicsOpen = true },
+                onToggleSound = { sound = !sound; prefs.sound = sound },
+                onWeather = { weather = weather.next(); prefs.weather = weather },
             )
         }
         if (graphicsOpen) GraphicsMenu(
@@ -586,13 +587,18 @@ private fun ArrivalCard(title: String?, player: String?) {
     if (title != null) last[0] = title
     AnimatedVisibility(title != null, enter = fadeIn(tween(700)), exit = fadeOut(tween(1100))) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.padding(top = 54.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                BasicText(last[0] ?: "", style = Ash.title.copy(fontSize = 24.sp, letterSpacing = 0.32.em,
-                    shadow = Shadow(Ash.Shadow, blurRadius = 14f), textAlign = TextAlign.Center))
+            Column(Modifier.padding(top = 58.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                BasicText(
+                    last[0] ?: "",
+                    style = Ash.title.copy(fontSize = 26.sp, letterSpacing = (-0.02f).em,
+                        shadow = Shadow(Ash.Shadow, blurRadius = 14f), textAlign = TextAlign.Center),
+                )
                 if (!player.isNullOrBlank()) {
                     Spacer(Modifier.height(6.dp))
-                    BasicText(player.uppercase(), style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.6f),
-                        shadow = Shadow(Ash.Shadow, blurRadius = 8f)))
+                    BasicText(
+                        player.uppercase(),
+                        style = Ash.chip.copy(shadow = Shadow(Ash.Shadow, blurRadius = 8f), textAlign = TextAlign.Center),
+                    )
                 }
             }
         }

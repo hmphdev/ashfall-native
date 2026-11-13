@@ -10,8 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +33,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -61,41 +60,50 @@ fun ChatPanel(talk: TalkController, onSend: (String) -> Unit, onLeave: () -> Uni
         exit = fadeOut(tween(160)) + slideOutVertically(tween(200)) { it / 4 },
         modifier = modifier,
     ) {
-        val shape = RoundedCornerShape(6.dp)
+        val shape = Ash.card
         var input by remember { mutableStateOf("") }
         Column(
             Modifier
                 .padding(end = 14.dp, bottom = 14.dp, start = 14.dp)
                 .widthIn(max = 470.dp)
                 .fillMaxWidth()
-                .shadow(24.dp, shape)
-                .background(Ash.Panel, shape)
-                .border(1.dp, Ash.Accent.copy(alpha = 0.28f), shape)
-                .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 12.dp),
+                .shadow(26.dp, shape)
+                .clip(shape)
+                .background(Ash.Panel)
+                .border(1.dp, Ash.Hairline, shape)
+                .padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 BasicText((p?.name ?: "").uppercase(), style = Ash.speaker, modifier = Modifier.weight(1f))
-                if (talk.thinking) BasicText("…", style = Ash.speaker.copy(color = Ash.Muted))
+                if (talk.thinking) BasicText("…", style = Ash.chip)
                 Spacer(Modifier.width(10.dp))
-                BasicText("LEAVE", style = Ash.chip.copy(color = Ash.Paper.copy(alpha = 0.6f)),
-                    modifier = Modifier.clickable(onClick = onLeave).padding(4.dp))
+                BasicText(
+                    "Leave",
+                    style = Ash.chip.copy(color = Ash.Paper.copy(alpha = 0.7f)),
+                    modifier = Modifier.clickable(onClick = onLeave).padding(4.dp),
+                )
             }
             if (talk.you.isNotEmpty()) {
-                Spacer(Modifier.height(6.dp))
-                BasicText("“${talk.you}”", style = Ash.chip.copy(color = Ash.Muted, fontSize = 12.sp))
+                Spacer(Modifier.height(8.dp))
+                BasicText("“${talk.you}”", style = Ash.chip.copy(color = Ash.Muted))
             }
-            Spacer(Modifier.height(7.dp))
-            BasicText(talk.line.ifEmpty { if (talk.thinking) "…" else "" }, style = Ash.dialogue.copy(fontSize = 16.sp, lineHeight = 23.sp))
+            Spacer(Modifier.height(8.dp))
+            BasicText(
+                talk.line.ifEmpty { if (talk.thinking) "…" else "" },
+                style = Ash.dialogue,
+            )
             if (talk.offlineHint) {
-                Spacer(Modifier.height(6.dp))
-                BasicText("Offline: set up an AI provider in the menu to talk freely.",
-                    style = Ash.chip.copy(color = Ash.Accent.copy(alpha = 0.7f)))
+                Spacer(Modifier.height(8.dp))
+                BasicText(
+                    "Offline: set up an AI provider in the menu to talk freely.",
+                    style = Ash.chip.copy(color = Ash.Accent.copy(alpha = 0.8f)),
+                )
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 for (s in talk.suggestions) Chip(s) { onSend(s) }
             }
-            Spacer(Modifier.height(9.dp))
+            Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val send = {
                     if (input.isNotBlank()) onSend(input)
@@ -103,11 +111,12 @@ fun ChatPanel(talk: TalkController, onSend: (String) -> Unit, onLeave: () -> Uni
                 }
                 Box(
                     Modifier.weight(1f)
-                        .background(Ash.Paper.copy(alpha = 0.06f), RoundedCornerShape(3.dp))
-                        .border(1.dp, Ash.Paper.copy(alpha = 0.14f), RoundedCornerShape(3.dp))
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                        .clip(Ash.field)
+                        .background(Ash.PanelHigher)
+                        .border(1.dp, Ash.Hairline, Ash.field)
+                        .padding(horizontal = 13.dp, vertical = 10.dp),
                 ) {
-                    if (input.isEmpty()) BasicText("Say something…", style = Ash.choice.copy(color = Ash.Muted))
+                    if (input.isEmpty()) BasicText("Say something…", style = Ash.choice.copy(color = Ash.Faint))
                     BasicTextField(
                         input, { input = it },
                         textStyle = Ash.choice,
@@ -119,32 +128,10 @@ fun ChatPanel(talk: TalkController, onSend: (String) -> Unit, onLeave: () -> Uni
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                Chip("SAY", accent = true) { send() }
+                Chip("Say", accent = true) { send() }
             }
         }
     }
-}
-
-@Composable
-fun Chip(label: String, accent: Boolean = false, onClick: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val shape = RoundedCornerShape(3.dp)
-    BasicText(
-        label,
-        style = if (accent) Ash.button.copy(fontSize = 12.sp) else Ash.choice.copy(fontSize = 12.sp),
-        modifier = Modifier
-            .background(
-                when {
-                    accent -> Ash.Accent.copy(alpha = if (pressed) 0.75f else 0.92f)
-                    pressed -> Ash.Accent.copy(alpha = 0.16f)
-                    else -> Ash.Paper.copy(alpha = 0.05f)
-                }, shape,
-            )
-            .border(1.dp, if (accent) Color.Transparent else Ash.Paper.copy(alpha = 0.14f), shape)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 8.dp),
-    )
 }
 
 /** A line someone calls out as you pass: a subtitle, no panel, nothing to answer. */
@@ -155,14 +142,18 @@ fun BarkSubtitle(bark: Pair<String, String>?, modifier: Modifier = Modifier) {
     AnimatedVisibility(bark != null, enter = fadeIn(tween(250)), exit = fadeOut(tween(600)), modifier = modifier) {
         val b = last[0] ?: return@AnimatedVisibility
         Column(
-            Modifier.widthIn(max = 520.dp).background(Color(0x8008090B), RoundedCornerShape(4.dp))
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+            Modifier.widthIn(max = 520.dp).clip(RoundedCornerShape(16.dp))
+                .background(Ash.Glass)
+                .padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             BasicText(b.first.uppercase(), style = Ash.speaker)
-            Spacer(Modifier.height(3.dp))
-            BasicText(b.second, style = Ash.dialogue.copy(fontSize = 15.sp, lineHeight = 21.sp, textAlign = TextAlign.Center,
-                shadow = Shadow(Ash.Shadow, blurRadius = 6f)))
+            Spacer(Modifier.height(4.dp))
+            BasicText(
+                b.second,
+                style = Ash.dialogue.copy(fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.Center,
+                    shadow = Shadow(Ash.Shadow, blurRadius = 6f)),
+            )
         }
     }
 }

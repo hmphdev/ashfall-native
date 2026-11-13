@@ -29,10 +29,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -87,28 +89,34 @@ fun MapScreen(save: SaveState, landmarks: Landmarks, px: Float, pz: Float, yaw: 
             isAntiAlias = true
             textAlign = android.graphics.Paint.Align.CENTER
             setShadowLayer(4f, 0f, 1f, android.graphics.Color.BLACK)
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.NORMAL)
         }
     }
-    Box(Modifier.fillMaxSize().background(Color(0xE60B0C0E)).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
-        val shape = RoundedCornerShape(6.dp)
+    Box(Modifier.fillMaxSize().background(Ash.Scrim).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
         Column(
-            Modifier.padding(14.dp).widthIn(max = 620.dp).fillMaxWidth()
-                .background(Ash.Panel, shape).border(1.dp, Ash.Accent.copy(alpha = 0.3f), shape)
+            Modifier.padding(18.dp).widthIn(max = 620.dp).fillMaxWidth()
+                .clip(Ash.sheet)
+                .background(Ash.Panel)
+                .border(1.dp, Ash.Hairline, Ash.sheet)
                 .clickable(enabled = false) {}
-                .padding(14.dp),
+                .padding(16.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                BasicText("THE WORLD", style = Ash.title, modifier = Modifier.weight(1f))
+                BasicText("The world", style = Ash.title, modifier = Modifier.weight(1f))
                 Chip("−") { zoom = (zoom + 1).coerceAtMost(zooms.lastIndex) }
                 Spacer(Modifier.padding(3.dp))
                 Chip("+") { zoom = (zoom - 1).coerceAtLeast(0) }
                 Spacer(Modifier.padding(3.dp))
-                Chip("ME") { cx = px; cz = pz }
+                Chip("Me") { cx = px; cz = pz }
                 Spacer(Modifier.padding(3.dp))
-                Chip("CLOSE", accent = true, onClick = onClose)
+                Chip("Close", accent = true, onClick = onClose)
             }
-            Spacer(Modifier.height(10.dp))
-            Box(Modifier.fillMaxWidth().aspectRatio(1.35f)) {
+            Spacer(Modifier.height(12.dp))
+            Box(
+                Modifier.fillMaxWidth().aspectRatio(1.35f)
+                    .clip(Ash.card)
+                    .border(1.dp, Ash.Hairline, Ash.card),
+            ) {
                 Canvas(
                     Modifier.fillMaxSize()
                         .pointerInput(zoom) {
@@ -140,24 +148,24 @@ fun MapScreen(save: SaveState, landmarks: Landmarks, px: Float, pz: Float, yaw: 
                         drawImage(bm.asImageBitmap(), dstOffset = IntOffset((sx(bx) - side / 2).toInt(), (sz(bz) - side / 2).toInt()),
                             dstSize = IntSize(side.toInt(), side.toInt()))
                     }
-                    paint.textSize = with(density) { 10.sp.toPx() }
-                    paint.color = android.graphics.Color.rgb(233, 225, 211)
+                    paint.textSize = with(density) { 11.sp.toPx() }
+                    paint.color = android.graphics.Color.rgb(245, 245, 247)
                     for (s in save.sites) {
                         val x = sx(s.x); val y = sz(s.z)
                         if (x < -40 || y < -40 || x > size.width + 40 || y > size.height + 40) continue
                         val visited = s.id in save.visitedIds
                         val r = if (s.kind == "city") 7f else 4.5f
-                        drawCircle(Color.Black.copy(alpha = 0.6f), r + 2f, Offset(x, y))
-                        drawCircle(if (visited) Ash.Accent else Ash.Paper.copy(alpha = 0.7f), r, Offset(x, y))
-                        if (selected?.id == s.id) drawCircle(Color.White, r + 5f, Offset(x, y), style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
-                        drawContext.canvas.nativeCanvas.drawText(s.name, x, y - r - 5f, paint)
+                        drawCircle(Color.Black.copy(alpha = 0.55f), r + 2f, Offset(x, y))
+                        drawCircle(if (visited) Ash.Accent else Ash.Paper.copy(alpha = 0.75f), r, Offset(x, y))
+                        if (selected?.id == s.id) drawCircle(Ash.Accent, r + 5f, Offset(x, y), style = Stroke(2f))
+                        drawContext.canvas.nativeCanvas.drawText(s.name, x, y - r - 6f, paint)
                     }
                     for (sh in landmarks.shrines) {
                         val found = (save.embers shr sh.biome) and 1 == 1
                         val heard = (save.revealed shr sh.biome) and 1 == 1
                         if (!found && !heard) continue
                         val x = sx(sh.x); val y = sz(sh.z)
-                        val c = if (found) Color(0x88FFB070) else Color(0xFFFF9A3C)
+                        val c = if (found) Color(0x88FFB070) else Ash.Ember
                         val p = Path().apply { moveTo(x, y - 8); lineTo(x + 6, y); lineTo(x, y + 8); lineTo(x - 6, y); close() }
                         drawPath(p, c)
                     }
@@ -170,19 +178,19 @@ fun MapScreen(save: SaveState, landmarks: Landmarks, px: Float, pz: Float, yaw: 
                     rotate(Math.toDegrees(-yaw.toDouble()).toFloat(), Offset(ux, uy)) {
                         val p = Path().apply { moveTo(ux, uy - 11); lineTo(ux + 7, uy + 7); lineTo(ux, uy + 3); lineTo(ux - 7, uy + 7); close() }
                         drawPath(p, Color.Black.copy(alpha = 0.5f))
-                        drawPath(p, Color.White, style = androidx.compose.ui.graphics.drawscope.Stroke(2f))
+                        drawPath(p, Color.White, style = Stroke(2f))
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             val sel = selected
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (sel == null) {
-                    BasicText("Drag to look around. Tap a place you've visited to travel there.", style = Ash.chip.copy(fontSize = 11.sp),
+                    BasicText("Drag to look around. Tap a place you've visited to travel there.", style = Ash.chip,
                         modifier = Modifier.weight(1f))
                 } else {
-                    BasicText("${sel.name} · ${sel.kind}", style = Ash.choice, modifier = Modifier.weight(1f))
-                    if (sel.id in save.visitedIds) Chip("TRAVEL  ›", accent = true) { onTravel(sel) }
+                    BasicText("${sel.name} · ${sel.kind}", style = Ash.action, modifier = Modifier.weight(1f))
+                    if (sel.id in save.visitedIds) Chip("Travel", accent = true) { onTravel(sel) }
                     else BasicText("not visited yet", style = Ash.chip)
                 }
             }
