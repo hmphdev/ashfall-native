@@ -424,8 +424,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 Spacer(Modifier.height(4.dp))
                 BasicText(
                     listOf(place.label.uppercase(), clockText(clock)).filter { it.isNotBlank() }.joinToString("  ·  "),
-                    style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.75f)),
-                    shadow = Shadow(Ash.Shadow, blurRadius = 6f),
+                    style = Ash.caption.copy(color = Ash.Paper.copy(alpha = 0.75f), shadow = Shadow(Ash.Shadow, blurRadius = 6f)),
                 )
             }
             // top right: the map, then fps (tap: quality, long-press: perf probes), notices

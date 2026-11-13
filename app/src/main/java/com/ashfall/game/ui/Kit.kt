@@ -12,7 +12,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalLayoutApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,7 +20,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -243,13 +242,15 @@ fun HudButton(glyph: String = "", label: String, modifier: Modifier = Modifier,
                 .border(1.dp, if (accent) Color.Transparent else Ash.GlassStroke, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            if (content.isEmpty()) {
+            if (glyph.isEmpty()) {
+                content()
+            } else {
                 BasicText(
                     glyph,
                     style = if (accent) Ash.prominent.copy(fontSize = 17.sp) else Ash.caption,
                     textAlign = TextAlign.Center,
                 )
-            } else content()
+            }
         }
     }
 }
@@ -307,6 +308,7 @@ interface GroupScope {
 }
 
 private class GroupScopeImpl : GroupScope {
+    @Composable
     override fun row(
         label: String, value: String?, note: String?, enabled: Boolean, chevron: Boolean,
         leading: (@Composable () -> Unit)?, trailing: (@Composable () -> Unit)?, onClick: (() -> Unit)?,
@@ -349,6 +351,7 @@ private class GroupScopeImpl : GroupScope {
         } else body()
     }
 
+    @Composable
     override fun controlRow(label: String, note: String?, enabled: Boolean, trailing: @Composable () -> Unit) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
@@ -363,14 +366,17 @@ private class GroupScopeImpl : GroupScope {
         }
     }
 
+    @Composable
     override fun custom(content: @Composable () -> Unit) {
         Box(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) { content() }
     }
 
+    @Composable
     override fun separator() {
         Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp).background(Ash.Hairline))
     }
 
+    @Composable
     override fun gap(height: Dp) {
         Spacer(Modifier.height(height))
     }
@@ -407,7 +413,7 @@ fun SectionNote(text: String, modifier: Modifier = Modifier) {
  * change: the size and the shadow stay put so rows don't jump.
  */
 @Composable
-fun Toggle(on: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, onToggle: () -> Unit) {
+fun Toggle(on: Boolean, onToggle: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val w = 51.dp
     val h = 31.dp
     val pad = 2.dp
@@ -437,7 +443,7 @@ fun Toggle(on: Boolean, modifier: Modifier = Modifier, enabled: Boolean = true, 
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun <T> Segmented(options: List<Pair<T, String>>, value: T, modifier: Modifier = Modifier,
+fun <T> Segmented(options: List<Pair<T, String>>, value: T?, modifier: Modifier = Modifier,
                   enabled: Boolean = true, onPick: (T) -> Unit) {
     Row(
         modifier
@@ -470,7 +476,7 @@ fun <T> Segmented(options: List<Pair<T, String>>, value: T, modifier: Modifier =
 /** A row of pills that wraps, for options with longer labels (presets, grass distance). */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun <T> PillRow(options: List<Pair<T, String>>, value: T, modifier: Modifier = Modifier,
+fun <T> PillRow(options: List<Pair<T, String>>, value: T?, modifier: Modifier = Modifier,
                 enabled: Boolean = true, onPick: (T) -> Unit) {
     FlowRow(
         modifier.fillMaxWidth(),

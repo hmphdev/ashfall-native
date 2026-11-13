@@ -222,8 +222,12 @@ fun ObjectiveLine(embers: Int, total: Int, text: String, modifier: Modifier = Mo
         Spacer(Modifier.height(6.dp))
         BasicText(
             text,
-            style = Ash.chip.copy(color = Ash.Paper.copy(alpha = 0.85f), fontSize = 12.sp, lineHeight = 16.sp),
-            shadow = Shadow(Ash.Shadow, blurRadius = 6f),
+            style = Ash.chip.copy(
+                color = Ash.Paper.copy(alpha = 0.85f),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                shadow = Shadow(Ash.Shadow, blurRadius = 6f),
+            ),
             modifier = Modifier.widthIn(max = 250.dp),
         )
     }
