@@ -229,10 +229,10 @@ fun GhostButton(label: String, modifier: Modifier = Modifier, danger: Boolean = 
     }
 }
 
-/** A round icon button for the HUD (menu, map). [glyph] is a character; pass [content] to draw one. */
+/** A round icon button for the HUD (menu, map). */
 @Composable
-fun HudButton(glyph: String = "", label: String, modifier: Modifier = Modifier,
-              accent: Boolean = false, content: @Composable () -> Unit = {}, onClick: () -> Unit) {
+fun HudButton(glyph: String, label: String, modifier: Modifier = Modifier,
+              accent: Boolean = false, onClick: () -> Unit) {
     Pressable(onClick = onClick, modifier = modifier, scaleTo = 0.9f, haptic = false) {
         Box(
             Modifier
@@ -242,15 +242,11 @@ fun HudButton(glyph: String = "", label: String, modifier: Modifier = Modifier,
                 .border(1.dp, if (accent) Color.Transparent else Ash.GlassStroke, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            if (glyph.isEmpty()) {
-                content()
-            } else {
-                BasicText(
-                    glyph,
-                    style = if (accent) Ash.prominent.copy(fontSize = 17.sp) else Ash.caption,
-                    textAlign = TextAlign.Center,
-                )
-            }
+            BasicText(
+                glyph,
+                style = if (accent) Ash.prominent.copy(fontSize = 17.sp) else Ash.caption,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
@@ -278,6 +274,7 @@ fun Group(modifier: Modifier = Modifier, content: GroupScope.() -> Unit) {
 
 interface GroupScope {
     /** A row with a label, an optional value and an optional chevron. */
+    @Composable
     fun row(
         label: String,
         value: String? = null,
@@ -290,6 +287,7 @@ interface GroupScope {
     )
 
     /** A row whose trailing side is a control: a toggle, a segmented choice, a custom slot. */
+    @Composable
     fun controlRow(
         label: String,
         note: String? = null,
@@ -298,17 +296,19 @@ interface GroupScope {
     )
 
     /** Anything at all, full width, with the group's own padding. */
+    @Composable
     fun custom(content: @Composable () -> Unit)
 
     /** The hairline between two rows. */
+    @Composable
     fun separator()
 
     /** Empty space inside the group. */
+    @Composable
     fun gap(height: Dp = 12.dp)
 }
 
 private class GroupScopeImpl : GroupScope {
-    @Composable
     override fun row(
         label: String, value: String?, note: String?, enabled: Boolean, chevron: Boolean,
         leading: (@Composable () -> Unit)?, trailing: (@Composable () -> Unit)?, onClick: (() -> Unit)?,
@@ -351,7 +351,6 @@ private class GroupScopeImpl : GroupScope {
         } else body()
     }
 
-    @Composable
     override fun controlRow(label: String, note: String?, enabled: Boolean, trailing: @Composable () -> Unit) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.dp),
@@ -366,17 +365,14 @@ private class GroupScopeImpl : GroupScope {
         }
     }
 
-    @Composable
     override fun custom(content: @Composable () -> Unit) {
         Box(Modifier.padding(horizontal = 16.dp, vertical = 13.dp)) { content() }
     }
 
-    @Composable
     override fun separator() {
         Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(1.dp).background(Ash.Hairline))
     }
 
-    @Composable
     override fun gap(height: Dp) {
         Spacer(Modifier.height(height))
     }
