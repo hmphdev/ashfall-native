@@ -244,23 +244,25 @@ def build_wolf():
         x = 0.064 * sign
         # Compact almond-shaped eyes sit partly inside the skull instead of reading
         # as round beads attached to the face.
-        ellipsoid("wolf_eye_socket", (x, 0.583, 0.858), (0.029, 0.009, 0.016),
+        ellipsoid("wolf_eye_socket", (x, 0.590, 0.860), (0.030, 0.010, 0.020),
                   M_SOCKET, segs=12, rings=8, tile=0.35)
-        ellipsoid("wolf_eye_iris", (x, 0.594, 0.858), (0.013, 0.005, 0.012),
+        ellipsoid("wolf_eye_iris", (x, 0.602, 0.860), (0.014, 0.005, 0.015),
                   M_AMBER, segs=12, rings=8, tile=0.3)
-        ellipsoid("wolf_eye_pupil", (x, 0.600, 0.858), (0.005, 0.003, 0.009),
+        ellipsoid("wolf_eye_pupil", (x, 0.608, 0.860), (0.006, 0.003, 0.010),
                   M_PUPIL, segs=8, rings=6, tile=0.25)
-        ellipsoid("wolf_eye_glint", (x - 0.005 * sign, 0.603, 0.864),
+        ellipsoid("wolf_eye_glint", (x - 0.005 * sign, 0.611, 0.866),
                   (0.0025, 0.0015, 0.003), M_GLINT, segs=6, rings=4, tile=0.2)
         spike("wolf_brow", (0.030 * sign, 0.600, 0.887), (0.092 * sign, 0.575, 0.880),
               0.010, M_DARK, flatten=0.55, segs=5)
 
     # ---- cheek and chest ruff ----
     for sign in (-1.0, 1.0):
-        ellipsoid("wolf_cheek_mass", (0.072 * sign, 0.535, 0.805),
-                  (0.048, 0.058, 0.068), M_FUR, segs=12, rings=8, tile=0.5)
+        # Small lower cheek plane; the larger version buried the eye in the
+        # renderer and made the head look pinched.
+        ellipsoid("wolf_cheek_mass", (0.070 * sign, 0.535, 0.780),
+                  (0.032, 0.040, 0.038), M_FUR, segs=12, rings=8, tile=0.5)
         spike("wolf_cheek", (0.082 * sign, 0.585, 0.820), (0.118 * sign, 0.555, 0.765),
-              0.018, M_DARK, flatten=0.65)
+              0.016, M_DARK, flatten=0.65)
         spike("wolf_ruff_low", (0.092 * sign, 0.350, 0.720), (0.128 * sign, 0.285, 0.620),
               0.034, M_CREAM, flatten=0.70)
         spike("wolf_ruff_mid", (0.082 * sign, 0.385, 0.785), (0.120 * sign, 0.320, 0.700),
