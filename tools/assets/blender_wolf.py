@@ -244,23 +244,21 @@ def build_wolf():
         x = 0.064 * sign
         # Compact almond-shaped eyes sit partly inside the skull instead of reading
         # as round beads attached to the face.
-        ellipsoid("wolf_eye_socket", (x, 0.603, 0.860), (0.029, 0.010, 0.013),
+        ellipsoid("wolf_eye_socket", (x, 0.588, 0.860), (0.025, 0.006, 0.012),
                   M_SOCKET, segs=12, rings=8, tile=0.35)
-        ellipsoid("wolf_eye_iris", (x, 0.616, 0.860), (0.013, 0.005, 0.009),
+        ellipsoid("wolf_eye_iris", (x, 0.596, 0.860), (0.012, 0.004, 0.009),
                   M_AMBER, segs=12, rings=8, tile=0.3)
-        ellipsoid("wolf_eye_pupil", (x, 0.622, 0.860), (0.005, 0.003, 0.007),
+        ellipsoid("wolf_eye_pupil", (x, 0.601, 0.860), (0.005, 0.0025, 0.007),
                   M_PUPIL, segs=8, rings=6, tile=0.25)
-        ellipsoid("wolf_eye_glint", (x - 0.004 * sign, 0.625, 0.864),
-                  (0.0025, 0.0015, 0.0025), M_GLINT, segs=6, rings=4, tile=0.2)
+        ellipsoid("wolf_eye_glint", (x - 0.004 * sign, 0.604, 0.864),
+                  (0.002, 0.001, 0.0025), M_GLINT, segs=6, rings=4, tile=0.2)
         spike("wolf_brow", (0.030 * sign, 0.600, 0.887), (0.092 * sign, 0.575, 0.880),
               0.010, M_DARK, flatten=0.55, segs=5)
 
     # ---- cheek and chest ruff ----
     for sign in (-1.0, 1.0):
-        # A small lower cheek plane connects the muzzle to the neck without a
-        # separate spike that can read as a tusk in the outline pass.
-        ellipsoid("wolf_cheek_mass", (0.070 * sign, 0.535, 0.780),
-                  (0.028, 0.034, 0.030), M_FUR, segs=12, rings=8, tile=0.5)
+        # The skull and muzzle provide the cheek transition; no separate cheek
+        # blob is needed, since it reads as a round growth at this scale.
         spike("wolf_ruff_low", (0.092 * sign, 0.350, 0.720), (0.128 * sign, 0.285, 0.620),
               0.034, M_CREAM, flatten=0.70)
         spike("wolf_ruff_mid", (0.082 * sign, 0.385, 0.785), (0.120 * sign, 0.320, 0.700),
