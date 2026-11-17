@@ -153,7 +153,7 @@ def ear(sign):
     # and a shallow Y thickness, so it reads from both the hero and front cameras.
     inner_x, outer_x = 0.038 * sign, 0.126 * sign
     y_front, y_back = 0.500, 0.458
-    base_z, tip_z = 0.875, 1.035
+    base_z, tip_z = 0.875, 1.015
     tip_x = 0.085 * sign
     front = [(inner_x, y_front, base_z), (outer_x, y_front, base_z + 0.006),
              (tip_x, y_front, tip_z)]
@@ -244,25 +244,23 @@ def build_wolf():
         x = 0.064 * sign
         # Compact almond-shaped eyes sit partly inside the skull instead of reading
         # as round beads attached to the face.
-        ellipsoid("wolf_eye_socket", (x, 0.590, 0.860), (0.030, 0.010, 0.020),
+        ellipsoid("wolf_eye_socket", (x, 0.603, 0.860), (0.029, 0.010, 0.013),
                   M_SOCKET, segs=12, rings=8, tile=0.35)
-        ellipsoid("wolf_eye_iris", (x, 0.602, 0.860), (0.014, 0.005, 0.015),
+        ellipsoid("wolf_eye_iris", (x, 0.616, 0.860), (0.013, 0.005, 0.009),
                   M_AMBER, segs=12, rings=8, tile=0.3)
-        ellipsoid("wolf_eye_pupil", (x, 0.608, 0.860), (0.006, 0.003, 0.010),
+        ellipsoid("wolf_eye_pupil", (x, 0.622, 0.860), (0.005, 0.003, 0.007),
                   M_PUPIL, segs=8, rings=6, tile=0.25)
-        ellipsoid("wolf_eye_glint", (x - 0.005 * sign, 0.611, 0.866),
-                  (0.0025, 0.0015, 0.003), M_GLINT, segs=6, rings=4, tile=0.2)
+        ellipsoid("wolf_eye_glint", (x - 0.004 * sign, 0.625, 0.864),
+                  (0.0025, 0.0015, 0.0025), M_GLINT, segs=6, rings=4, tile=0.2)
         spike("wolf_brow", (0.030 * sign, 0.600, 0.887), (0.092 * sign, 0.575, 0.880),
               0.010, M_DARK, flatten=0.55, segs=5)
 
     # ---- cheek and chest ruff ----
     for sign in (-1.0, 1.0):
-        # Small lower cheek plane; the larger version buried the eye in the
-        # renderer and made the head look pinched.
+        # A small lower cheek plane connects the muzzle to the neck without a
+        # separate spike that can read as a tusk in the outline pass.
         ellipsoid("wolf_cheek_mass", (0.070 * sign, 0.535, 0.780),
-                  (0.032, 0.040, 0.038), M_FUR, segs=12, rings=8, tile=0.5)
-        spike("wolf_cheek", (0.082 * sign, 0.585, 0.820), (0.118 * sign, 0.555, 0.765),
-              0.016, M_DARK, flatten=0.65)
+                  (0.028, 0.034, 0.030), M_FUR, segs=12, rings=8, tile=0.5)
         spike("wolf_ruff_low", (0.092 * sign, 0.350, 0.720), (0.128 * sign, 0.285, 0.620),
               0.034, M_CREAM, flatten=0.70)
         spike("wolf_ruff_mid", (0.082 * sign, 0.385, 0.785), (0.120 * sign, 0.320, 0.700),
