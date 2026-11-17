@@ -58,13 +58,13 @@ def mat(tint, rough=0.95, outline=1.0, emis=0.0):
 
 
 M_FUR = M_DARK = M_CREAM = M_SOCK = M_TAIL_TIP = None
-M_NOSE = M_AMBER = M_PUPIL = M_INNER = M_MOUTH = M_GLINT = None
+M_NOSE = M_AMBER = M_PUPIL = M_SOCKET = M_INNER = M_MOUTH = M_GLINT = None
 
 
 def make_materials():
     """Created after `reset_scene()`: factory settings wipe any material made at import time."""
     global M_FUR, M_DARK, M_CREAM, M_SOCK, M_TAIL_TIP
-    global M_NOSE, M_AMBER, M_PUPIL, M_INNER, M_MOUTH, M_GLINT
+    global M_NOSE, M_AMBER, M_PUPIL, M_SOCKET, M_INNER, M_MOUTH, M_GLINT
     M_FUR = mat(FUR)
     M_DARK = mat(FUR_DARK)
     M_CREAM = mat(CREAM)
@@ -73,6 +73,7 @@ def make_materials():
     M_NOSE = mat(NOSE, rough=0.55)
     M_AMBER = mat(AMBER, rough=0.35, outline=0.0, emis=0.0)
     M_PUPIL = mat(PUPIL, rough=0.4, outline=0.0)
+    M_SOCKET = mat(FUR_DARK, rough=0.65, outline=0.0)
     M_INNER = mat(INNER_EAR, rough=0.9, outline=0.0)
     M_MOUTH = mat(MOUTH, rough=0.9, outline=0.0)
     M_GLINT = mat(CREAM, rough=0.45, outline=0.0)
@@ -166,7 +167,7 @@ def ear(sign):
     bm.faces.new((v[2], v[1], v[4], v[5]))
     bm.faces.new((v[1], v[0], v[3], v[4]))
     kit.create_mesh_object(f"ear_{'L' if sign > 0 else 'R'}", bm, M_FUR,
-                           auto_uv_tile=0.5, shade_smooth=False, bevel_width=0.006, bevel_segs=1)
+                           auto_uv_tile=0.5, shade_smooth=False, bevel_width=0.003, bevel_segs=1)
 
     # A smaller inset triangle gives the ears a clear inner plane without an outline.
     inset = [(inner_x + 0.012 * sign, y_front + 0.003, base_z + 0.018),
@@ -220,30 +221,30 @@ def build_wolf():
     ellipsoid("wolf_skull", (0.0, 0.495, 0.865), (0.105, 0.115, 0.105),
               M_FUR, segs=16, rings=10, tile=0.65)
     tube("wolf_muzzle",
-         [(0, 0.555, 0.835), (0, 0.625, 0.815), (0, 0.700, 0.785),
-          (0, 0.770, 0.765), (0, 0.810, 0.758)],
-         [(0.082, 0.073), (0.072, 0.065), (0.058, 0.054), (0.042, 0.040), (0.030, 0.030)],
+         [(0, 0.545, 0.835), (0, 0.600, 0.815), (0, 0.655, 0.790),
+          (0, 0.710, 0.768), (0, 0.755, 0.758)],
+         [(0.085, 0.076), (0.076, 0.068), (0.061, 0.056), (0.044, 0.042), (0.032, 0.032)],
          M_CREAM, segs=14, tile=0.55)
     tube("wolf_jaw",
-         [(0, 0.575, 0.765), (0, 0.650, 0.745), (0, 0.730, 0.735), (0, 0.790, 0.738)],
-         [(0.054, 0.034), (0.045, 0.030), (0.034, 0.023), (0.022, 0.016)],
+         [(0, 0.560, 0.765), (0, 0.620, 0.745), (0, 0.685, 0.735), (0, 0.740, 0.738)],
+         [(0.056, 0.036), (0.047, 0.031), (0.035, 0.024), (0.023, 0.017)],
          M_CREAM, segs=12, tile=0.5)
     tube("wolf_mouth",
-         [(0, 0.590, 0.748), (0, 0.675, 0.730), (0, 0.765, 0.728), (0, 0.800, 0.733)],
-         [(0.043, 0.0055), (0.034, 0.005), (0.025, 0.004), (0.014, 0.003)],
+         [(0, 0.570, 0.748), (0, 0.635, 0.730), (0, 0.705, 0.728), (0, 0.750, 0.733)],
+         [(0.044, 0.0055), (0.035, 0.005), (0.026, 0.004), (0.014, 0.003)],
          M_MOUTH, segs=6, caps=True, smooth=False, tile=0.4)
-    ellipsoid("wolf_nose", (0.0, 0.820, 0.758), (0.032, 0.024, 0.025),
+    ellipsoid("wolf_nose", (0.0, 0.765, 0.758), (0.032, 0.024, 0.025),
               M_NOSE, segs=12, rings=8, tile=0.35)
 
     for sign in (-1.0, 1.0):
         ear(sign)
         # Layered eyes sit on the front of the skull, with the pupil centered in the iris.
         x = 0.064 * sign
-        ellipsoid("wolf_eye_socket", (x, 0.582, 0.874), (0.030, 0.014, 0.029),
-                  M_PUPIL, segs=12, rings=8, tile=0.35)
-        ellipsoid("wolf_eye_iris", (x, 0.596, 0.874), (0.018, 0.007, 0.021),
+        ellipsoid("wolf_eye_socket", (x, 0.582, 0.874), (0.027, 0.014, 0.025),
+                  M_SOCKET, segs=12, rings=8, tile=0.35)
+        ellipsoid("wolf_eye_iris", (x, 0.596, 0.874), (0.014, 0.007, 0.017),
                   M_AMBER, segs=12, rings=8, tile=0.3)
-        ellipsoid("wolf_eye_pupil", (x, 0.604, 0.874), (0.008, 0.004, 0.016),
+        ellipsoid("wolf_eye_pupil", (x, 0.604, 0.874), (0.006, 0.004, 0.012),
                   M_PUPIL, segs=8, rings=6, tile=0.25)
         ellipsoid("wolf_eye_glint", (x - 0.006 * sign, 0.608, 0.884),
                   (0.0035, 0.002, 0.0045), M_GLINT, segs=6, rings=4, tile=0.2)
