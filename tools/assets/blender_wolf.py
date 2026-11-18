@@ -167,7 +167,7 @@ def ear(sign):
     bm.faces.new((v[2], v[1], v[4], v[5]))
     bm.faces.new((v[1], v[0], v[3], v[4]))
     kit.create_mesh_object(f"ear_{'L' if sign > 0 else 'R'}", bm, M_FUR,
-                           auto_uv_tile=0.5, shade_smooth=False, bevel_width=0.003, bevel_segs=1)
+                           auto_uv_tile=0.5, shade_smooth=False)
 
     # A smaller inset triangle gives the ears a clear inner plane without an outline.
     inset = [(inner_x + 0.012 * sign, y_front + 0.003, base_z + 0.018),
@@ -218,46 +218,44 @@ def build_wolf():
           (0, 0.445, 0.855)],
          [(0.130, 0.145), (0.118, 0.135), (0.105, 0.120), (0.082, 0.094)],
          M_FUR, segs=14, tile=0.7, ao=(0.52, 0.90, 0.78, 1.0, -999, 1.0))
-    ellipsoid("wolf_skull", (0.0, 0.495, 0.865), (0.112, 0.118, 0.110),
+    ellipsoid("wolf_skull", (0.0, 0.485, 0.875), (0.116, 0.122, 0.116),
               M_FUR, segs=16, rings=10, tile=0.65)
+    # A sloped brow and broad cheek pads keep the face canine instead of rodent-like.
+    ellipsoid("wolf_brow", (0.0, 0.535, 0.902), (0.095, 0.060, 0.050),
+              M_FUR, segs=14, rings=8, tile=0.55)
     # Broad cheek pads carry the skull into a short, blunt canine muzzle.
     for sign in (-1.0, 1.0):
         ellipsoid("wolf_cheek", (0.060 * sign, 0.515, 0.835), (0.060, 0.082, 0.062),
                   M_FUR, segs=12, rings=8, tile=0.55)
     tube("wolf_muzzle",
-         [(0, 0.535, 0.835), (0, 0.570, 0.820), (0, 0.605, 0.798),
-          (0, 0.635, 0.780), (0, 0.658, 0.770)],
-         [(0.098, 0.083), (0.093, 0.078), (0.080, 0.068), (0.066, 0.057), (0.052, 0.047)],
+         [(0, 0.525, 0.840), (0, 0.555, 0.824), (0, 0.582, 0.803),
+          (0, 0.607, 0.785), (0, 0.625, 0.775)],
+         [(0.100, 0.084), (0.097, 0.080), (0.087, 0.070), (0.072, 0.060), (0.058, 0.050)],
          M_CREAM, segs=14, tile=0.55)
     tube("wolf_jaw",
-         [(0, 0.540, 0.765), (0, 0.575, 0.751), (0, 0.615, 0.744), (0, 0.650, 0.746)],
-         [(0.068, 0.043), (0.061, 0.038), (0.050, 0.032), (0.038, 0.024)],
+         [(0, 0.532, 0.767), (0, 0.560, 0.753), (0, 0.592, 0.746), (0, 0.620, 0.748)],
+         [(0.070, 0.044), (0.064, 0.039), (0.054, 0.033), (0.042, 0.026)],
          M_CREAM, segs=12, tile=0.5)
     tube("wolf_mouth",
-         [(0, 0.548, 0.748), (0, 0.582, 0.737), (0, 0.620, 0.735), (0, 0.650, 0.741)],
-         [(0.050, 0.0055), (0.043, 0.005), (0.034, 0.004), (0.023, 0.003)],
+         [(0, 0.538, 0.749), (0, 0.566, 0.739), (0, 0.598, 0.737), (0, 0.621, 0.743)],
+         [(0.052, 0.0055), (0.045, 0.005), (0.036, 0.004), (0.025, 0.003)],
          M_MOUTH, segs=6, caps=True, smooth=False, tile=0.4)
-    ellipsoid("wolf_nose", (0.0, 0.669, 0.770), (0.038, 0.028, 0.029),
+    ellipsoid("wolf_nose", (0.0, 0.640, 0.775), (0.040, 0.030, 0.030),
               M_NOSE, segs=12, rings=8, tile=0.35)
 
     for sign in (-1.0, 1.0):
         ear(sign)
         # Layered eyes sit on the front of the skull, with the pupil centered in the iris.
-        x = 0.064 * sign
-        # Compact almond-shaped eyes sit partly inside the skull instead of reading
-        # as round beads attached to the face.
-        # The eye sits just proud of the skull's front plane: readable at game
-        # distance, but still a flat canine eye rather than a bead.
-        # Flat layered details follow the skull surface. Keeping the Y depth tiny
-        # prevents the eyes from reading as spherical beads in the outline pass.
-        ellipsoid("wolf_eye_socket", (x, 0.608, 0.872), (0.024, 0.0015, 0.012),
+        x = 0.068 * sign
+        # Recessed, narrow eyes sit under the brow rather than floating as beads.
+        ellipsoid("wolf_eye_socket", (x, 0.575, 0.884), (0.027, 0.010, 0.015),
                   M_SOCKET, segs=12, rings=8, tile=0.35)
-        ellipsoid("wolf_eye_iris", (x, 0.610, 0.872), (0.011, 0.001, 0.008),
+        ellipsoid("wolf_eye_iris", (x, 0.584, 0.884), (0.012, 0.004, 0.009),
                   M_AMBER, segs=12, rings=8, tile=0.3)
-        ellipsoid("wolf_eye_pupil", (x, 0.611, 0.872), (0.004, 0.0008, 0.007),
+        ellipsoid("wolf_eye_pupil", (x, 0.588, 0.884), (0.004, 0.002, 0.008),
                   M_PUPIL, segs=8, rings=6, tile=0.25)
-        ellipsoid("wolf_eye_glint", (x - 0.004 * sign, 0.612, 0.876),
-                  (0.0018, 0.0005, 0.002), M_GLINT, segs=6, rings=4, tile=0.2)
+        ellipsoid("wolf_eye_glint", (x - 0.004 * sign, 0.590, 0.888),
+                  (0.0018, 0.001, 0.002), M_GLINT, segs=6, rings=4, tile=0.2)
 
     # ---- cheek and chest ruff ----
     for sign in (-1.0, 1.0):
