@@ -143,16 +143,16 @@ def wolf():
             leg, shin, foot = "leg" + suffix, "shin" + suffix, "foot" + suffix
             stride = 0.16 if side > 0 else -0.16
             if front:
-                hip = (sx * 0.72, y - 0.015, 0.68)
+                hip = (sx * 0.62, y - 0.015, 0.49)
                 knee = (sx * 0.88, y + stride, 0.31)
                 ankle = (sx * 0.90, y + stride * 1.35, 0.08)
             else:
-                hip = (sx * 0.72, y + 0.015, 0.64)
+                hip = (sx * 0.62, y + 0.015, 0.47)
                 knee = (sx * 0.90, y - stride * 0.7, 0.28)
                 ankle = (sx * 0.92, y - stride * 1.2, 0.08)
             # The outer upper-leg mesh bridges the joint for a continuous idle silhouette.
             tapered_between("UpperLeg_" + suffix, leg, hip, ankle,
-                            0.105 if not front else 0.085, 0.043, FUR, 7)
+                            0.155 if not front else 0.13, 0.043, FUR, 7)
             # Keep the shin part within the outer leg volume so the rig joint has no visible rest seam.
             tapered_between("Shin_" + suffix, shin, knee, ankle, 0.032, 0.024, DARK, 6)
             foot_y = ankle[1] + 0.075
