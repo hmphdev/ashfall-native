@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an original stylized timber wolf in Blender and export Ashfall assets."""
+"""Model and export the faceted Ashfall wolf. Blender space: +Y forward, +Z up."""
 
 import argparse
 import json
@@ -14,201 +14,180 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bpy_asset_kit as kit
 
 
-PARTS = [
-    ("body", -1), ("head", 0), ("tail", 0),
-    ("legFL", 0), ("shinFL", 3), ("footFL", 4),
-    ("legFR", 0), ("shinFR", 6), ("footFR", 7),
-    ("legBL", 0), ("shinBL", 9), ("footBL", 10),
-    ("legBR", 0), ("shinBR", 12), ("footBR", 13),
-]
+PARTS = [("body", -1), ("head", 0), ("tail", 0)]
+for side in ("FL", "FR", "BL", "BR"):
+    i = len(PARTS)
+    PARTS.extend((("leg" + side, 0), ("shin" + side, i), ("foot" + side, i + 1)))
 PART_INDEX = {name: i for i, (name, _) in enumerate(PARTS)}
 
-
-def material(name, color):
-    rgb = tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
-    return kit.get_material("flat", tint_hex=(rgb[0] << 16) | (rgb[1] << 8) | rgb[2],
-                            rough=0.94, outline=1.0)
-
-
-FUR = LIGHT = DARK = BLACK = AMBER = None
-
-
-def create_materials():
-    global FUR, LIGHT, DARK, BLACK, AMBER
-    FUR = material("Wolf_Fur", "#77727b")
-    LIGHT = material("Wolf_Light_Fur", "#b2a9a5")
-    DARK = material("Wolf_Dark_Fur", "#39343b")
-    BLACK = material("Wolf_Nose_Eyes", "#17151a")
-    AMBER = material("Wolf_Eyes", "#d59a3f")
+COAT = 0x898886
+SADDLE = 0x6E706F
+SHADOW = 0x71716E
+SILVER = 0xAAA9A2
+RUFF = 0xC5C2B7
+CREAM = 0xD7D1C0
+EAR = 0x827A72
+NOSE = 0x393735
+EYE = 0xC09958
 
 
-def ellipsoid(name, part, loc, scale, mat, segments=12, rings=8):
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=1.0, location=loc)
-    obj = bpy.context.object
-    obj.name = name
-    obj.scale = scale
-    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-    for poly in obj.data.polygons:
-        poly.use_smooth = False
-    obj.data.materials.append(mat)
-    obj["wolf_part"] = part
-    return obj
-
-
-def loft_mesh(name, part, stations, mat, sides=8):
-    verts, faces = [], []
-    for y, z, rx, rz in stations:
-        for k in range(sides):
-            angle = 2.0 * math.pi * k / sides + math.pi / sides
-            verts.append((rx * math.cos(angle), y, z + rz * math.sin(angle)))
-    for row in range(len(stations) - 1):
-        for k in range(sides):
-            a = row * sides + k
-            b = row * sides + (k + 1) % sides
-            faces.append((a, a + sides, b + sides, b))
-    faces.extend([tuple(range(sides)),
-                  tuple(reversed(tuple((len(stations) - 1) * sides + k for k in range(sides))))])
-    mesh = bpy.data.meshes.new(name + "_Mesh")
+def faceted(name, part, verts, faces, colors):
+    mesh = bpy.data.meshes.new(name)
     mesh.from_pydata(verts, [], faces)
     mesh.update()
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.collection.objects.link(obj)
-    obj.data.materials.append(mat)
-    obj["wolf_part"] = part
+    obj["ash_rig_part"] = part
+    obj["ash_face_tints"] = True
+    slots = {}
+    for face, tint in zip(mesh.polygons, colors):
+        if tint not in slots:
+            slots[tint] = len(slots)
+            mat = kit.get_material("flat", tint_hex=tint, rough=0.94, outline=0.24)
+            rgb = kit.srgb_hex(tint)
+            rgba = tuple(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb) + (1.0,)
+            mat.diffuse_color = rgba
+            mat.node_tree.nodes.get("Principled BSDF").inputs["Base Color"].default_value = rgba
+            mat.node_tree.nodes.get("Principled BSDF").inputs["Roughness"].default_value = 0.94
+            mesh.materials.append(mat)
+        face.material_index = slots[tint]
     return obj
 
 
-def torso_mesh():
-    stations = [(-0.68, 0.49, 0.025, 0.04), (-0.58, 0.51, 0.09, 0.11),
-                (-0.40, 0.53, 0.14, 0.16), (-0.18, 0.53, 0.13, 0.145),
-                (0.04, 0.55, 0.135, 0.16), (0.20, 0.59, 0.15, 0.19),
-                (0.34, 0.64, 0.12, 0.16), (0.43, 0.69, 0.085, 0.12),
-                (0.51, 0.74, 0.055, 0.075)]
-    return loft_mesh("Wolf_Torso", "body", stations, FUR, sides=8)
+def loft(name, part, stations, colors, sides=8, *, profile=False):
+    """Build closed cross-sections: (center, half width, half depth/height)."""
+    centers = [Vector(s[0]) for s in stations]
+    verts, faces, tints = [], [], []
+    for i, (c, (_, rx, rz)) in enumerate(zip(centers, stations)):
+        tangent = (centers[min(i + 1, len(centers) - 1)] - centers[max(0, i - 1)]).normalized()
+        if profile:  # vertical sections preserve the drawn side profile
+            tangent = Vector((0, 1 if tangent.y > 0 else -1, 0))
+        right = (Vector((1, 0, 0)) - tangent * tangent.x).normalized()
+        cross = right.cross(tangent)
+        for k in range(sides):
+            a = (k + 0.5) * 2 * math.pi / sides
+            verts.append(c + right * (rx * math.cos(a)) + cross * (rz * math.sin(a)))
+    for i in range(len(stations) - 1):
+        for k in range(sides):
+            a, b = i * sides + k, i * sides + (k + 1) % sides
+            faces.extend(((a, a + sides, b + sides), (a, b + sides, b)))
+            tints.extend(colors(i, k))
+    end = len(verts) - sides
+    faces.extend((tuple(range(sides)), tuple(end + k for k in reversed(range(sides)))))
+    tints.extend((colors(0, 0)[0], colors(len(stations) - 2, 0)[0]))
+    return faceted(name, part, verts, faces, tints)
 
 
-def head_mesh():
-    stations = [(0.48, 0.77, 0.115, 0.11), (0.58, 0.81, 0.14, 0.15),
-                (0.72, 0.82, 0.12, 0.12), (0.83, 0.79, 0.075, 0.075)]
-    return loft_mesh("Wolf_Head", "head", stations, FUR, sides=6)
+def profile(name, part, sections, colors, sides=8):
+    return loft(name, part, [((0, y, (top + bottom) / 2), w, (top - bottom) / 2)
+                              for y, top, bottom, w in sections], colors, sides, profile=True)
 
 
-def tapered_between(name, part, start, end, radius_start, radius_end, mat, vertices=12):
-    a, b = Vector(start), Vector(end)
-    delta = b - a
-    bpy.ops.mesh.primitive_cone_add(vertices=vertices, radius1=radius_start, radius2=radius_end,
-                                    depth=delta.length, location=(a + b) * 0.5)
-    obj = bpy.context.object
-    obj.name = name
-    obj.rotation_mode = "QUATERNION"
-    obj.rotation_quaternion = delta.to_track_quat("Z", "Y")
-    for poly in obj.data.polygons:
-        poly.use_smooth = len(poly.vertices) <= 4
-    obj.data.materials.append(mat)
-    obj["wolf_part"] = part
-    return obj
+def tuft(name, part, root, tip, colors):
+    # A broad face and two narrow return faces give each fur lock a deliberate fold.
+    verts = [Vector(p) for p in (*root, tip)]
+    faces = [(0, 1, 3), (1, 2, 3), (2, 0, 3), (0, 2, 1)]
+    if (verts[1] - verts[0]).cross(verts[3] - verts[0]).dot(verts[2] - verts[0]) > 0:
+        faces = [f[::-1] for f in faces]
+    faceted(name, part, verts, faces, colors)
 
 
-def wolf():
-    # Blender coordinates: X width, +Y forward, Z up. Withers are about 0.72 m high.
-    torso_mesh()
+def solid(color):
+    return lambda i, k: (color, color)
 
-    # The back and neck flow into the head as one sloped, faceted profile.
-    head_mesh()
-    # A long wedge muzzle sits into the sloping brow instead of reading as a separate tube.
-    tapered_between("Muzzle", "head", (0, 0.75, 0.785), (0, 1.00, 0.75), 0.078, 0.034, LIGHT, 8)
-    ellipsoid("Lower_Jaw", "head", (0, 0.88, 0.728), (0.052, 0.13, 0.026), DARK, 8, 5)
-    ellipsoid("Nose", "head", (0, 1.015, 0.754), (0.043, 0.038, 0.032), BLACK, 8, 5)
 
-    # Tall triangular ears, splayed slightly to either side.
+def build_wolf():
+    def flank(i, k):
+        if i >= 5:
+            return (SILVER, RUFF) if k in (0, 3, 4, 7) else (SILVER, SILVER)
+        if k in (1, 2):
+            return SADDLE, COAT
+        if k in (5, 6):
+            return SHADOW, SHADOW
+        return COAT, SILVER if (i, k) in ((2, 0), (2, 3), (4, 4), (4, 7)) else COAT
+
+    profile("Ribs and neck", "body", [  # Y, crown, belly, half width
+        (-0.61, 0.61, 0.48, 0.066), (-0.49, 0.69, 0.46, 0.115),
+        (-0.32, 0.72, 0.47, 0.139), (-0.14, 0.71, 0.43, 0.150),
+        (0.12, 0.79, 0.36, 0.161), (0.29, 0.86, 0.39, 0.155),
+        (0.43, 0.94, 0.62, 0.122), (0.60, 0.99, 0.79, 0.076),
+    ], flank)
+
+    def mask(i, k):
+        if i == 4:
+            return NOSE, NOSE
+        if k in (5, 6):
+            return SHADOW, SILVER
+        return (CREAM, RUFF) if i >= 2 else (SILVER, RUFF)
+
+    profile("Skull and wedge muzzle", "head", [
+        (0.41, 0.91, 0.78, 0.085), (0.55, 1.03, 0.77, 0.124),
+        (0.68, 0.986, 0.815, 0.101), (0.78, 0.919, 0.824, 0.066),
+        (0.96, 0.891, 0.837, 0.040), (0.99, 0.879, 0.847, 0.027),
+    ], mask)
+
     for side, label in ((1, "L"), (-1, "R")):
-        tapered_between("Ear_" + label, "head", (side * 0.085, 0.61, 0.89),
-                        (side * 0.12, 0.57, 1.07), 0.052, 0.002, DARK, 6)
-        ellipsoid("EyeSocket_" + label, "head", (side * 0.112, 0.70, 0.824),
-                  (0.018, 0.035, 0.027), DARK, 8, 5)
-        ellipsoid("Eye_" + label, "head", (side * 0.126, 0.71, 0.827),
-                  (0.011, 0.022, 0.017), AMBER, 8, 5)
-        ellipsoid("Pupil_" + label, "head", (side * 0.134, 0.716, 0.827),
-                  (0.006, 0.013, 0.014), BLACK, 8, 5)
+        def mirrored(points):
+            return [(side * x, y, z) for x, y, z in points]
 
-    # Lifted tail, swept from the rump into a fine tip in one continuous faceted surface.
-    tail = loft_mesh("Wolf_Tail", "tail", [
-        (-0.48, 0.57, 0.085, 0.085), (-0.66, 0.50, 0.075, 0.075),
-        (-0.83, 0.56, 0.060, 0.060), (-0.98, 0.72, 0.042, 0.042),
-        (-1.11, 0.88, 0.004, 0.004)], FUR, sides=6)
+        tuft("Ear " + label, "head", mirrored([
+            (0.025, 0.603, 0.969), (0.119, 0.598, 0.956), (0.087, 0.479, 0.961),
+        ]), (side * 0.119, 0.486, 1.144), (EAR, SILVER, SHADOW, SILVER))
+        tuft("Eye " + label, "head", mirrored([
+            (0.110, 0.613, 0.922), (0.103, 0.678, 0.928), (0.107, 0.664, 0.907),
+        ]), (side * 0.119, 0.655, 0.919), (NOSE, EYE, NOSE, NOSE))
+        for i, (root, tip) in enumerate((
+            (((0.037, 0.50, 0.953), (0.129, 0.49, 0.899), (0.104, 0.38, 0.844)), (0.130, 0.24, 0.939)),
+            (((0.095, 0.444, 0.879), (0.143, 0.37, 0.765), (0.124, 0.29, 0.702)), (0.156, 0.13, 0.837)),
+            (((0.105, 0.414, 0.758), (0.134, 0.329, 0.621), (0.112, 0.269, 0.548)), (0.143, 0.177, 0.703)),
+            (((0.081, 0.40, 0.673), (0.137, 0.298, 0.565), (0.084, 0.263, 0.527)), (0.116, 0.265, 0.420)),
+        )):
+            tuft(f"Ruff {label} {i + 1}", "body", mirrored(root), mirrored((tip,))[0],
+                 (CREAM if i in (0, 3) else SILVER, RUFF, COAT, SILVER))
 
-    # Each leg has an upper muscle, a narrow angled shin and a broad planted paw.
-    for side, sx in ((1, 0.17), (-1, -0.17)):
-        for front, y in ((True, 0.29), (False, -0.42)):
-            suffix = ("F" if front else "B") + ("L" if side > 0 else "R")
-            leg, shin, foot = "leg" + suffix, "shin" + suffix, "foot" + suffix
-            stride = 0.16 if side > 0 else -0.16
-            if front:
-                hip = (sx * 0.62, y - 0.015, 0.49)
-                knee = (sx * 0.88, y + stride, 0.31)
-                ankle = (sx * 0.90, y + stride * 1.35, 0.08)
-            else:
-                hip = (sx * 0.62, y + 0.015, 0.47)
-                knee = (sx * 0.90, y - stride * 0.7, 0.28)
-                ankle = (sx * 0.92, y - stride * 1.2, 0.08)
-            # The outer upper-leg mesh bridges the joint for a continuous idle silhouette.
-            tapered_between("UpperLeg_" + suffix, leg, hip, ankle,
-                            0.095 if not front else 0.078, 0.032, FUR, 7)
-            # Keep the shin part inside the outer leg surface at the rest pose.
-            tapered_between("Shin_" + suffix, shin, knee, ankle, 0.022, 0.016, FUR, 6)
-            foot_y = ankle[1] + 0.075
-            ellipsoid("Paw_" + suffix, foot, (ankle[0], foot_y, 0.07),
-                      (0.065, 0.12, 0.055), FUR, 8, 5)
+    profile("Swept tail", "tail", [
+        (-0.47, 0.625, 0.52, 0.058), (-0.64, 0.56, 0.47, 0.060),
+        (-0.82, 0.60, 0.48, 0.072), (-1.00, 0.78, 0.55, 0.083),
+        (-1.13, 0.99, 0.72, 0.050), (-1.16, 1.08, 1.052, 0.004),
+    ], lambda i, k: (SADDLE, SILVER if k in (4, 5, 6) else COAT), sides=6)
 
-
-def fuse_fur_forms():
-    groups = {}
-    for obj in list(bpy.context.scene.objects):
-        if obj.type == "MESH" and obj.get("wolf_part"):
-            key = (obj["wolf_part"], obj.data.materials[0].name)
-            groups.setdefault(key, []).append(obj)
-
-    for (part, _), objects in groups.items():
-        if len(objects) < 2:
-            continue
-        bpy.ops.object.select_all(action="DESELECT")
-        for obj in objects:
-            obj.select_set(True)
-        bpy.context.view_layer.objects.active = objects[0]
-        bpy.ops.object.join()
-        merged = bpy.context.object
-        merged.name = "Wolf_" + part + "_Fur"
-        remesh = merged.modifiers.new("Blend_Fur_Forms", "REMESH")
-        remesh.mode = "VOXEL"
-        remesh.voxel_size = 0.024
-        remesh.use_smooth_shade = True
-        bpy.context.view_layer.objects.active = merged
-        bpy.ops.object.modifier_apply(modifier=remesh.name)
-        for polygon in merged.data.polygons:
-            polygon.use_smooth = True
-        merged["wolf_part"] = part
+    pivots = {"body": (0, 0.0, 0.58), "head": (0, 0.53, 0.87), "tail": (0, -0.52, 0.57)}
+    for label, (hip, knee, hock, ankle) in {
+        "FL": ((0.102, 0.227, 0.665), (0.139, 0.307, 0.388), (0.121, 0.270, 0.144), (0.121, 0.293, 0.058)),
+        "FR": ((-0.102, 0.227, 0.665), (-0.135, 0.181, 0.399), (-0.122, 0.092, 0.153), (-0.126, 0.066, 0.058)),
+        "BL": ((0.094, -0.447, 0.626), (0.127, -0.306, 0.421), (0.136, -0.596, 0.211), (0.139, -0.582, 0.058)),
+        "BR": ((-0.094, -0.447, 0.626), (-0.127, -0.253, 0.414), (-0.134, -0.423, 0.228), (-0.137, -0.402, 0.058)),
+    }.items():
+        hip, knee, hock, ankle = map(Vector, (hip, knee, hock, ankle))
+        hind = label.startswith("B")
+        leg, shin, foot = (p + label for p in ("leg", "shin", "foot"))
+        pivots.update({leg: hip, shin: knee, foot: ankle})
+        upper = (knee - hip).normalized()
+        lower = (hock - knee).normalized()
+        loft("Upper leg " + label, leg, [(hip - upper * 0.027, 0.045, 0.064),
+             (hip.lerp(knee, 0.28), 0.065 if hind else 0.052, 0.113 if hind else 0.063),
+             (knee, 0.035, 0.039), (knee + upper * 0.039, 0.022, 0.024)],
+             lambda i, k: (COAT, SILVER if i == 0 and k in (0, 2, 3, 5) else COAT), sides=6)
+        loft("Lower leg " + label, shin, [(knee - lower * 0.025, 0.025, 0.028),
+             (knee + lower * 0.027, 0.033, 0.035), (hock, 0.022, 0.025),
+             (ankle + Vector((0, 0, -0.018)), 0.015, 0.018)], solid(SHADOW), sides=6)
+        x, y, _ = ankle
+        loft("Paw " + label, foot, [((x, y - 0.038, 0.034), 0.024, 0.036),
+             ((x, y + 0.017, 0.039), 0.042, 0.042),
+             ((x, y + 0.081, 0.027), 0.032, 0.029)], solid(COAT), sides=8, profile=True)
+    return pivots
 
 
-def export_rig(records, out_path):
-    vertex_parts = []
-    for rec in records:
-        part = rec["part"]
-        if part not in PART_INDEX:
-            raise ValueError("unassigned wolf rig part: " + part)
-        vertex_parts.extend([PART_INDEX[part]] * len(rec["pos"]))
-    pivots_bl = {
-        "body": (0, 0.52, -0.05), "head": (0, 0.58, 0.68), "tail": (0, -0.54, 0.57),
-        "legFL": (0.17, 0.29, 0.54), "shinFL": (0.17, 0.295, 0.31), "footFL": (0.17, 0.395, 0.075),
-        "legFR": (-0.17, 0.29, 0.54), "shinFR": (-0.17, 0.295, 0.31), "footFR": (-0.17, 0.395, 0.075),
-        "legBL": (0.17, -0.42, 0.52), "shinBL": (0.184, -0.31, 0.30), "footBL": (0.178, -0.315, 0.075),
-        "legBR": (-0.17, -0.42, 0.52), "shinBR": (-0.184, -0.31, 0.30), "footBR": (-0.178, -0.315, 0.075),
-    }
+def export_rig(records, pivots, asset_name, out_path):
+    vertex_parts = [PART_INDEX[r["part"]] for r in records for _ in r["pos"]]
+    if set(vertex_parts) != set(PART_INDEX.values()):
+        raise ValueError("wolf mesh is missing rig parts")
     parts = []
     for name, parent in PARTS:
-        x, z, y = pivots_bl[name]
-        parts.append({"name": name, "parent": parent, "pivot": [x, z, y]})
+        x, y, z = pivots[name]
+        parts.append(dict(name=name, parent=parent, pivot=[round(float(v), 5) for v in (x, z, y)]))
     with open(out_path, "w", encoding="utf-8") as f:
-        json.dump({"wolf": {"parts": parts, "vertexPart": vertex_parts}}, f, separators=(",", ":"))
+        json.dump({asset_name: dict(parts=parts, vertexPart=vertex_parts)}, f, separators=(",", ":"))
 
 
 def main():
@@ -222,18 +201,14 @@ def main():
     args = parser.parse_args(argv)
 
     kit.reset_scene()
-    create_materials()
-    wolf()
+    pivots = build_wolf()
     if args.blend:
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(args.blend))
-        print("[wolf] Saved Blender file -> " + args.blend)
-
     records = kit.export_npz(args.out)
     if args.pak:
         kit.export_ashm_pak(args.pak, asset_name=args.asset_name, records=records)
     if args.rig:
-        export_rig(records, args.rig)
-        print("[wolf] Wrote rig manifest -> " + args.rig)
+        export_rig(records, pivots, args.asset_name, args.rig)
 
 
 if __name__ == "__main__":

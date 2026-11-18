@@ -228,12 +228,12 @@ def main():
     sh_depth.repeat_x = sh_depth.repeat_y = False
     sh_fbo = ctx.framebuffer(depth_attachment=sh_depth)
 
-    def render_shot(filename, eye, target, fov=38.0, w_out=1920, h_out=1080):
+    def render_shot(filename, eye, target, fov=38.0, w_out=1920, h_out=1080, sun_heading=39.0):
         W, H = w_out * 2, h_out * 2
         fbo = ctx.simple_framebuffer((W, H), samples=0)
 
-        sun_az = math.radians(46.0)
-        sun_el = math.radians(37.0)
+        sun_az = math.radians(sun_heading)
+        sun_el = math.radians(43.0)
         sky_lift = math.radians(4.0)
         sky_scale = 1.0
         sky_sat = 1.62
@@ -373,10 +373,11 @@ def main():
         return img
 
     print("[wolf 4/4] Rendering turntable...")
-    hero = render_shot("wolf_hero.png", eye=(2.45, 1.22, 3.35), target=(0.0, 0.55, 0.03), fov=38.0)
-    side = render_shot("wolf_side.png", eye=(4.45, 0.96, 0.10), target=(0.0, 0.55, 0.02), fov=38.0)
-    front = render_shot("wolf_front.png", eye=(0.10, 1.02, 4.55), target=(0.0, 0.56, 0.03), fov=36.0)
-    head = render_shot("wolf_head.png", eye=(1.18, 1.04, 2.02), target=(0.0, 0.82, 0.56), fov=33.0)
+    hero = render_shot("wolf_hero.png", eye=(2.65, 1.24, 2.22), target=(0.0, 0.56, 0.05), fov=32.0)
+    side = render_shot("wolf_side.png", eye=(-3.3, 0.76, 0.06), target=(0.0, 0.57, -0.085),
+                       fov=31.0, sun_heading=147.0)
+    front = render_shot("wolf_front.png", eye=(0.08, 0.97, 3.56), target=(0.0, 0.58, 0.18), fov=33.0)
+    head = render_shot("wolf_head.png", eye=(1.04, 1.08, 1.71), target=(0.0, 0.87, 0.57), fov=30.0)
 
     quad = Image.new("RGB", (1920, 1080))
     for i, im in enumerate((hero, side, front, head)):

@@ -256,6 +256,9 @@ def evaluate_scene_records():
         normal_mat = mat_world.to_3x3().inverted_safe().transposed()
         uv_layer = mesh.uv_layers.active.data if mesh.uv_layers.active else None
         ao_range = obj.get("ash_ao_range", None)
+        face_tints = obj.get("ash_face_tints", False)
+        if face_tints:
+            tints = [tuple(m.get("ash_tint", (1.0, 1.0, 1.0))) for m in mesh.materials]
 
         n_tris = len(mesh.loop_triangles)
         if n_tris == 0:
@@ -273,6 +276,7 @@ def evaluate_scene_records():
         vi = 0
         for tri in mesh.loop_triangles:
             fn_world = (normal_mat @ tri.normal).normalized()
+            tint_tri = tints[tri.material_index] if face_tints else (1.0, 1.0, 1.0)
             for li in (tri.loops[0], tri.loops[2], tri.loops[1]):
                 loop = loops[li]
                 v = verts[loop.vertex_index]
@@ -296,6 +300,7 @@ def evaluate_scene_records():
                         t2 = t2 * t2 * (3.0 - 2.0 * t2)
                         ao *= (1.0 - (1.0 - top_ao) * t2)
                     col[vi] = (ao, ao, ao)
+                col[vi] *= tint_tri
                 vi += 1
 
         mat = obj.data.materials[0] if obj.data.materials else None
@@ -307,11 +312,12 @@ def evaluate_scene_records():
         wind = float(mat.get("ash_wind", 0.0)) if mat else 0.0
         outline = float(mat.get("ash_outline", 1.0)) if mat else 1.0
 
-        col *= np.array(tint, dtype=np.float32)[None, :]
+        if not face_tints:
+            col *= np.array(tint, dtype=np.float32)[None, :]
 
         records.append({
             "name": obj.name,
-            "part": obj.get("wolf_part", ""),
+            "part": obj.get("ash_rig_part", ""),
             "layer": layer_name,
             "pos": pos,
             "nrm": nrm,
