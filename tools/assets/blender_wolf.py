@@ -151,10 +151,10 @@ def ear(sign):
     """A broad, forward-facing wolf ear built as a closed triangular wedge."""
     # The old ear was almost a side-on triangle. This one has a real X/Z silhouette
     # and a shallow Y thickness, so it reads from both the hero and front cameras.
-    inner_x, outer_x = 0.028 * sign, 0.135 * sign
+    inner_x, outer_x = 0.034 * sign, 0.126 * sign
     y_front, y_back = 0.505, 0.445
-    base_z, tip_z = 0.875, 1.045
-    tip_x = 0.074 * sign
+    base_z, tip_z = 0.875, 1.085
+    tip_x = 0.060 * sign
     front = [(inner_x, y_front, base_z), (outer_x, y_front, base_z + 0.006),
              (tip_x, y_front + 0.024, tip_z)]
     back = [(inner_x, y_back, base_z), (outer_x, y_back, base_z + 0.006),
@@ -202,8 +202,8 @@ def build_wolf():
          [(0, -0.560, 0.635), (0, -0.500, 0.650), (0, -0.390, 0.650),
           (0, -0.220, 0.638), (0, -0.020, 0.635), (0, 0.160, 0.655),
           (0, 0.300, 0.670), (0, 0.390, 0.685)],
-         [(0.060, 0.075), (0.108, 0.124), (0.142, 0.158), (0.136, 0.150),
-          (0.145, 0.169), (0.154, 0.180), (0.150, 0.176), (0.105, 0.130)],
+         [(0.060, 0.075), (0.106, 0.124), (0.138, 0.154), (0.132, 0.147),
+          (0.141, 0.166), (0.149, 0.176), (0.145, 0.172), (0.105, 0.130)],
          M_FUR, segs=16, tile=0.8, ao=(0.34, 0.86, 0.70, 1.0, -999, 1.0))
 
     # A broad pale belly gives the torso a readable underside instead of a flat seam.
@@ -304,11 +304,11 @@ def build_wolf():
         paw("wolf_hind_paw", x + 0.008 * sign, -0.365, M_SOCK)
 
     # ---- tail: a lifted, full brush rather than a thin drooping tube ----
-    tail_path = [(0, -0.470, 0.685), (0, -0.590, 0.705), (0, -0.710, 0.680),
-                 (0, -0.820, 0.620), (0, -0.920, 0.545), (0, -1.000, 0.500),
-                 (0, -1.055, 0.535)]
-    tail_radii = [(0.040, 0.050), (0.075, 0.085), (0.095, 0.105),
-                  (0.102, 0.112), (0.087, 0.095), (0.060, 0.068), (0.015, 0.020)]
+    tail_path = [(0, -0.470, 0.685), (0, -0.590, 0.720), (0, -0.710, 0.705),
+                 (0, -0.820, 0.655), (0, -0.920, 0.590), (0, -1.000, 0.550),
+                 (0, -1.055, 0.585)]
+    tail_radii = [(0.040, 0.050), (0.078, 0.090), (0.100, 0.112),
+                  (0.108, 0.120), (0.092, 0.102), (0.063, 0.072), (0.015, 0.020)]
     tube("wolf_tail", tail_path, tail_radii, M_FUR, segs=14, tile=0.7,
          ao=(0.28, 0.70, 0.76, 1.0, -999, 1.0))
     tube("wolf_tail_tip",
