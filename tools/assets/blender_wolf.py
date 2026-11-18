@@ -71,7 +71,7 @@ def torso_mesh():
             b = row * sides + (k + 1) % sides
             faces.append((a, a + sides, b + sides, b))
     faces.extend([tuple(range(sides)),
-                  tuple(reversed((len(stations) - 1) * sides + k for k in range(sides)))])
+                  tuple(reversed(tuple((len(stations) - 1) * sides + k for k in range(sides))))])
     mesh = bpy.data.meshes.new("Wolf_Torso_Mesh")
     mesh.from_pydata(verts, [], faces)
     mesh.update()
