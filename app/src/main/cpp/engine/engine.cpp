@@ -133,6 +133,7 @@ bool Engine::loadAssets() {
     if (assetsLoaded_) return true;
     auto t0 = std::chrono::steady_clock::now();
     if (!textures_.load("textures.pak") || !meshes_.load("meshes.pak", textures_)) return false;
+    meshes_.load("regions.pak", textures_);  // Optional regional Blender-built houses and scenery.
     if (!meshes_.loadRigs("rig.json")) ASH_LOGE("rig.json missing or unreadable: tails stay still");
     // every sky some biome uses, in a fixed order
     for (const auto& b : biomes())
@@ -160,6 +161,7 @@ std::shared_ptr<const WorldGen> Engine::gen() const {
 void Engine::setSeed(uint32_t seed) {
     if (!seed) seed = 1;
     auto g = std::make_shared<const WorldGen>(seed);
+    std::lock_guard<std::mutex> stateLock(worldStateMutex_);
     {
         std::lock_guard<std::mutex> lock(genMutex_);
         if (gen_ && gen_->seed() == seed) return;
@@ -252,8 +254,7 @@ void Engine::stream(bool all) {
         beaconPos_ = {v.x - 4.5f, 0, v.z - 4.5f};
         beaconPos_.y = g->height(beaconPos_.x, beaconPos_.z);
     }
-    if (spawnPending_) {
-        spawnPending_ = false;
+    if (spawnPending_.exchange(false)) {
         std::lock_guard<std::mutex> lock(poseMutex_);
         if (!posePending_) {
             float yaw = 0;
@@ -557,6 +558,7 @@ void Engine::onDrawFrame() {
         return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - a).count();
     };
     auto t0 = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> stateLock(worldStateMutex_);
     stream(!wasReady);
     msStream_ = msStream_ * 0.9f + ms(t0) * 0.1f;
     if (!wasReady && (flags_.load() & STATE_READY) && !readyLogged_) {
@@ -884,12 +886,12 @@ void Engine::update(float dt) {
 void Engine::updateMount(float dt) {
     const int req = mountReq_.exchange(0);
     const float dist = std::hypot(mountPos_.x - player_.x, mountPos_.z - player_.z);
-    if (req == 1 && !riding_ && mountAlive_ && dist < 3.6f) {
+    if ((req == 1 || (req == 3 && !riding_)) && !riding_ && mountAlive_ && dist < 3.6f) {
         riding_ = true;
         player_.vx = player_.vz = 0;
         stamina_ = 1.f;
         winded_ = false;
-    } else if (req == 2 && riding_) {
+    } else if ((req == 2 || (req == 3 && riding_)) && riding_) {
         riding_ = false;
         // step off on the left side rather than dropping straight through the horse
         Vec3 rgt{std::cos(player_.yaw), 0, -std::sin(player_.yaw)};
@@ -3382,6 +3384,7 @@ FrameParams Engine::frameParams() {
 // ---------------------------------------------------------------- testing
 
 void Engine::teleport(float x, float z) {
+    std::lock_guard<std::mutex> stateLock(worldStateMutex_);
     player_.x = x;
     player_.z = z;
     player_.vx = player_.vz = 0;
@@ -3398,6 +3401,7 @@ void Engine::teleport(float x, float z) {
 }
 void Engine::face(float yaw, float pitch) { player_.yaw = yaw; player_.pitch = pitch; }
 void Engine::simulate(int frames, float dt) {
+    std::lock_guard<std::mutex> stateLock(worldStateMutex_);
     auto ms = [](std::chrono::steady_clock::time_point a) {
         return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - a).count();
     };

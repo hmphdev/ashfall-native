@@ -80,6 +80,7 @@ float segDist(float px, float pz, float ax, float az, float bx, float bz) {
 // Colours and building style for a place, from its biome.
 struct Theme {
     int mode = 0;  // 0 timber and plaster, 1 the same under snow, 2 sandstone and flat roofs
+    int houseStyle = 0;  // optional regional model: 5 marsh stilt house, 6 savanna reed house
     std::vector<uint32_t> plaster, roofs;
     uint32_t heraldry = 0xb23a30;
 };
@@ -88,6 +89,11 @@ Theme makeTheme(const Structure& s, Rng& rng) {
     Theme t;
     const std::string& id = biomes()[s.biome].id;
     t.heraldry = kHeraldry[rng.nextU() % 6];
+    if (id == "swamp" || id == "jungle" || id == "beach") {
+        t.houseStyle = 5;
+    } else if (id == "savanna" || id == "desert" || id == "wastes" || id == "badlands") {
+        t.houseStyle = 6;
+    }
     if (id == "desert" || id == "wastes" || id == "beach" || id == "badlands") {
         t.mode = 2;
         if (id == "badlands") t.plaster = {0xd88860, 0xe0a070, 0xc87850, 0xe8b080, 0xd09070};
@@ -263,7 +269,8 @@ struct Layout {
         sp.col2 = th.roofs[rng.nextU() % th.roofs.size()];
         sp.lit = rng.next() < 0.65f;
         sp.chimney = rng.next() < 0.55f;
-        sp.style = th.mode;
+        sp.style = th.houseStyle && rng.next() < 0.82f ? th.houseStyle : th.mode;
+        if (th.houseStyle == 0 && big && rng.next() < 0.25f) sp.style = 4;
         if (adobe) { sp.roofH = 0.f; if (tall) sp.h = 4.6f; }
         return sp;
     }
@@ -1158,7 +1165,7 @@ void oasis(Layout& L) {
         const float hx = std::cos(hallAngle) * 13.f, hz = std::sin(hallAngle) * 13.f;
         const int side = std::fabs(hx) > std::fabs(hz) ? (hx > 0 ? 3 : 1) : (hz > 0 ? 2 : 0);
         Piece& h = L.add(Piece::HOUSE, hx, hz, kRots[side]);
-        h.a = 8.f; h.b = 5.8f; h.c = 4.6f; h.d = 0; h.style = 2; h.lit = true; h.flag = true; h.color = 0xe8c898;
+        h.a = 7.7f; h.b = 7.0f; h.c = 4.8f; h.d = 0; h.style = 6; h.lit = true; h.flag = true; h.color = 0xe8c898;
         L.person(hx + std::sin(kRots[side]) * 4.4f, hz + std::cos(kRots[side]) * 4.4f, kRots[side], "innkeeper");
         L.lamp(hx + std::sin(kRots[side]) * 4.f + std::cos(kRots[side]) * 3.2f, hz + std::cos(kRots[side]) * 4.f - std::sin(kRots[side]) * 3.2f);
     }
@@ -1399,9 +1406,11 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
         case Piece::HOUSE: {
             if (p.style == 2) { buildAdobe(*this, c, p); break; }
             const float hw = p.a > 0 ? p.a : 4.4f, hd = p.b > 0 ? p.b : 4.9f, hh = p.c > 0 ? p.c : 2.8f, rh = p.d > 0 ? p.d : 1.75f;
-            buildHouse(c, p.x, p.z, p.rot, p.lit, p.flag, hw, hd, hh, rh, p.color ? p.color : 0xfff4e6, p.color2 ? p.color2 : 0xe8e0d8);
+            buildHouse(c, p.x, p.z, p.rot, p.lit, p.flag, hw, hd, hh, rh, p.color ? p.color : 0xfff4e6,
+                       p.color2 ? p.color2 : 0xe8e0d8, p.style);
             const float y0 = 0.42f;
             const Mat4 G = Mat4::translation({p.x, y, p.z}) * Mat4::rotY(p.rot);
+            if (p.style >= 4) break;
             const Material beam = mat(c.L.beam, 0x9c8a78), stone = mat(c.L.stone);
             if (p.style == 3) {  // a church nave: tall glass, buttresses, a grand door, rose windows
                 const uint32_t glass[] = {0xffb466, 0x9ec8ff, 0xff9a8a, 0xffd27a};

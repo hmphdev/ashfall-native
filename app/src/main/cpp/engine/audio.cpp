@@ -23,13 +23,11 @@ aaudio_data_callback_result_t onData(AAudioStream*, void* user, void* data, int3
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 void onError(AAudioStream*, void* user, aaudio_result_t err) {
-    // the stream can't be reopened from this thread: flag it for Audio::poll()
     if (err == AAUDIO_ERROR_DISCONNECTED) static_cast<Audio*>(user)->markDisconnected();
 }
 #endif
-}  // namespace
+}  
 
-// ---------------------------------------------------------------- stream
 
 void Audio::open() {
 #if defined(__ANDROID__)

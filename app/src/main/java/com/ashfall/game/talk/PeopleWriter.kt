@@ -16,7 +16,15 @@ class PeopleWriter(private val router: LlmRouter, private val store: CampaignSto
     suspend fun persona(c: Campaign, t: TalkTarget): Persona {
         if (t.isKeeper()) return c.keeperPersona(t)
         store.person(t.key)?.let { return it.persona(t) }
-        val p = if (router.hasProviders()) runCatching { write(c, t) }.getOrNull() ?: offline(t) else offline(t)
+        val p = if (router.hasProviders()) {
+            try {
+                write(c, t) ?: offline(t)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                offline(t)
+            }
+        } else offline(t)
         store.savePerson(t.key, p)
         return p.persona(t)
     }

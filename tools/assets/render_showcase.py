@@ -639,6 +639,8 @@ def main():
         layers[name] = ss.RECIPES[name]()
     b_layers = bs.biome_layers()
     layers["ground_savanna"] = b_layers["ground_savanna"]
+    layers["mesa_rock"] = b_layers["mesa_rock"]
+    layers["rock_cliff"] = ss.rock_cliff()
     layers["boulder"] = ss.stone_wall()
     layers["rock_set"] = ss.rock_cliff()
 
@@ -661,8 +663,9 @@ def main():
     layer_map = {n: i for i, n in enumerate(layer_names)}
 
     print("[2/5] Loading Blender (bpy) house geometry archive...")
-    npz = np.load(args.scene, allow_pickle=True)
-    bpy_objects = npz["objects"]
+    with np.load(args.scene, allow_pickle=True) as npz:
+        bpy_objects = npz["objects"]
+        regions = "showcase" in npz and npz["showcase"].item() == "regions"
 
     opaque_v, opaque_i = [], []
     cutout_v, cutout_i = [], []
@@ -715,6 +718,10 @@ def main():
         ("prop_banner", (-4.85, 4.35), 0.2, 0.92),
         ("prop_chest",  (-2.25, 2.75), 0.15, 0.95),
     ]
+    if regions:
+        yard_props = [("prop_cart", (-5.4, 5.5), 0.58, 1.0),
+                      ("prop_barrel", (-4.4, 2.2), 0.6, 0.88),
+                      ("prop_crate", (2.75, 2.6), -0.36, 0.9)]
     for pname, (px, pz), pyaw, pscale in yard_props:
         pm = prop_by_name[pname]
         py = terrain_height(px, pz)
@@ -729,7 +736,7 @@ def main():
         ("boulder_far_0",  (8.4, -2.8), 2.4, 1.4),
         ("rock_set_far_0", (4.8, 5.8), 1.1, 0.95),
     ]
-    for rname, (rx, rz), ryaw, rscale in rock_spots:
+    for rname, (rx, rz), ryaw, rscale in ([] if regions else rock_spots):
         rm = veg_by_name[rname]
         ry = terrain_height(rx, rz)
         vd, idxs = mesh_to_vdata(rm, layer_map, xform=(rot_y(ryaw), np.array([rx, ry, rz], np.float32), rscale))
@@ -748,6 +755,9 @@ def main():
         ("oak_1",  (-13.5, 4.5),  1.5, 1.15, (0.95, 1.04, 0.72)),
         ("oak_2",  (13.8, 5.2),   2.8, 1.12, (0.98, 1.02, 0.74)),
     ]
+
+    if regions:
+        tree_spots = [t for t in tree_spots if t[1][1] < -7.0]
 
     def split_and_append_veg(mesh, xform, tint=(1.0, 1.0, 1.0)):
         """Split a vegetation mesh into opaque bark/trunk and cutout leaf cards, just like World::place."""
@@ -783,6 +793,10 @@ def main():
         ("fern_0", (3.8, 3.4), 2.3, 0.90),
         ("fern_1", (-4.8, 1.2), 1.1, 1.00),
     ]
+    if regions:
+        bush_spots = [("fern_0", (-9.5, 3.3), 1.1, 0.9),
+                      ("fern_1", (-2.5, 3.3), 2.2, 0.95),
+                      ("bush_1", (3.4, -1.5), 1.2, 0.87)]
     for bname, (bx, bz), byaw, bscale in bush_spots:
         bm = veg_by_name[bname]
         by = terrain_height(bx, bz)
@@ -790,11 +804,12 @@ def main():
 
     # Scatter knee-high lush meadow grass tufts (`grass_l0..4`) across the lawn and hills
     rng = np.random.default_rng(2026)
+    pads = ((-7.5, 0.35, 3.2, 3.0), (0, 0.45, 2.4, 3.5), (7, 1.25, 2.6, 2.6)) if regions else ((0, 0, 3.45, 3.15),)
     for _ in range(1800):
         gx = rng.uniform(-28.0, 28.0)
         gz = rng.uniform(-24.0, 24.0)
         # Keep off the house footprint and off the center of the dirt road
-        if abs(gx) < 3.45 and abs(gz) < 3.15:
+        if any(abs(gx-x) < w and abs(gz-z) < d for x, z, w, d in pads):
             continue
         if road_distance(gx, gz) < 0.72:
             continue
@@ -940,6 +955,9 @@ def main():
         (( 1.50, 4.48, 2.95), (1.0, 0.68, 0.32), 0.50, 0.15),   # UF right window
         (( 0.00, 6.36, 1.95), (1.0, 0.68, 0.32), 0.45, 0.14),   # Roof dormer window
     ]
+    if regions:
+        glow_points = [(tuple(rec["pos"].mean(axis=0) + (0, 0, 0.08)), (1.0, 0.68, 0.32), 0.39, 0.13)
+                       for rec in bpy_objects if rec["name"].startswith("Glass")]
     glow_v = []
     glow_i = []
     corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
@@ -1172,6 +1190,12 @@ def main():
         return img
 
     print("[5/5] Rendering showcase camera angles...")
+    if regions:
+        render_shot("regions_lineup.png", eye=(0.4, 5.8, 25.0), target=(0, 2.9, 0), fov=37)
+        render_shot("regions_inn.png", eye=(-4.5, 3.8, 9.4), target=(-7.6, 3.3, 0.6), fov=49)
+        render_shot("regions_marsh.png", eye=(4.6, 3.1, 9.2), target=(0, 2.5, 0.3), fov=42)
+        render_shot("regions_reeds.png", eye=(10.4, 2.9, 9.2), target=(7.65, 2.15, 1.9), fov=46)
+        return
     # 1. Hero 3/4 Front-Left Beauty Shot (Sunny PLAINS Day - matches village.ppm)
     img_hero_day = render_shot(
         "house_hero_day.png",

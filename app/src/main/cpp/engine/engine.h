@@ -94,7 +94,7 @@ public:
     // The horse: "Horse|<metres>" when it is close enough to mount, "" otherwise.
     std::string mountTarget();
     // Mount or dismount (only does anything within reach, or while already riding).
-    void mount() { mountReq_.store(riding_ ? 2 : 1); }
+    void mount() { mountReq_.store(3); }  // render thread decides mount vs dismount
     // Structures within `radius` of (x, z): "<kind>|<x>|<z>|<name>|<id>" joined with ';'.
     std::string structuresNear(float x, float z, float radius);
     // The ember shrines "<biome index>|<x>|<z>|<biome title>" and the home fire "home|<x>|<z>|<name>", ';'-joined.
@@ -183,6 +183,7 @@ private:
     std::unordered_map<int64_t, int> pending_;       // GL thread: requested lod per chunk
     std::shared_ptr<const WorldGen> gen_;
     mutable std::mutex genMutex_;
+    std::mutex worldStateMutex_;  // serializes seed changes with GL-thread streaming
     std::atomic<uint32_t> seed_{0}, genId_{0};
     uint32_t builtGen_ = 0;
     std::vector<std::thread> workers_;    // chunk builders (WorldGen is pure, so any thread can build)
@@ -208,7 +209,7 @@ private:
     std::atomic<bool> quit_{false};
     std::atomic<float> focusX_{0}, focusZ_{0};  // the worker builds nearest-first from here
     bool sync_ = false;
-    bool spawnPending_ = true;
+    std::atomic<bool> spawnPending_{true};
 
     TexturePak textures_;
     MeshPak meshes_;
@@ -288,7 +289,7 @@ private:
     Vec3 mountPos_{0, -1e9f, 0};
     float mountYaw_ = 0;
     bool mountAlive_ = false, riding_ = false, mountBuilt_ = false;
-    std::atomic<int> mountReq_{0};  // 1 = mount, 2 = dismount
+    std::atomic<int> mountReq_{0};  // 3 = toggle on the render thread
     MeshBuilder mountMesh_;
     float placeTimer_ = 0;
     std::unordered_map<std::string, Vec3> heads_;  // per person key: smoothed head yaw (x), pitch (y), body turn (z)

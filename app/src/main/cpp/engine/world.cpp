@@ -232,7 +232,28 @@ bool World::blocked(float x, float z, float pad) const {
 // ---------------------------------------------------------------- village pieces
 
 void World::buildHouse(BuildContext& c, float x, float z, float rot, bool lit, bool chimney, float w, float d,
-                       float h, float roofH, uint32_t plasterTint, uint32_t roofTint) {
+                       float h, float roofH, uint32_t plasterTint, uint32_t roofTint, int style) {
+    const char* model = style == 4 ? "region_inn" : style == 5 ? "region_marsh_house" :
+                        style == 6 ? "region_reed_house" : nullptr;
+    if (model) {
+        if (const PakMesh* m = c.meshes.find(model)) {
+            const float modelW = style == 4 ? 6.38f : style == 5 ? 4.98f : 5.33f;
+            const float modelD = style == 4 ? 6.12f : style == 5 ? 6.78f : 5.30f;
+            const float modelH = style == 4 ? 7.40f : style == 5 ? 5.78f : 4.82f;
+            const float scale = std::min({w / modelW, d / modelD, std::max(h + roofH, 4.3f) / modelH});
+            const Mat4 G = Mat4::translation({x, height(x, z), z}) * Mat4::rotY(rot) * Mat4::scale({scale, scale, scale});
+            place(*m, G, c.L);
+            const bool swap = std::fabs(std::sin(rot)) > 0.5f;
+            addBox(x, z, (swap ? d : w) / 2 + 0.2f, (swap ? w : d) / 2 + 0.2f);
+            if (lit) {
+                addHalo(G.point({0, 2.1f, style == 5 ? 2.1f : style == 6 ? 2.1f : 2.75f}),
+                        {1.0f, 0.65f, 0.32f}, 1.2f, 0.4f, 0);
+                addPool(G * Mat4::translation({0, 0, style == 5 ? 2.5f : style == 6 ? 2.25f : 3.0f}),
+                        0.9f, 0.9f, {1.0f, 0.62f, 0.3f}, 0.14f, 0);
+            }
+            return;
+        }
+    }
     const Layers& L = c.L;
     const Material plaster = mat(L.plaster, plasterTint), beam = mat(L.beam, 0x9c8a78), door = mat(L.planks, 0xd8c8b4),
                    roof = mat(L.shingles, roofTint), stone = mat(L.stone), metal = mat(L.flat, 0x2a2a2a, 0.45f, 0.85f);

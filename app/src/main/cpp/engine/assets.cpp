@@ -179,8 +179,13 @@ bool MeshPak::load(const std::string& file, const TexturePak& tex) {
             m.cutout = m.cutout || cut[l];
             v.layer = (uint8_t)remap[l];
         }
-        index[m.name] = (int)meshes.size();
-        meshes.push_back(std::move(m));
+        auto existing = index.find(m.name);
+        if (existing == index.end()) {
+            index[m.name] = (int)meshes.size();
+            meshes.push_back(std::move(m));
+        } else {
+            meshes[existing->second] = std::move(m);
+        }
     }
     ASH_LOGI("meshes: %zu (parse %.0f ms)", meshes.size(),
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());

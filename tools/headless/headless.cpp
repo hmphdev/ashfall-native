@@ -1644,6 +1644,74 @@ int main(int argc, char** argv) {
         eglTerminate(dpy);
         return 0;
     }
+    if (const char* walkEnv = std::getenv("ASH_WALKFOLLOW")) {
+        // Places the camera once, 3.5 m ahead of where a fast foreground NPC is heading, and lets the
+        // NPC walk through the frame while we sample its chest/cloth sim excursion every 1/3 s. This
+        // is the "convulsion" repro: the ASH_SOFT block stands the subject still in a dialogue, which
+        // barely moves the anchors, so it never saw the walk-cycle bounce. The camera does not follow
+        // (each teleport clears STATE_READY and rebuilds the 81 chunks around the new position, which
+        // is what hung the first version); 3.5 m ahead of a ~5 s walk is within the built village
+        // footprint, so the world stays ready the whole time.
+        const float secs = std::max(4.f, (float)std::atof(walkEnv));
+        const int totalFrames = (int)std::lround(secs * 60.f);
+        auto np = engine.npcReport();
+        std::string walkKey; float walkX = 0, walkZ = 0, walkYaw = 0;
+        float bestSpd = 0;
+        size_t at = 0;
+        while (at < np.size()) {
+            size_t end = np.find(';', at);
+            std::string item = np.substr(at, end == std::string::npos ? std::string::npos : end - at);
+            at = end == std::string::npos ? np.size() : end + 1;
+            char key[96], tier[16];
+            float x = 0, z = 0, yaw = 0, spd = 0, moved = 0;
+            int valid = 0, comp = 0;
+            if (std::sscanf(item.c_str(), "%95[^|]|%15[^|]|%f|%f|%f|%f|%f|%d|%d",
+                            key, tier, &x, &z, &yaw, &spd, &moved, &valid, &comp) != 9)
+                continue;
+            if (std::string(tier) != "fg" || !valid || spd < 0.8f) continue;
+            if (spd > bestSpd) bestSpd = spd, walkKey = key, walkX = x, walkZ = z, walkYaw = yaw;
+        }
+        if (walkKey.empty()) {
+            std::printf("WALKFOLLOW: no walking foreground NPC (report: %s)\n", np.c_str());
+            std::fflush(stdout);
+            eglTerminate(dpy);
+            return 1;
+        }
+        // the subject heads `yaw` (it faces +z turned by yaw); stand 3.5 m *ahead* of where it is now
+        // so it walks through the frame; aim down its travel line
+        const float aheadX = walkX + std::sin(walkYaw) * 3.5f;
+        const float aheadZ = walkZ + std::cos(walkYaw) * 3.5f;
+        std::printf("following %s (%.2f m/s, heading %.2f rad) from %.1f,%.1f; camera at %.1f,%.1f\n",
+                    walkKey.c_str(), bestSpd, walkYaw, walkX, walkZ, aheadX, aheadZ);
+        std::fflush(stdout);
+        engine.teleport(aheadX, aheadZ);
+        engine.face(walkYaw, -0.06f);
+        engine.simulate(90, 1.f / 60.f);  // settle: the subject reaches the camera's spot, chest goes live
+        float peakS = 0, peakC = 0, lastS = -1, lastC = -1;
+        int liveFrames = 0, samples = 0;
+        for (int f = 0; f < totalFrames; ++f) {
+            engine.simulate(1, 1.f / 60.f);
+            if ((f + 1) % 18 != 0) continue;  // a render every 0.3 s keeps the sim's fixed substep on
+                                              // rhythm (the 0.5 s gap is the reset threshold) and
+                                              // cuts llvmpipe cost to 1/18
+            engine.renderNow();
+            float so = engine.softOffset(walkKey);
+            float co = engine.clothOffset(walkKey);
+            if (so > 0) ++liveFrames;
+            if (so > peakS) peakS = so;
+            if (co > peakC) peakC = co;
+            lastS = so, lastC = co;
+            ++samples;
+            std::printf("t=%5.2f s: chest %.4f m%s, garment %.4f m%s\n", (f + 1) / 60.f, so, so < 0 ? " (static)" : "",
+                       co, co < 0 ? " (static)" : "");
+            std::fflush(stdout);
+        }
+        std::printf("WALKFOLLOW %d/%d samples had a live chest; peak chest %.4f m, garment %.4f m\n",
+                    liveFrames, samples, peakS, peakC);
+        std::fflush(stdout);
+        eglTerminate(dpy);
+        return 0;
+    }
     if (const char* labMesh = std::getenv("ASH_SOFT_LAB")) {
         // Debug anatomy lab: the chest sim alone on a flat background (DBG_SOFT_ONLY), camera 0.7 m
         // in front and 30 degrees to the side, aimed at the chest. Settle, then poke the handles at

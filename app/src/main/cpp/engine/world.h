@@ -194,7 +194,7 @@ struct World {
 
     void buildHouse(BuildContext& c, float x, float z, float rot, bool lit, bool chimney, float w = 4.4f,
                     float d = 4.9f, float h = 2.8f, float roofH = 1.75f, uint32_t plaster = 0xfff4e6,
-                    uint32_t roof = 0xe8e0d8);
+                    uint32_t roof = 0xe8e0d8, int style = 0);
     void buildFence(BuildContext& c, float x1, float z1, float x2, float z2);
     void makeFire(BuildContext& c, Vec3 pos, float scale = 1.35f);
     void makeLantern(BuildContext& c, float x, float z);

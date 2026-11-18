@@ -157,6 +157,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         showTitle = false
         hintVisible = true
         talk.resetCampaign()
+        NativeEngine.setDialogueOpen(false)
         val fresh = SaveState.newWorld()
         saves.save(fresh)
         save = fresh

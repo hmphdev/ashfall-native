@@ -55,6 +55,7 @@ class TalkController(
     private var replyJob: Job? = null
     private var barkJob: Job? = null
     private var barkClear: Job? = null
+    private var barkGeneration = 0
     private var lastActivity = 0L
     private var nudged = false
     private var wasRaining = false
@@ -128,8 +129,14 @@ class TalkController(
     }
 
     fun close() {
+        barkGeneration++
         replyJob?.cancel()
         replyJob = null
+        barkJob?.cancel()
+        barkJob = null
+        barkClear?.cancel()
+        barkClear = null
+        bark = null
         target = null
         persona = null
         thinking = false
@@ -216,13 +223,20 @@ class TalkController(
     private fun callOut(c: Campaign, who: TalkTarget, ctx: LiveContext, situation: String, words: Int,
                         fallback: String, speaker: String? = null) {
         barkJob?.cancel()
+        val generation = ++barkGeneration
         barkJob = scope.launch {
             val p = if (router.hasProviders()) people.persona(c, who) else people.quick(c, who)
+            if (generation != barkGeneration || campaign !== c) return@launch
             val text = if (router.hasProviders()) {
-                runCatching { brain.bark(p, c, ctx, store.history(who.key), situation, words) }.getOrNull()
-                    ?.takeIf { it.isNotBlank() } ?: fallback
+                try {
+                    brain.bark(p, c, ctx, store.history(who.key), situation, words).takeIf { it.isNotBlank() } ?: fallback
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    fallback
+                }
             } else fallback
-            if (target?.key == who.key) return@launch  // you started talking to them meanwhile
+            if (generation != barkGeneration || campaign !== c || target?.key == who.key) return@launch
             showBark(speaker ?: p.name, text)
             appendHistory(who.key, "($situation.)", text)
         }

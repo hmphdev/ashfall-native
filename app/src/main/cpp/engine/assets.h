@@ -120,6 +120,7 @@ struct MeshPak {
     std::unordered_map<std::string, PakRig> rigs;  // by mesh name; empty without rig.json
 
     bool load(const std::string& file, const TexturePak& tex);
+    // Additional packs may extend or replace mesh names while sharing the same texture table.
     // rig.json; optional (without it nothing animates beyond the idle). Entries whose vertex count doesn't
     // match their pack mesh are dropped.
     bool loadRigs(const std::string& file);
