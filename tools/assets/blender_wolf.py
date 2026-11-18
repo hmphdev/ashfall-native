@@ -73,15 +73,13 @@ def tapered_between(name, part, start, end, radius_start, radius_end, mat, verti
 def wolf():
     # Blender coordinates: X width, +Y forward, Z up. Withers are about 0.72 m high.
     ellipsoid("Torso", "body", (0, -0.08, 0.52), (0.235, 0.46, 0.245), FUR, 24, 16)
-    ellipsoid("Shoulder_Mass", "body", (0, 0.23, 0.55), (0.255, 0.265, 0.285), LIGHT, 20, 14)
+    ellipsoid("Shoulder_Mass", "body", (0, 0.23, 0.55), (0.255, 0.265, 0.285), FUR, 20, 14)
     ellipsoid("Haunch_Mass", "body", (0, -0.39, 0.52), (0.245, 0.27, 0.255), FUR, 20, 14)
-    # Pale chest ruff and a dark saddle make the torso read as furred anatomy, not a single ball.
-    ellipsoid("Chest_Ruff", "body", (0, 0.34, 0.49), (0.205, 0.19, 0.235), LIGHT, 18, 12)
-    ellipsoid("Saddle", "body", (0, -0.12, 0.70), (0.205, 0.39, 0.105), DARK, 20, 10)
+    # Keep the shoulders, ribs, and haunch in the same fur mass so the torso reads continuously.
 
     # Neck rises from the shoulders and reaches forward into a distinct canine head.
     tapered_between("Neck", "head", (0, 0.28, 0.56), (0, 0.58, 0.77), 0.205, 0.15, FUR, 16)
-    ellipsoid("Cheeks", "head", (0, 0.59, 0.755), (0.17, 0.18, 0.17), LIGHT, 20, 14)
+    ellipsoid("Cheeks", "head", (0, 0.59, 0.755), (0.17, 0.18, 0.17), FUR, 20, 14)
     ellipsoid("Cranium", "head", (0, 0.66, 0.81), (0.155, 0.18, 0.145), FUR, 20, 14)
     # Long, narrowing muzzle with pale lower jaw and black nose at its tip.
     tapered_between("Muzzle", "head", (0, 0.70, 0.785), (0, 0.96, 0.72), 0.102, 0.052, LIGHT, 12)
@@ -118,14 +116,42 @@ def wolf():
                 knee = (sx * 1.08, y + 0.11, 0.30)
                 ankle = (sx * 1.05, y + 0.035, 0.12)
             ellipsoid("UpperLeg_" + suffix, leg, hip, (0.13, 0.17 if front else 0.19, 0.20), FUR, 16, 12)
-            tapered_between("Shin_" + suffix, shin, knee, ankle, 0.085, 0.052, DARK, 12)
+            tapered_between("Shin_" + suffix, shin, knee, ankle, 0.078, 0.052, FUR, 12)
             ellipsoid("Paw_" + suffix, foot, (sx * 1.04, y + 0.105, 0.075),
-                      (0.092, 0.145, 0.068), DARK, 14, 10)
+                      (0.092, 0.145, 0.068), FUR, 14, 10)
             # Toe ridges give the feet a paw silhouette at the gameplay camera distance.
             for toe in (-1, 0, 1):
                 ellipsoid("Toe_%s_%d" % (suffix, toe), foot,
                           (sx * 1.04 + toe * 0.042, y + 0.205, 0.066),
                           (0.035, 0.055, 0.044), FUR, 10, 6)
+
+
+def fuse_fur_forms():
+    groups = {}
+    for obj in list(bpy.context.scene.objects):
+        if obj.type == "MESH" and obj.get("wolf_part"):
+            key = (obj["wolf_part"], obj.data.materials[0].name)
+            groups.setdefault(key, []).append(obj)
+
+    for (part, _), objects in groups.items():
+        if len(objects) < 2:
+            continue
+        bpy.ops.object.select_all(action="DESELECT")
+        for obj in objects:
+            obj.select_set(True)
+        bpy.context.view_layer.objects.active = objects[0]
+        bpy.ops.object.join()
+        merged = bpy.context.object
+        merged.name = "Wolf_" + part + "_Fur"
+        remesh = merged.modifiers.new("Blend_Fur_Forms", "REMESH")
+        remesh.mode = "VOXEL"
+        remesh.voxel_size = 0.024
+        remesh.use_smooth_shade = True
+        bpy.context.view_layer.objects.active = merged
+        bpy.ops.object.modifier_apply(modifier=remesh.name)
+        for polygon in merged.data.polygons:
+            polygon.use_smooth = True
+        merged["wolf_part"] = part
 
 
 def export_rig(records, out_path):
@@ -163,6 +189,7 @@ def main():
     kit.reset_scene()
     create_materials()
     wolf()
+    fuse_fur_forms()
     if args.blend:
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(args.blend))
         print("[wolf] Saved Blender file -> " + args.blend)
