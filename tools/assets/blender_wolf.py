@@ -151,13 +151,14 @@ def ear(sign):
     """A broad, forward-facing wolf ear built as a closed triangular wedge."""
     # The old ear was almost a side-on triangle. This one has a real X/Z silhouette
     # and a shallow Y thickness, so it reads from both the hero and front cameras.
-    inner_x, outer_x = 0.038 * sign, 0.126 * sign
-    y_front, y_back = 0.500, 0.458
-    base_z, tip_z = 0.875, 1.015
-    tip_x = 0.085 * sign
+    inner_x, outer_x = 0.028 * sign, 0.135 * sign
+    y_front, y_back = 0.505, 0.445
+    base_z, tip_z = 0.875, 1.045
+    tip_x = 0.074 * sign
     front = [(inner_x, y_front, base_z), (outer_x, y_front, base_z + 0.006),
-             (tip_x, y_front, tip_z)]
-    back = [(x, y_back, z) for x, _, z in front]
+             (tip_x, y_front + 0.024, tip_z)]
+    back = [(inner_x, y_back, base_z), (outer_x, y_back, base_z + 0.006),
+            (tip_x, y_back + 0.024, tip_z)]
 
     bm = bmesh.new()
     v = [bm.verts.new(p) for p in front + back]
@@ -170,12 +171,12 @@ def ear(sign):
                            auto_uv_tile=0.5, shade_smooth=False)
 
     # A smaller inset triangle gives the ears a clear inner plane without an outline.
-    inset = [(inner_x + 0.012 * sign, y_front + 0.003, base_z + 0.018),
-             (outer_x - 0.014 * sign, y_front + 0.003, base_z + 0.018),
-             (tip_x, y_front + 0.003, tip_z - 0.025)]
+    inset = [(inner_x + 0.012 * sign, y_front + 0.006, base_z + 0.018),
+             (outer_x - 0.014 * sign, y_front + 0.006, base_z + 0.018),
+             (tip_x, y_front + 0.024, tip_z - 0.025)]
     bm = bmesh.new()
     a = [bm.verts.new(p) for p in inset]
-    b = [bm.verts.new((x, y_front - 0.002, z)) for x, y, z in inset]
+    b = [bm.verts.new((x, y - 0.008, z)) for x, y, z in inset]
     bm.faces.new((a[0], a[1], a[2]))
     bm.faces.new((b[2], b[1], b[0]))
     for i in range(3):
@@ -201,8 +202,8 @@ def build_wolf():
          [(0, -0.560, 0.635), (0, -0.500, 0.650), (0, -0.390, 0.650),
           (0, -0.220, 0.638), (0, -0.020, 0.635), (0, 0.160, 0.655),
           (0, 0.300, 0.670), (0, 0.390, 0.685)],
-         [(0.060, 0.075), (0.112, 0.125), (0.150, 0.165), (0.145, 0.158),
-          (0.154, 0.178), (0.165, 0.190), (0.158, 0.185), (0.112, 0.135)],
+         [(0.060, 0.075), (0.108, 0.124), (0.142, 0.158), (0.136, 0.150),
+          (0.145, 0.169), (0.154, 0.180), (0.150, 0.176), (0.105, 0.130)],
          M_FUR, segs=16, tile=0.8, ao=(0.34, 0.86, 0.70, 1.0, -999, 1.0))
 
     # A broad pale belly gives the torso a readable underside instead of a flat seam.
@@ -248,14 +249,14 @@ def build_wolf():
         # Layered eyes sit on the front of the skull, with the pupil centered in the iris.
         x = 0.068 * sign
         # Recessed, narrow eyes sit under the brow rather than floating as beads.
-        ellipsoid("wolf_eye_socket", (x, 0.575, 0.884), (0.027, 0.010, 0.015),
+        ellipsoid("wolf_eye_socket", (x, 0.566, 0.884), (0.029, 0.006, 0.013),
                   M_SOCKET, segs=12, rings=8, tile=0.35)
-        ellipsoid("wolf_eye_iris", (x, 0.584, 0.884), (0.012, 0.004, 0.009),
+        ellipsoid("wolf_eye_iris", (x, 0.573, 0.884), (0.013, 0.002, 0.005),
                   M_AMBER, segs=12, rings=8, tile=0.3)
-        ellipsoid("wolf_eye_pupil", (x, 0.588, 0.884), (0.004, 0.002, 0.008),
+        ellipsoid("wolf_eye_pupil", (x, 0.575, 0.884), (0.003, 0.001, 0.0045),
                   M_PUPIL, segs=8, rings=6, tile=0.25)
-        ellipsoid("wolf_eye_glint", (x - 0.004 * sign, 0.590, 0.888),
-                  (0.0018, 0.001, 0.002), M_GLINT, segs=6, rings=4, tile=0.2)
+        ellipsoid("wolf_eye_glint", (x - 0.004 * sign, 0.577, 0.887),
+                  (0.0018, 0.0007, 0.0015), M_GLINT, segs=6, rings=4, tile=0.2)
 
     # ---- cheek and chest ruff ----
     for sign in (-1.0, 1.0):
