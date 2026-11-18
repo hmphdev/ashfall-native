@@ -150,14 +150,14 @@ def wolf():
                 hip = (sx * 0.72, y + 0.015, 0.64)
                 knee = (sx * 0.90, y - stride * 0.7, 0.28)
                 ankle = (sx * 0.92, y - stride * 1.2, 0.08)
-            knee_overlap = (knee[0], knee[1], knee[2] + 0.10)
-            shin_start = (knee[0], knee[1], knee[2] - 0.10)
-            tapered_between("UpperLeg_" + suffix, leg, hip, knee_overlap,
-                            0.14 if not front else 0.11, 0.062, FUR, 7)
-            tapered_between("Shin_" + suffix, shin, shin_start, ankle, 0.062, 0.042, FUR, 7)
+            # The outer upper-leg mesh bridges the joint for a continuous idle silhouette.
+            tapered_between("UpperLeg_" + suffix, leg, hip, ankle,
+                            0.105 if not front else 0.085, 0.043, FUR, 7)
+            # Keep the shin part within the outer leg volume so the rig joint has no visible rest seam.
+            tapered_between("Shin_" + suffix, shin, knee, ankle, 0.032, 0.024, DARK, 6)
             foot_y = ankle[1] + 0.075
             ellipsoid("Paw_" + suffix, foot, (ankle[0], foot_y, 0.07),
-                      (0.065, 0.12, 0.06), FUR, 8, 5)
+                      (0.065, 0.12, 0.055), FUR, 8, 5)
 
 
 def fuse_fur_forms():
