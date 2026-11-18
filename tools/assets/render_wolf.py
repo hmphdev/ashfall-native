@@ -2,11 +2,11 @@
 """
 render_wolf.py
 ==============
-Ashfall's exact cel/ink GLSL pipeline, aimed at a single creature preview.
+Ashfall-style wolf showcase plus a neutral shape review.
 
-The house showcase (`render_showcase.py`) is a fixed village scene; this is the
-same shaders and texture upload path with a neutral stage and four turntable
-cameras. Used by the CI workflow when `blender_wolf.py` built the scene.
+The showcase uses the lighting shaders from `render_showcase.py`. Matching
+studio views use only the exported normals and coat colors under a neutral key,
+so lighting and background do not obscure the shape review.
 
     xvfb-run -a python3 render_wolf.py --scene bpy_scene.npz --outdir renders
 """
@@ -30,6 +30,31 @@ from render_showcase import (
 
 
 S = common.LAYER_SIZE
+
+# Deliberately independent of the game shaders: no textures, tone map or rim light.
+STUDIO_VS = """#version 330
+uniform mat4 uVP;
+in vec3 aPos;
+in vec3 aNrm;
+in vec3 aColor;
+out vec3 vNrm;
+out vec3 vColor;
+void main() {
+    vNrm = aNrm;
+    vColor = aColor;
+    gl_Position = uVP * vec4(aPos, 1.0);
+}
+"""
+STUDIO_FS = """#version 330
+uniform vec3 uKey;
+in vec3 vNrm;
+in vec3 vColor;
+out vec4 outColor;
+void main() {
+    float diffuse = max(dot(normalize(vNrm), uKey), 0.0);
+    outColor = vec4(clamp(vColor * sqrt(0.30 + 0.95 * diffuse), 0.0, 1.0), 1.0);
+}
+"""
 
 
 def _mesh_plane(name, size, tex, tile=2.4):
@@ -138,7 +163,12 @@ def main():
     wolf_vdata = np.concatenate(wolf_v, axis=0)
     wolf_idata = np.concatenate(wolf_i, axis=0)
     wolf_tris = len(wolf_idata) // 3
-    print(f"    wolf: {wolf_tris:,} triangles")
+    faces = wolf_vdata[wolf_idata.reshape(-1, 3)]
+    for field in ("n", "c"):
+        values = faces[field][..., :3]
+        if not np.allclose(values, values[:, :1], rtol=0.0, atol=1e-6):
+            raise ValueError(f"Faceted wolf export has interpolated {field} values")
+    print(f"    wolf: {wolf_tris:,} triangles with flat normals and colors")
 
     stage_meshes = [
         _mesh_plane("wolf_stage_grass", 42.0, "ground_grass", tile=2.6),
@@ -227,6 +257,40 @@ def main():
     sh_depth.filter = (moderngl.LINEAR, moderngl.LINEAR)
     sh_depth.repeat_x = sh_depth.repeat_y = False
     sh_fbo = ctx.framebuffer(depth_attachment=sh_depth)
+
+    prog_studio = ctx.program(vertex_shader=STUDIO_VS, fragment_shader=STUDIO_FS)
+    studio_data = np.concatenate((wolf_vdata["p"], wolf_vdata["n"][:, :3], wolf_vdata["c"][:, :3]), axis=1)
+    vao_studio = ctx.vertex_array(prog_studio, [
+        (ctx.buffer(studio_data.tobytes()), "3f 3f 3f", "aPos", "aNrm", "aColor")
+    ], ctx.buffer(wolf_idata.tobytes()))
+
+    def save_frame(fbo, filename, w_out, h_out):
+        W, H = fbo.size
+        raw = fbo.read(components=3)
+        img = Image.frombytes("RGB", (W, H), raw).transpose(Image.FLIP_TOP_BOTTOM)
+        img = img.resize((w_out, h_out), Image.LANCZOS)
+        out_file = os.path.join(args.outdir, filename)
+        img.save(out_file)
+        print(f"  -> Saved {out_file} ({w_out}x{h_out})")
+        fbo.release()
+        return img
+
+    def render_studio(filename, eye, target, fov, w_out=1920, h_out=1080):
+        W, H = w_out * 2, h_out * 2
+        fbo = ctx.simple_framebuffer((W, H))
+        fbo.use()
+        ctx.viewport = (0, 0, W, H)
+        fbo.clear(0.125, 0.13, 0.145, 1.0, depth=1.0)
+        ctx.enable(moderngl.DEPTH_TEST | moderngl.CULL_FACE)
+        ctx.cull_face = "back"
+        view, _, _, _ = look_at(eye, target, (0.0, 1.0, 0.0))
+        vp = perspective(fov, W / H, 0.06, 90.0) @ view
+        prog_studio["uVP"].write(vp.T.astype("f4").tobytes())
+        # Keep the key high and in front of the muzzle in both studio views.
+        key = np.array([0.52 if eye[0] > 0 else -0.52, 0.80, 0.30])
+        prog_studio["uKey"].value = tuple(key / np.linalg.norm(key))
+        vao_studio.render()
+        save_frame(fbo, filename, w_out, h_out)
 
     def render_shot(filename, eye, target, fov=38.0, w_out=1920, h_out=1080, sun_heading=39.0):
         W, H = w_out * 2, h_out * 2
@@ -363,21 +427,17 @@ def main():
         vao_wolf.render()
         ctx.cull_face = "back"
 
-        raw = fbo.read(components=3)
-        img = Image.frombytes("RGB", (W, H), raw).transpose(Image.FLIP_TOP_BOTTOM)
-        img = img.resize((w_out, h_out), Image.LANCZOS)
-        out_file = os.path.join(args.outdir, filename)
-        img.save(out_file)
-        print(f"  -> Saved {out_file} ({w_out}x{h_out})")
-        fbo.release()
-        return img
+        return save_frame(fbo, filename, w_out, h_out)
 
-    print("[wolf 4/4] Rendering turntable...")
-    hero = render_shot("wolf_hero.png", eye=(2.65, 1.24, 2.22), target=(0.0, 0.56, 0.05), fov=32.0)
-    side = render_shot("wolf_side.png", eye=(-3.3, 0.76, 0.06), target=(0.0, 0.57, -0.085),
-                       fov=31.0, sun_heading=147.0)
+    print("[wolf 4/4] Rendering showcase and studio comparison...")
+    hero_camera = dict(eye=(2.65, 1.24, 2.22), target=(0.0, 0.56, 0.05), fov=32.0)
+    side_camera = dict(eye=(-3.3, 0.76, 0.06), target=(0.0, 0.57, -0.085), fov=31.0)
+    hero = render_shot("wolf_hero.png", **hero_camera)
+    side = render_shot("wolf_side.png", **side_camera, sun_heading=147.0)
     front = render_shot("wolf_front.png", eye=(0.08, 0.97, 3.56), target=(0.0, 0.58, 0.18), fov=33.0)
     head = render_shot("wolf_head.png", eye=(1.04, 1.08, 1.71), target=(0.0, 0.87, 0.57), fov=30.0)
+    render_studio("wolf_studio_side.png", **side_camera)
+    render_studio("wolf_studio_hero.png", **hero_camera)
 
     quad = Image.new("RGB", (1920, 1080))
     for i, im in enumerate((hero, side, front, head)):
