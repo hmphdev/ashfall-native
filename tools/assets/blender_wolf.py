@@ -246,16 +246,16 @@ def build_wolf():
         # as round beads attached to the face.
         # The eye sits just proud of the skull's front plane: readable at game
         # distance, but still a flat canine eye rather than a bead.
-        ellipsoid("wolf_eye_socket", (x, 0.612, 0.872), (0.028, 0.008, 0.014),
+        # Flat layered details follow the skull surface. Keeping the Y depth tiny
+        # prevents the eyes from reading as spherical beads in the outline pass.
+        ellipsoid("wolf_eye_socket", (x, 0.608, 0.872), (0.024, 0.0015, 0.012),
                   M_SOCKET, segs=12, rings=8, tile=0.35)
-        ellipsoid("wolf_eye_iris", (x, 0.621, 0.872), (0.012, 0.004, 0.010),
+        ellipsoid("wolf_eye_iris", (x, 0.610, 0.872), (0.011, 0.001, 0.008),
                   M_AMBER, segs=12, rings=8, tile=0.3)
-        ellipsoid("wolf_eye_pupil", (x, 0.626, 0.872), (0.005, 0.0025, 0.008),
+        ellipsoid("wolf_eye_pupil", (x, 0.611, 0.872), (0.004, 0.0008, 0.007),
                   M_PUPIL, segs=8, rings=6, tile=0.25)
-        ellipsoid("wolf_eye_glint", (x - 0.004 * sign, 0.629, 0.877),
-                  (0.002, 0.001, 0.0025), M_GLINT, segs=6, rings=4, tile=0.2)
-        spike("wolf_brow", (0.030 * sign, 0.615, 0.899), (0.092 * sign, 0.590, 0.892),
-              0.009, M_DARK, flatten=0.55, segs=5)
+        ellipsoid("wolf_eye_glint", (x - 0.004 * sign, 0.612, 0.876),
+                  (0.0018, 0.0005, 0.002), M_GLINT, segs=6, rings=4, tile=0.2)
 
     # ---- cheek and chest ruff ----
     for sign in (-1.0, 1.0):
