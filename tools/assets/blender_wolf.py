@@ -79,11 +79,12 @@ def loft_mesh(name, part, stations, mat, sides=8):
 
 
 def torso_mesh():
-    stations = [(-0.66, 0.49, 0.035, 0.055), (-0.56, 0.51, 0.105, 0.13),
-                (-0.40, 0.54, 0.15, 0.17), (-0.20, 0.53, 0.135, 0.15),
-                (0.02, 0.54, 0.14, 0.16), (0.20, 0.59, 0.16, 0.20),
-                (0.36, 0.63, 0.12, 0.16), (0.43, 0.65, 0.055, 0.09)]
-    return loft_mesh("Wolf_Torso", "body", stations, FUR, sides=6)
+    stations = [(-0.68, 0.49, 0.025, 0.04), (-0.58, 0.51, 0.09, 0.11),
+                (-0.40, 0.53, 0.14, 0.16), (-0.18, 0.53, 0.13, 0.145),
+                (0.04, 0.55, 0.135, 0.16), (0.20, 0.59, 0.15, 0.19),
+                (0.34, 0.64, 0.12, 0.16), (0.43, 0.69, 0.085, 0.12),
+                (0.51, 0.74, 0.055, 0.075)]
+    return loft_mesh("Wolf_Torso", "body", stations, FUR, sides=8)
 
 
 def head_mesh():
@@ -112,8 +113,7 @@ def wolf():
     # Blender coordinates: X width, +Y forward, Z up. Withers are about 0.72 m high.
     torso_mesh()
 
-    # Neck rises from the shoulders and reaches forward into a distinct canine head.
-    tapered_between("Neck", "body", (0, 0.24, 0.58), (0, 0.56, 0.77), 0.19, 0.13, FUR, 8)
+    # The back and neck flow into the head as one sloped, faceted profile.
     head_mesh()
     # A long wedge muzzle sits into the sloping brow instead of reading as a separate tube.
     tapered_between("Muzzle", "head", (0, 0.75, 0.785), (0, 1.00, 0.75), 0.078, 0.034, LIGHT, 8)
@@ -153,9 +153,9 @@ def wolf():
                 ankle = (sx * 0.92, y - stride * 1.2, 0.08)
             # The outer upper-leg mesh bridges the joint for a continuous idle silhouette.
             tapered_between("UpperLeg_" + suffix, leg, hip, ankle,
-                            0.12 if not front else 0.095, 0.038, FUR, 6)
-            # Keep the shin part within the outer leg volume so the rig joint has no visible rest seam.
-            tapered_between("Shin_" + suffix, shin, knee, ankle, 0.032, 0.024, DARK, 6)
+                            0.095 if not front else 0.078, 0.032, FUR, 7)
+            # Keep the shin part inside the outer leg surface at the rest pose.
+            tapered_between("Shin_" + suffix, shin, knee, ankle, 0.022, 0.016, FUR, 6)
             foot_y = ankle[1] + 0.075
             ellipsoid("Paw_" + suffix, foot, (ankle[0], foot_y, 0.07),
                       (0.065, 0.12, 0.055), FUR, 8, 5)
