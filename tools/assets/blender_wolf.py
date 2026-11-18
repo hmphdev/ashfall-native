@@ -127,23 +127,23 @@ def build_wolf():
         ((0, -.45, .458), (.099, -.49, .493), (.141, -.468, .554), (.125, -.437, .631), (.084, -.412, .685), (0, -.430, .701)),
         ((0, -.23, .502), (.086, -.24, .527), (.126, -.265, .587), (.113, -.285, .646), (.072, -.286, .691), (0, -.285, .713)),
         ((0, .010, .402), (.110, -.043, .454), (.170, -.068, .553), (.162, -.090, .659), (.108, -.110, .711), (0, -.117, .740)),
-        ((0, .246, .335), (.137, .186, .393), (.198, .162, .535), (.197, .079, .657), (.132, .075, .750), (0, .102, .799)),
-        # Each ridge and its return share edges with the next set of fur planes.
-        ((0, .415, .407), (.161, .296, .438), (.230, .158, .591), (.224, .098, .717), (.151, .122, .785), (0, .192, .843)),
-        ((0, .500, .500), (.155, .370, .528), (.184, .274, .645), (.170, .241, .740), (.114, .244, .801), (0, .261, .868)),
-        ((0, .565, .602), (.141, .421, .640), (.205, .289, .756), (.195, .214, .848), (.112, .255, .908), (0, .282, .935)),
-        ((0, .607, .736), (.111, .524, .751), (.152, .418, .821), (.142, .379, .891), (.090, .414, .945), (0, .406, .973)),
+        ((0, .237, .357), (.121, .171, .406), (.187, .159, .535), (.187, .081, .657), (.124, .077, .741), (0, .097, .784)),
+        # Recessed returns and rearward points make two fur folds in the same surface.
+        ((0, .374, .416), (.135, .247, .444), (.217, .113, .550), (.217, .048, .709), (.143, .048, .782), (0, .090, .826)),
+        ((0, .450, .499), (.122, .331, .496), (.173, .235, .611), (.161, .212, .712), (.109, .249, .797), (0, .249, .845)),
+        ((0, .528, .608), (.128, .386, .589), (.201, .236, .708), (.189, .157, .821), (.129, .194, .872), (0, .210, .923)),
+        ((0, .594, .738), (.108, .485, .722), (.151, .392, .792), (.140, .357, .879), (.093, .387, .938), (0, .379, .973)),
         ((0, .626, .794), (.068, .626, .811), (.099, .626, .848), (.089, .626, .907), (.058, .626, .951), (0, .626, .967)),
     ], [
         ((SHADOW, SHADOW), (COAT, SHADOW), (SADDLE, COAT), (SADDLE, COAT), (SADDLE, SADDLE)),
         ((SHADOW, SHADOW), (COAT, SHADOW), (COAT, SADDLE), (SADDLE, COAT), (COAT, SADDLE)),
         ((SHADOW, SHADOW), (COAT, SHADOW), (COAT, COAT), (SADDLE, COAT), (SADDLE, SADDLE)),
         ((SHADOW, SHADOW), (COAT, SHADOW), (COAT, COAT), (SADDLE, COAT), (COAT, SADDLE)),
-        ((SILVER, SHADOW), (RUFF, COAT), (SILVER, COAT), (COAT, SILVER), (SILVER, COAT)),
-        ((RUFF, SILVER), (SILVER, SHADOW), (COAT, SADDLE), (SHADOW, COAT), (SADDLE, COAT)),
-        ((CREAM, RUFF), (RUFF, SILVER), (SILVER, RUFF), (SILVER, COAT), (RUFF, SILVER)),
-        ((CREAM, RUFF), (SILVER, RUFF), (COAT, SILVER), (COAT, SHADOW), (SILVER, COAT)),
-        ((RUFF, CREAM), (RUFF, SILVER), (SILVER, COAT), (SILVER, RUFF), (RUFF, RUFF)),
+        ((SILVER, SHADOW), (SILVER, COAT), (RUFF, COAT), (RUFF, SILVER), (SILVER, COAT)),
+        ((SILVER, COAT), (COAT, SHADOW), (COAT, SADDLE), (COAT, SHADOW), (COAT, SADDLE)),
+        ((SILVER, RUFF), (RUFF, SILVER), (RUFF, SILVER), (CREAM, SILVER), (RUFF, SILVER)),
+        ((RUFF, SILVER), (SILVER, RUFF), (SILVER, COAT), (COAT, SHADOW), (SILVER, COAT)),
+        ((RUFF, CREAM), (RUFF, SILVER), (SILVER, RUFF), (SILVER, RUFF), (RUFF, RUFF)),
     ])
 
     skull = [
@@ -151,15 +151,15 @@ def build_wolf():
         ((0, .547, .777), (.109, .475, .794), (.169, .456, .846), (.147, .501, .932), (.093, .520, 1.001), (0, .541, 1.031)),
         ((0, .642, .801), (.093, .619, .816), (.144, .586, .853), (.131, .597, .946), (.091, .609, .989), (0, .624, 1.018)),
         ((0, .749, .830), (.064, .731, .835), (.086, .716, .857), (.078, .736, .922), (.052, .714, .954), (0, .705, .968)),
-        ((0, .881, .847), (.043, .875, .848), (.053, .876, .868), (.050, .879, .903), (.036, .879, .919), (0, .880, .927)),
-        ((0, .911, .851), (.033, .911, .853), (.040, .911, .871), (.037, .911, .895), (.027, .911, .909), (0, .911, .914)),
+        ((0, .865, .850), (.042, .859, .851), (.052, .860, .869), (.049, .862, .903), (.035, .862, .918), (0, .863, .926)),
+        ((0, .894, .856), (.030, .894, .859), (.039, .894, .873), (.035, .894, .893), (.025, .894, .906), (0, .894, .911)),
     ]
     sculpted_profile("Skull, cheek folds and muzzle", "head", skull, [
         ((RUFF, SILVER), (RUFF, SILVER), (SILVER, SHADOW), (SILVER, COAT), (COAT, SILVER)),
         ((RUFF, CREAM), (CREAM, RUFF), (RUFF, SILVER), (SILVER, COAT), (COAT, SILVER)),
-        ((RUFF, RUFF), (RUFF, SHADOW), (RUFF, SILVER), (SILVER, RUFF), (RUFF, SILVER)),
-        ((RUFF, RUFF), (CREAM, SHADOW), (RUFF, CREAM), (SILVER, RUFF), (RUFF, RUFF)),
-        (((NOSE, NOSE),) * 5),
+        ((RUFF, RUFF), (SHADOW, SHADOW), (RUFF, SILVER), (SILVER, RUFF), (RUFF, SILVER)),
+        ((RUFF, RUFF), (SHADOW, SHADOW), (RUFF, CREAM), (SILVER, RUFF), (RUFF, RUFF)),
+        ((NOSE, NOSE),) * 5,
     ])
 
     for side, label in ((1, "L"), (-1, "R")):
@@ -177,8 +177,8 @@ def build_wolf():
         def eye_point(t, depth, offset):
             return brow.lerp(bridge, t).lerp(cheek, depth) + normal * offset
 
-        eye = [eye_point(.11, .13, .001), eye_point(.77, .19, .001), eye_point(.38, .45, .001),
-               eye_point(.62, .20, .002), eye_point(.41, .20, .002), eye_point(.39, .37, .002)]
+        eye = [eye_point(.19, .15, .001), eye_point(.73, .19, .001), eye_point(.42, .38, .001),
+               eye_point(.61, .20, .002), eye_point(.43, .20, .002), eye_point(.42, .32, .002)]
         faces = [(0, 2, 1), (3, 4, 5)]
         faceted("Eye " + label, "head", mirrored(eye),
                 [f[::-1] for f in faces] if side < 0 else faces, (NOSE, EYE))
@@ -203,16 +203,19 @@ def build_wolf():
         upper = (knee - hip).normalized()
         lower = (hock - knee).normalized()
         loft("Upper leg " + label, leg, [(hip - upper * 0.027, 0.045, 0.064),
-             (hip.lerp(knee, 0.28), 0.065 if hind else 0.052, 0.113 if hind else 0.063),
-             (knee, 0.035, 0.039), (knee + upper * 0.039, 0.022, 0.024)],
-             lambda i, k: (COAT, SILVER if i == 0 and k in (0, 2, 3, 5) else COAT), sides=6)
+             (hip.lerp(knee, 0.28), 0.065 if hind else 0.059, 0.113 if hind else 0.072),
+             (knee, 0.035 if hind else 0.042, 0.039 if hind else 0.042),
+             (knee + upper * 0.039, 0.022, 0.024)],
+             lambda i, k: (COAT, SILVER if hind and i == 0 and k in (0, 2, 3, 5) else COAT), sides=6)
         loft("Lower leg " + label, shin, [(knee - lower * 0.025, 0.025, 0.028),
-             (knee + lower * 0.027, 0.033, 0.035), (hock, 0.022, 0.025),
-             (ankle + Vector((0, 0, -0.018)), 0.015, 0.018)], solid(SHADOW), sides=6)
+             (knee + lower * 0.027, 0.032 if hind else 0.040, 0.034 if hind else 0.043),
+             (hock, 0.023 if hind else 0.027, 0.025 if hind else 0.030),
+             (ankle + Vector((0, 0, -0.018)), 0.020, 0.022)],
+             lambda i, k: (COAT, COAT) if k in (0, 3) else (SHADOW, SHADOW), sides=6)
         x, y, _ = ankle
-        loft("Paw " + label, foot, [((x, y - 0.038, 0.034), 0.024, 0.036),
-             ((x, y + 0.017, 0.039), 0.042, 0.042),
-             ((x, y + 0.081, 0.027), 0.032, 0.029)], solid(COAT), sides=8, profile=True)
+        loft("Paw " + label, foot, [((x, y - 0.038, 0.034), 0.027, 0.036),
+             ((x, y + 0.008, 0.039), 0.039, 0.042),
+             ((x, y + 0.074, 0.023), 0.034, 0.025)], solid(COAT), sides=8, profile=True)
     return pivots
 
 
