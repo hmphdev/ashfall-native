@@ -83,8 +83,31 @@ def profile(name, part, sections, colors, sides=8):
                               for y, top, bottom, w in sections], colors, sides, profile=True)
 
 
+def sculpted_profile(name, part, sections, colors):
+    """Stitch half-sections from belly to crown, mirroring the facet diagonals."""
+    width = len(sections[0])
+    stride = 2 * (width - 1)
+    verts = []
+    for section in sections:
+        verts.extend(section)
+        verts.extend((-x, y, z) for x, y, z in reversed(section[1:-1]))
+
+    faces, tints = [], []
+    for i in range(len(sections) - 1):
+        for k, (first, second) in enumerate(colors[i]):
+            for mirror in (False, True):
+                a, b = ((-k) % stride, (-k - 1) % stride) if mirror else (k, k + 1)
+                a, b = a + i * stride, b + i * stride
+                pair = ((a, a + stride, b + stride), (a, b + stride, b))
+                faces.extend(f[::-1] if mirror else f for f in pair)
+                tints.extend((first, second))
+    end = len(verts) - stride
+    faces.extend((tuple(range(stride)), tuple(end + k for k in reversed(range(stride)))))
+    tints.extend((colors[0][0][0], colors[-1][0][0]))
+    return faceted(name, part, verts, faces, tints)
+
+
 def tuft(name, part, root, tip, colors):
-    # A broad face and two narrow return faces give each fur lock a deliberate fold.
     verts = [Vector(p) for p in (*root, tip)]
     faces = [(0, 1, 3), (1, 2, 3), (2, 0, 3), (0, 2, 1)]
     if (verts[1] - verts[0]).cross(verts[3] - verts[0]).dot(verts[2] - verts[0]) > 0:
@@ -97,53 +120,68 @@ def solid(color):
 
 
 def build_wolf():
-    def flank(i, k):
-        if i >= 5:
-            return (SILVER, RUFF) if k in (0, 3, 4, 7) else (SILVER, SILVER)
-        if k in (1, 2):
-            return SADDLE, COAT
-        if k in (5, 6):
-            return SHADOW, SHADOW
-        return COAT, SILVER if (i, k) in ((2, 0), (2, 3), (4, 4), (4, 7)) else COAT
+    # The coat is the outer surface of the torso. Pull the upper folds back toward
+    # the spine and keep the chest low and forward to avoid a collar of spikes.
+    sculpted_profile("Ribs, chest and swept ruff", "body", [
+        ((0, -.61, .49), (.046, -.61, .509), (.069, -.61, .553), (.062, -.61, .589), (.040, -.61, .608), (0, -.61, .620)),
+        ((0, -.45, .458), (.099, -.49, .493), (.141, -.468, .554), (.125, -.437, .631), (.084, -.412, .685), (0, -.430, .701)),
+        ((0, -.23, .502), (.086, -.24, .527), (.126, -.265, .587), (.113, -.285, .646), (.072, -.286, .691), (0, -.285, .713)),
+        ((0, .010, .402), (.110, -.043, .454), (.170, -.068, .553), (.162, -.090, .659), (.108, -.110, .711), (0, -.117, .740)),
+        ((0, .246, .335), (.137, .186, .393), (.198, .162, .535), (.197, .079, .657), (.132, .075, .750), (0, .102, .799)),
+        # Each ridge and its return share edges with the next set of fur planes.
+        ((0, .415, .407), (.161, .296, .438), (.230, .158, .591), (.224, .098, .717), (.151, .122, .785), (0, .192, .843)),
+        ((0, .500, .500), (.155, .370, .528), (.184, .274, .645), (.170, .241, .740), (.114, .244, .801), (0, .261, .868)),
+        ((0, .565, .602), (.141, .421, .640), (.205, .289, .756), (.195, .214, .848), (.112, .255, .908), (0, .282, .935)),
+        ((0, .607, .736), (.111, .524, .751), (.152, .418, .821), (.142, .379, .891), (.090, .414, .945), (0, .406, .973)),
+        ((0, .626, .794), (.068, .626, .811), (.099, .626, .848), (.089, .626, .907), (.058, .626, .951), (0, .626, .967)),
+    ], [
+        ((SHADOW, SHADOW), (COAT, SHADOW), (SADDLE, COAT), (SADDLE, COAT), (SADDLE, SADDLE)),
+        ((SHADOW, SHADOW), (COAT, SHADOW), (COAT, SADDLE), (SADDLE, COAT), (COAT, SADDLE)),
+        ((SHADOW, SHADOW), (COAT, SHADOW), (COAT, COAT), (SADDLE, COAT), (SADDLE, SADDLE)),
+        ((SHADOW, SHADOW), (COAT, SHADOW), (COAT, COAT), (SADDLE, COAT), (COAT, SADDLE)),
+        ((SILVER, SHADOW), (RUFF, COAT), (SILVER, COAT), (COAT, SILVER), (SILVER, COAT)),
+        ((RUFF, SILVER), (SILVER, SHADOW), (COAT, SADDLE), (SHADOW, COAT), (SADDLE, COAT)),
+        ((CREAM, RUFF), (RUFF, SILVER), (SILVER, RUFF), (SILVER, COAT), (RUFF, SILVER)),
+        ((CREAM, RUFF), (SILVER, RUFF), (COAT, SILVER), (COAT, SHADOW), (SILVER, COAT)),
+        ((RUFF, CREAM), (RUFF, SILVER), (SILVER, COAT), (SILVER, RUFF), (RUFF, RUFF)),
+    ])
 
-    profile("Ribs and neck", "body", [  # Y, crown, belly, half width
-        (-0.61, 0.61, 0.48, 0.066), (-0.49, 0.69, 0.46, 0.115),
-        (-0.32, 0.72, 0.47, 0.139), (-0.14, 0.71, 0.43, 0.150),
-        (0.12, 0.79, 0.36, 0.161), (0.29, 0.86, 0.39, 0.155),
-        (0.43, 0.94, 0.62, 0.122), (0.60, 0.99, 0.79, 0.076),
-    ], flank)
-
-    def mask(i, k):
-        if i == 4:
-            return NOSE, NOSE
-        if k in (5, 6):
-            return SHADOW, SILVER
-        return (CREAM, RUFF) if i >= 2 else (SILVER, RUFF)
-
-    profile("Skull and wedge muzzle", "head", [
-        (0.41, 0.91, 0.78, 0.085), (0.55, 1.03, 0.77, 0.124),
-        (0.68, 0.986, 0.815, 0.101), (0.78, 0.919, 0.824, 0.066),
-        (0.96, 0.891, 0.837, 0.040), (0.99, 0.879, 0.847, 0.027),
-    ], mask)
+    skull = [
+        ((0, .428, .812), (.073, .428, .826), (.111, .428, .856), (.111, .428, .902), (.073, .428, .957), (0, .428, .979)),
+        ((0, .547, .777), (.109, .475, .794), (.169, .456, .846), (.147, .501, .932), (.093, .520, 1.001), (0, .541, 1.031)),
+        ((0, .642, .801), (.093, .619, .816), (.144, .586, .853), (.131, .597, .946), (.091, .609, .989), (0, .624, 1.018)),
+        ((0, .749, .830), (.064, .731, .835), (.086, .716, .857), (.078, .736, .922), (.052, .714, .954), (0, .705, .968)),
+        ((0, .881, .847), (.043, .875, .848), (.053, .876, .868), (.050, .879, .903), (.036, .879, .919), (0, .880, .927)),
+        ((0, .911, .851), (.033, .911, .853), (.040, .911, .871), (.037, .911, .895), (.027, .911, .909), (0, .911, .914)),
+    ]
+    sculpted_profile("Skull, cheek folds and muzzle", "head", skull, [
+        ((RUFF, SILVER), (RUFF, SILVER), (SILVER, SHADOW), (SILVER, COAT), (COAT, SILVER)),
+        ((RUFF, CREAM), (CREAM, RUFF), (RUFF, SILVER), (SILVER, COAT), (COAT, SILVER)),
+        ((RUFF, RUFF), (RUFF, SHADOW), (RUFF, SILVER), (SILVER, RUFF), (RUFF, SILVER)),
+        ((RUFF, RUFF), (CREAM, SHADOW), (RUFF, CREAM), (SILVER, RUFF), (RUFF, RUFF)),
+        (((NOSE, NOSE),) * 5),
+    ])
 
     for side, label in ((1, "L"), (-1, "R")):
         def mirrored(points):
             return [(side * x, y, z) for x, y, z in points]
 
         tuft("Ear " + label, "head", mirrored([
-            (0.025, 0.603, 0.969), (0.119, 0.598, 0.956), (0.087, 0.479, 0.961),
-        ]), (side * 0.119, 0.486, 1.144), (EAR, SILVER, SHADOW, SILVER))
-        tuft("Eye " + label, "head", mirrored([
-            (0.110, 0.613, 0.922), (0.103, 0.678, 0.928), (0.107, 0.664, 0.907),
-        ]), (side * 0.119, 0.655, 0.919), (NOSE, EYE, NOSE, NOSE))
-        for i, (root, tip) in enumerate((
-            (((0.037, 0.50, 0.953), (0.129, 0.49, 0.899), (0.104, 0.38, 0.844)), (0.130, 0.24, 0.939)),
-            (((0.095, 0.444, 0.879), (0.143, 0.37, 0.765), (0.124, 0.29, 0.702)), (0.156, 0.13, 0.837)),
-            (((0.105, 0.414, 0.758), (0.134, 0.329, 0.621), (0.112, 0.269, 0.548)), (0.143, 0.177, 0.703)),
-            (((0.081, 0.40, 0.673), (0.137, 0.298, 0.565), (0.084, 0.263, 0.527)), (0.116, 0.265, 0.420)),
-        )):
-            tuft(f"Ruff {label} {i + 1}", "body", mirrored(root), mirrored((tip,))[0],
-                 (CREAM if i in (0, 3) else SILVER, RUFF, COAT, SILVER))
+            (0.042, 0.605, 0.985), (0.117, 0.592, 0.955), (0.079, 0.478, 0.969),
+        ]), (side * 0.104, 0.507, 1.143), (EAR, SILVER, SHADOW, SILVER))
+
+        # Seat the dark eye and amber iris on the upper cheek triangle.
+        cheek, brow, bridge = map(Vector, (skull[2][2], skull[2][3], skull[3][3]))
+        normal = (bridge - cheek).cross(brow - cheek).normalized()
+
+        def eye_point(t, depth, offset):
+            return brow.lerp(bridge, t).lerp(cheek, depth) + normal * offset
+
+        eye = [eye_point(.11, .13, .001), eye_point(.77, .19, .001), eye_point(.38, .45, .001),
+               eye_point(.62, .20, .002), eye_point(.41, .20, .002), eye_point(.39, .37, .002)]
+        faces = [(0, 2, 1), (3, 4, 5)]
+        faceted("Eye " + label, "head", mirrored(eye),
+                [f[::-1] for f in faces] if side < 0 else faces, (NOSE, EYE))
 
     profile("Swept tail", "tail", [
         (-0.47, 0.625, 0.52, 0.058), (-0.64, 0.56, 0.47, 0.060),
