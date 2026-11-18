@@ -9,6 +9,7 @@ import sys
 import bpy
 from mathutils import Vector
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import bpy_asset_kit as kit
 
 
