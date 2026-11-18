@@ -55,15 +55,11 @@ def ellipsoid(name, part, loc, scale, mat, segments=12, rings=8):
     return obj
 
 
-def torso_mesh():
-    stations = [(-0.58, 0.49, 0.12, 0.15), (-0.39, 0.51, 0.20, 0.23),
-                (-0.08, 0.53, 0.18, 0.20), (0.22, 0.57, 0.21, 0.25),
-                (0.40, 0.59, 0.15, 0.20)]
+def loft_mesh(name, part, stations, mat, sides=8):
     verts, faces = [], []
-    sides = 6
     for y, z, rx, rz in stations:
         for k in range(sides):
-            angle = 2.0 * math.pi * k / sides + math.pi / 6
+            angle = 2.0 * math.pi * k / sides + math.pi / sides
             verts.append((rx * math.cos(angle), y, z + rz * math.sin(angle)))
     for row in range(len(stations) - 1):
         for k in range(sides):
@@ -72,14 +68,27 @@ def torso_mesh():
             faces.append((a, a + sides, b + sides, b))
     faces.extend([tuple(range(sides)),
                   tuple(reversed(tuple((len(stations) - 1) * sides + k for k in range(sides))))])
-    mesh = bpy.data.meshes.new("Wolf_Torso_Mesh")
+    mesh = bpy.data.meshes.new(name + "_Mesh")
     mesh.from_pydata(verts, [], faces)
     mesh.update()
-    obj = bpy.data.objects.new("Wolf_Torso", mesh)
+    obj = bpy.data.objects.new(name, mesh)
     bpy.context.collection.objects.link(obj)
-    obj.data.materials.append(FUR)
-    obj["wolf_part"] = "body"
+    obj.data.materials.append(mat)
+    obj["wolf_part"] = part
     return obj
+
+
+def torso_mesh():
+    stations = [(-0.62, 0.50, 0.105, 0.13), (-0.42, 0.52, 0.18, 0.20),
+                (-0.12, 0.54, 0.155, 0.17), (0.16, 0.57, 0.18, 0.22),
+                (0.39, 0.61, 0.12, 0.17)]
+    return loft_mesh("Wolf_Torso", "body", stations, FUR, sides=8)
+
+
+def head_mesh():
+    stations = [(0.48, 0.77, 0.115, 0.11), (0.58, 0.81, 0.14, 0.15),
+                (0.72, 0.82, 0.12, 0.12), (0.83, 0.79, 0.075, 0.075)]
+    return loft_mesh("Wolf_Head", "head", stations, FUR, sides=6)
 
 
 def tapered_between(name, part, start, end, radius_start, radius_end, mat, vertices=12):
@@ -103,29 +112,29 @@ def wolf():
     torso_mesh()
 
     # Neck rises from the shoulders and reaches forward into a distinct canine head.
-    tapered_between("Neck", "head", (0, 0.28, 0.56), (0, 0.58, 0.77), 0.205, 0.15, FUR, 16)
-    ellipsoid("Cheeks", "head", (0, 0.59, 0.755), (0.17, 0.18, 0.17), FUR, 20, 14)
-    ellipsoid("Cranium", "head", (0, 0.66, 0.81), (0.155, 0.18, 0.145), FUR, 20, 14)
-    # Long, narrowing muzzle with pale lower jaw and black nose at its tip.
-    tapered_between("Muzzle", "head", (0, 0.70, 0.785), (0, 0.96, 0.72), 0.102, 0.052, LIGHT, 12)
-    ellipsoid("Lower_Jaw", "head", (0, 0.82, 0.685), (0.075, 0.17, 0.043), DARK, 16, 10)
-    ellipsoid("Nose", "head", (0, 0.985, 0.733), (0.061, 0.052, 0.045), BLACK, 12, 8)
+    tapered_between("Neck", "body", (0, 0.24, 0.58), (0, 0.56, 0.77), 0.19, 0.13, FUR, 8)
+    head_mesh()
+    # A long wedge muzzle sits into the sloping brow instead of reading as a separate tube.
+    tapered_between("Muzzle", "head", (0, 0.75, 0.785), (0, 1.00, 0.75), 0.078, 0.034, LIGHT, 8)
+    ellipsoid("Lower_Jaw", "head", (0, 0.86, 0.706), (0.056, 0.14, 0.028), DARK, 8, 5)
+    ellipsoid("Nose", "head", (0, 1.015, 0.754), (0.043, 0.038, 0.032), BLACK, 8, 5)
 
     # Tall triangular ears, splayed slightly to either side.
     for side, label in ((1, "L"), (-1, "R")):
-        tapered_between("Ear_" + label, "head", (side * 0.095, 0.62, 0.88),
-                        (side * 0.145, 0.59, 1.075), 0.075, 0.004, DARK, 10)
-        ellipsoid("EyeSocket_" + label, "head", (side * 0.139, 0.728, 0.812),
-                  (0.025, 0.052, 0.039), DARK, 12, 8)
-        ellipsoid("Eye_" + label, "head", (side * 0.157, 0.74, 0.818),
-                  (0.016, 0.032, 0.026), AMBER, 12, 8)
-        ellipsoid("Pupil_" + label, "head", (side * 0.169, 0.747, 0.818),
-                  (0.009, 0.019, 0.020), BLACK, 10, 6)
+        tapered_between("Ear_" + label, "head", (side * 0.085, 0.61, 0.89),
+                        (side * 0.12, 0.57, 1.07), 0.052, 0.002, DARK, 6)
+        ellipsoid("EyeSocket_" + label, "head", (side * 0.112, 0.70, 0.824),
+                  (0.018, 0.035, 0.027), DARK, 8, 5)
+        ellipsoid("Eye_" + label, "head", (side * 0.126, 0.71, 0.827),
+                  (0.011, 0.022, 0.017), AMBER, 8, 5)
+        ellipsoid("Pupil_" + label, "head", (side * 0.134, 0.716, 0.827),
+                  (0.006, 0.013, 0.014), BLACK, 8, 5)
 
-    # Tail slopes down from the rump and tapers into a dark tip.
-    tapered_between("Tail_Base", "tail", (0, -0.48, 0.56), (0, -0.69, 0.49), 0.09, 0.075, FUR, 7)
-    tapered_between("Tail_Middle", "tail", (0, -0.69, 0.49), (0, -0.91, 0.67), 0.075, 0.052, FUR, 7)
-    tapered_between("Tail_Tip", "tail", (0, -0.91, 0.67), (0, -1.10, 0.90), 0.052, 0.008, DARK, 7)
+    # Lifted tail, swept from the rump into a fine tip in one continuous faceted surface.
+    tail = loft_mesh("Wolf_Tail", "tail", [
+        (-0.48, 0.57, 0.085, 0.085), (-0.66, 0.50, 0.075, 0.075),
+        (-0.83, 0.56, 0.060, 0.060), (-0.98, 0.72, 0.042, 0.042),
+        (-1.11, 0.88, 0.004, 0.004)], FUR, sides=6)
 
     # Each leg has an upper muscle, a narrow angled shin and a broad planted paw.
     for side, sx in ((1, 0.17), (-1, -0.17)):
@@ -141,9 +150,11 @@ def wolf():
                 hip = (sx * 0.82, y, 0.51)
                 knee = (sx * 0.90, y - stride * 0.7, 0.28)
                 ankle = (sx * 0.92, y - stride * 1.2, 0.10)
-            tapered_between("UpperLeg_" + suffix, leg, hip, knee, 0.125 if not front else 0.09,
-                            0.075, FUR, 7)
-            tapered_between("Shin_" + suffix, shin, knee, ankle, 0.072, 0.042, FUR, 7)
+            knee_overlap = (knee[0], knee[1], knee[2] + 0.055)
+            shin_start = (knee[0], knee[1], knee[2] - 0.055)
+            tapered_between("UpperLeg_" + suffix, leg, hip, knee_overlap,
+                            0.105 if not front else 0.08, 0.062, FUR, 7)
+            tapered_between("Shin_" + suffix, shin, shin_start, ankle, 0.058, 0.038, FUR, 7)
             foot_y = ankle[1] + 0.075
             ellipsoid("Paw_" + suffix, foot, (ankle[0], foot_y, 0.065),
                       (0.065, 0.12, 0.045), FUR, 8, 5)
