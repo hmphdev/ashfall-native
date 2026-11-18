@@ -79,10 +79,11 @@ def loft_mesh(name, part, stations, mat, sides=8):
 
 
 def torso_mesh():
-    stations = [(-0.62, 0.50, 0.10, 0.12), (-0.42, 0.52, 0.16, 0.18),
-                (-0.12, 0.54, 0.14, 0.16), (0.16, 0.57, 0.16, 0.20),
-                (0.39, 0.61, 0.11, 0.16)]
-    return loft_mesh("Wolf_Torso", "body", stations, FUR, sides=8)
+    stations = [(-0.66, 0.49, 0.035, 0.055), (-0.56, 0.51, 0.105, 0.13),
+                (-0.40, 0.54, 0.15, 0.17), (-0.20, 0.53, 0.135, 0.15),
+                (0.02, 0.54, 0.14, 0.16), (0.20, 0.59, 0.16, 0.20),
+                (0.36, 0.63, 0.12, 0.16), (0.43, 0.65, 0.055, 0.09)]
+    return loft_mesh("Wolf_Torso", "body", stations, FUR, sides=6)
 
 
 def head_mesh():
@@ -152,7 +153,7 @@ def wolf():
                 ankle = (sx * 0.92, y - stride * 1.2, 0.08)
             # The outer upper-leg mesh bridges the joint for a continuous idle silhouette.
             tapered_between("UpperLeg_" + suffix, leg, hip, ankle,
-                            0.155 if not front else 0.13, 0.043, FUR, 7)
+                            0.12 if not front else 0.095, 0.038, FUR, 6)
             # Keep the shin part within the outer leg volume so the rig joint has no visible rest seam.
             tapered_between("Shin_" + suffix, shin, knee, ankle, 0.032, 0.024, DARK, 6)
             foot_y = ankle[1] + 0.075
