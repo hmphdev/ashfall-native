@@ -81,4 +81,5 @@ jobs:
             tools/assets/renders/*.png
             tools/assets/*.blend
             tools/assets/*.pak
+            tools/assets/*_rig.json
           retention-days: 14

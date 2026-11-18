@@ -311,6 +311,7 @@ def evaluate_scene_records():
 
         records.append({
             "name": obj.name,
+            "part": obj.get("wolf_part", ""),
             "layer": layer_name,
             "pos": pos,
             "nrm": nrm,
