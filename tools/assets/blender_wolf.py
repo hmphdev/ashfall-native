@@ -79,9 +79,9 @@ def loft_mesh(name, part, stations, mat, sides=8):
 
 
 def torso_mesh():
-    stations = [(-0.62, 0.50, 0.105, 0.13), (-0.42, 0.52, 0.18, 0.20),
-                (-0.12, 0.54, 0.155, 0.17), (0.16, 0.57, 0.18, 0.22),
-                (0.39, 0.61, 0.12, 0.17)]
+    stations = [(-0.62, 0.50, 0.10, 0.12), (-0.42, 0.52, 0.16, 0.18),
+                (-0.12, 0.54, 0.14, 0.16), (0.16, 0.57, 0.16, 0.20),
+                (0.39, 0.61, 0.11, 0.16)]
     return loft_mesh("Wolf_Torso", "body", stations, FUR, sides=8)
 
 
@@ -116,7 +116,7 @@ def wolf():
     head_mesh()
     # A long wedge muzzle sits into the sloping brow instead of reading as a separate tube.
     tapered_between("Muzzle", "head", (0, 0.75, 0.785), (0, 1.00, 0.75), 0.078, 0.034, LIGHT, 8)
-    ellipsoid("Lower_Jaw", "head", (0, 0.86, 0.706), (0.056, 0.14, 0.028), DARK, 8, 5)
+    ellipsoid("Lower_Jaw", "head", (0, 0.88, 0.728), (0.052, 0.13, 0.026), DARK, 8, 5)
     ellipsoid("Nose", "head", (0, 1.015, 0.754), (0.043, 0.038, 0.032), BLACK, 8, 5)
 
     # Tall triangular ears, splayed slightly to either side.
@@ -143,21 +143,21 @@ def wolf():
             leg, shin, foot = "leg" + suffix, "shin" + suffix, "foot" + suffix
             stride = 0.16 if side > 0 else -0.16
             if front:
-                hip = (sx * 0.82, y, 0.55)
+                hip = (sx * 0.72, y - 0.015, 0.68)
                 knee = (sx * 0.88, y + stride, 0.31)
-                ankle = (sx * 0.90, y + stride * 1.35, 0.10)
+                ankle = (sx * 0.90, y + stride * 1.35, 0.08)
             else:
-                hip = (sx * 0.82, y, 0.51)
+                hip = (sx * 0.72, y + 0.015, 0.64)
                 knee = (sx * 0.90, y - stride * 0.7, 0.28)
-                ankle = (sx * 0.92, y - stride * 1.2, 0.10)
-            knee_overlap = (knee[0], knee[1], knee[2] + 0.055)
-            shin_start = (knee[0], knee[1], knee[2] - 0.055)
+                ankle = (sx * 0.92, y - stride * 1.2, 0.08)
+            knee_overlap = (knee[0], knee[1], knee[2] + 0.10)
+            shin_start = (knee[0], knee[1], knee[2] - 0.10)
             tapered_between("UpperLeg_" + suffix, leg, hip, knee_overlap,
-                            0.105 if not front else 0.08, 0.062, FUR, 7)
-            tapered_between("Shin_" + suffix, shin, shin_start, ankle, 0.058, 0.038, FUR, 7)
+                            0.14 if not front else 0.11, 0.062, FUR, 7)
+            tapered_between("Shin_" + suffix, shin, shin_start, ankle, 0.062, 0.042, FUR, 7)
             foot_y = ankle[1] + 0.075
-            ellipsoid("Paw_" + suffix, foot, (ankle[0], foot_y, 0.065),
-                      (0.065, 0.12, 0.045), FUR, 8, 5)
+            ellipsoid("Paw_" + suffix, foot, (ankle[0], foot_y, 0.07),
+                      (0.065, 0.12, 0.06), FUR, 8, 5)
 
 
 def fuse_fur_forms():
