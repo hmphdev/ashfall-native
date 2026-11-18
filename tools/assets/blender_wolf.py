@@ -29,11 +29,16 @@ def material(name, color):
                             rough=0.94, outline=1.0)
 
 
-FUR = material("Wolf_Fur", "#77727b")
-LIGHT = material("Wolf_Light_Fur", "#b2a9a5")
-DARK = material("Wolf_Dark_Fur", "#39343b")
-BLACK = material("Wolf_Nose_Eyes", "#17151a")
-AMBER = material("Wolf_Eyes", "#d59a3f")
+FUR = LIGHT = DARK = BLACK = AMBER = None
+
+
+def create_materials():
+    global FUR, LIGHT, DARK, BLACK, AMBER
+    FUR = material("Wolf_Fur", "#77727b")
+    LIGHT = material("Wolf_Light_Fur", "#b2a9a5")
+    DARK = material("Wolf_Dark_Fur", "#39343b")
+    BLACK = material("Wolf_Nose_Eyes", "#17151a")
+    AMBER = material("Wolf_Eyes", "#d59a3f")
 
 
 def ellipsoid(name, part, loc, scale, mat, segments=20, rings=12):
@@ -156,6 +161,7 @@ def main():
     args = parser.parse_args(argv)
 
     kit.reset_scene()
+    create_materials()
     wolf()
     if args.blend:
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(args.blend))
