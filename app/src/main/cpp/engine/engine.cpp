@@ -134,7 +134,9 @@ bool Engine::loadAssets() {
     auto t0 = std::chrono::steady_clock::now();
     if (!textures_.load("textures.pak") || !meshes_.load("meshes.pak", textures_)) return false;
     meshes_.load("regions.pak", textures_);  // Optional regional Blender-built houses and scenery.
+    const bool wolfOverride = meshes_.load("wolf.pak", textures_);
     if (!meshes_.loadRigs("rig.json")) ASH_LOGE("rig.json missing or unreadable: tails stay still");
+    if (wolfOverride && !meshes_.loadRigs("wolf_rig.json")) ASH_LOGE("wolf rig missing or unreadable");
     // every sky some biome uses, in a fixed order
     for (const auto& b : biomes())
         if (std::find(skyNames_.begin(), skyNames_.end(), b.sky) == skyNames_.end()) skyNames_.push_back(b.sky);

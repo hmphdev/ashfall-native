@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks a rig.json produced by tools/assets against meshes.pak.
+"""Checks rig manifests produced by tools/assets against their mesh packs.
 
     python3 tools/verify_rig.py [--assets app/src/main/assets]
 
@@ -144,6 +144,20 @@ def main():
         rig = json.load(f)
     meshes = read_mesh_index(pak_path)
     problems = []
+
+    wolf_pak = os.path.join(args.assets, "wolf.pak")
+    wolf_rig = os.path.join(args.assets, "wolf_rig.json")
+    if os.path.isfile(wolf_pak) and os.path.isfile(wolf_rig):
+        override = read_mesh_index(wolf_pak)
+        with open(wolf_rig) as f:
+            override_rig = json.load(f)
+        if set(override) == set(override_rig) == {"wolf"}:
+            meshes.update(override)
+            rig.update(override_rig)
+        else:
+            problems.append("wolf.pak and wolf_rig.json must each contain only the wolf")
+    elif os.path.isfile(wolf_pak) or os.path.isfile(wolf_rig):
+        problems.append("wolf.pak and wolf_rig.json must be shipped together")
 
     print(f"{len(rig)} rig entries, {len(meshes)} meshes")
     for name in sorted(rig):

@@ -267,6 +267,7 @@ bool MeshPak::loadRigs(const std::string& file) {
     if (!map.open(file)) return false;
     auto t0 = std::chrono::steady_clock::now();
     Json j{(const char*)map.data(), (const char*)map.data() + map.size()};
+    std::unordered_map<std::string, PakRig> parsed;
     int dropped = 0;
     j.object([&](const std::string& mesh) {
         PakRig rig;
@@ -294,11 +295,13 @@ bool MeshPak::loadRigs(const std::string& file) {
             } else j.skip();
         });
         const PakMesh* m = find(mesh);
-        if (m && m->verts.size() == rig.vertexPart.size()) rigs[mesh] = std::move(rig);
+        if (m && m->verts.size() == rig.vertexPart.size()) parsed[mesh] = std::move(rig);
         else dropped++;
     });
-    if (!j.ok) { ASH_LOGE("rig.json: parse error at byte %d", (int)(j.p - (const char*)map.data())); rigs.clear(); return false; }
-    ASH_LOGI("rigs: %zu (%d without a matching mesh, parse %.0f ms)", rigs.size(), dropped,
+    if (!j.ok) { ASH_LOGE("%s: parse error at byte %d", file.c_str(), (int)(j.p - (const char*)map.data())); return false; }
+    const auto loaded = parsed.size();
+    for (auto& entry : parsed) rigs[entry.first] = std::move(entry.second);
+    ASH_LOGI("%s: %zu rigs (%d without a matching mesh, parse %.0f ms)", file.c_str(), loaded, dropped,
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return true;
 }
