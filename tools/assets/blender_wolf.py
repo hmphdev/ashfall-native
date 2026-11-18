@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import os
 import sys
 
@@ -41,16 +42,43 @@ def create_materials():
     AMBER = material("Wolf_Eyes", "#d59a3f")
 
 
-def ellipsoid(name, part, loc, scale, mat, segments=20, rings=12):
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=segments, ring_count=rings, radius=1.0, location=loc)
+def ellipsoid(name, part, loc, scale, mat, segments=12, rings=8):
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=1.0, location=loc)
     obj = bpy.context.object
     obj.name = name
     obj.scale = scale
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
     for poly in obj.data.polygons:
-        poly.use_smooth = True
+        poly.use_smooth = False
     obj.data.materials.append(mat)
     obj["wolf_part"] = part
+    return obj
+
+
+def torso_mesh():
+    stations = [(-0.58, 0.49, 0.12, 0.15), (-0.39, 0.51, 0.20, 0.23),
+                (-0.08, 0.53, 0.18, 0.20), (0.22, 0.57, 0.21, 0.25),
+                (0.40, 0.59, 0.15, 0.20)]
+    verts, faces = [], []
+    sides = 6
+    for y, z, rx, rz in stations:
+        for k in range(sides):
+            angle = 2.0 * math.pi * k / sides + math.pi / 6
+            verts.append((rx * math.cos(angle), y, z + rz * math.sin(angle)))
+    for row in range(len(stations) - 1):
+        for k in range(sides):
+            a = row * sides + k
+            b = row * sides + (k + 1) % sides
+            faces.append((a, a + sides, b + sides, b))
+    faces.extend([tuple(range(sides)),
+                  tuple(reversed((len(stations) - 1) * sides + k for k in range(sides)))])
+    mesh = bpy.data.meshes.new("Wolf_Torso_Mesh")
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    obj = bpy.data.objects.new("Wolf_Torso", mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.data.materials.append(FUR)
+    obj["wolf_part"] = "body"
     return obj
 
 
@@ -72,10 +100,7 @@ def tapered_between(name, part, start, end, radius_start, radius_end, mat, verti
 
 def wolf():
     # Blender coordinates: X width, +Y forward, Z up. Withers are about 0.72 m high.
-    ellipsoid("Torso", "body", (0, -0.08, 0.52), (0.235, 0.46, 0.245), FUR, 24, 16)
-    ellipsoid("Shoulder_Mass", "body", (0, 0.23, 0.55), (0.255, 0.265, 0.285), FUR, 20, 14)
-    ellipsoid("Haunch_Mass", "body", (0, -0.39, 0.52), (0.245, 0.27, 0.255), FUR, 20, 14)
-    # Keep the shoulders, ribs, and haunch in the same fur mass so the torso reads continuously.
+    torso_mesh()
 
     # Neck rises from the shoulders and reaches forward into a distinct canine head.
     tapered_between("Neck", "head", (0, 0.28, 0.56), (0, 0.58, 0.77), 0.205, 0.15, FUR, 16)
@@ -98,32 +123,30 @@ def wolf():
                   (0.009, 0.019, 0.020), BLACK, 10, 6)
 
     # Tail slopes down from the rump and tapers into a dark tip.
-    tapered_between("Tail_Base", "tail", (0, -0.54, 0.57), (0, -0.76, 0.43), 0.12, 0.09, FUR, 14)
-    tapered_between("Tail_Middle", "tail", (0, -0.73, 0.45), (0, -0.91, 0.32), 0.095, 0.065, LIGHT, 12)
-    tapered_between("Tail_Tip", "tail", (0, -0.88, 0.34), (0, -1.03, 0.255), 0.067, 0.012, DARK, 10)
+    tapered_between("Tail_Base", "tail", (0, -0.48, 0.56), (0, -0.69, 0.49), 0.09, 0.075, FUR, 7)
+    tapered_between("Tail_Middle", "tail", (0, -0.69, 0.49), (0, -0.91, 0.67), 0.075, 0.052, FUR, 7)
+    tapered_between("Tail_Tip", "tail", (0, -0.91, 0.67), (0, -1.10, 0.90), 0.052, 0.008, DARK, 7)
 
     # Each leg has an upper muscle, a narrow angled shin and a broad planted paw.
     for side, sx in ((1, 0.17), (-1, -0.17)):
         for front, y in ((True, 0.29), (False, -0.42)):
             suffix = ("F" if front else "B") + ("L" if side > 0 else "R")
             leg, shin, foot = "leg" + suffix, "shin" + suffix, "foot" + suffix
+            stride = 0.16 if side > 0 else -0.16
             if front:
-                hip = (sx, y, 0.54)
-                knee = (sx * 1.03, y + 0.005, 0.31)
-                ankle = (sx * 1.04, y + 0.025, 0.12)
+                hip = (sx * 0.82, y, 0.55)
+                knee = (sx * 0.88, y + stride, 0.31)
+                ankle = (sx * 0.90, y + stride * 1.35, 0.10)
             else:
-                hip = (sx, y, 0.52)
-                knee = (sx * 1.08, y + 0.11, 0.30)
-                ankle = (sx * 1.05, y + 0.035, 0.12)
-            ellipsoid("UpperLeg_" + suffix, leg, hip, (0.13, 0.17 if front else 0.19, 0.20), FUR, 16, 12)
-            tapered_between("Shin_" + suffix, shin, knee, ankle, 0.078, 0.052, FUR, 12)
-            ellipsoid("Paw_" + suffix, foot, (sx * 1.04, y + 0.105, 0.075),
-                      (0.092, 0.145, 0.068), FUR, 14, 10)
-            # Toe ridges give the feet a paw silhouette at the gameplay camera distance.
-            for toe in (-1, 0, 1):
-                ellipsoid("Toe_%s_%d" % (suffix, toe), foot,
-                          (sx * 1.04 + toe * 0.042, y + 0.205, 0.066),
-                          (0.035, 0.055, 0.044), FUR, 10, 6)
+                hip = (sx * 0.82, y, 0.51)
+                knee = (sx * 0.90, y - stride * 0.7, 0.28)
+                ankle = (sx * 0.92, y - stride * 1.2, 0.10)
+            tapered_between("UpperLeg_" + suffix, leg, hip, knee, 0.125 if not front else 0.09,
+                            0.075, FUR, 7)
+            tapered_between("Shin_" + suffix, shin, knee, ankle, 0.072, 0.042, FUR, 7)
+            foot_y = ankle[1] + 0.075
+            ellipsoid("Paw_" + suffix, foot, (ankle[0], foot_y, 0.065),
+                      (0.065, 0.12, 0.045), FUR, 8, 5)
 
 
 def fuse_fur_forms():
@@ -189,7 +212,6 @@ def main():
     kit.reset_scene()
     create_materials()
     wolf()
-    fuse_fur_forms()
     if args.blend:
         bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(args.blend))
         print("[wolf] Saved Blender file -> " + args.blend)
