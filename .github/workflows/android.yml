@@ -72,6 +72,12 @@ jobs:
       # ndkVersion and cmake version in app/build.gradle.kts are pinned.
       - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
 
+      # textures.pak and meshes.pak are gitignored (see .gitattributes): built here, then packaged by
+      # Gradle. A cache hit is a restore, so only an asset change pays for the build.
+      - uses: ./.github/actions/build-paks
+        with:
+          key: ashfall-paks-${{ hashFiles('tools/assets/*.py', '.github/actions/build-paks/action.yml') }}
+
       # The phone is arm64: compiling x86_64 too doubles the native build for an ABI nothing here
       # installs. Local builds keep both unless -Pashfall.onlyAbi is passed.
       - run: ./gradlew --no-daemon :app:assembleDebug -Pashfall.onlyAbi=arm64-v8a

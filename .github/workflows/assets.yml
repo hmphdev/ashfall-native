@@ -17,7 +17,8 @@ on:
 jobs:
   preview:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Generous: a cache miss rebuilds textures.pak and meshes.pak (~25 min), then the previews render.
+    timeout-minutes: 75
     permissions:
       contents: write  # publish previews to the rolling per-branch release (artifacts hit the account quota)
     env:
@@ -36,6 +37,11 @@ jobs:
           sudo apt-get install -y libegl1 libgl1-mesa-dri libopengl0
           python -m pip install --upgrade pip
           pip install numpy scipy Pillow trimesh moderngl pymeshlab
+      # textures.pak and meshes.pak are gitignored (see .gitattributes); verify_rig.py needs the mesh
+      # index and the previews need the texture layers, so build them first.
+      - uses: ./.github/actions/build-paks
+        with:
+          key: ashfall-paks-${{ hashFiles('tools/assets/*.py', '.github/actions/build-paks/action.yml') }}
       - name: previews
         run: |
           mkdir -p out
@@ -56,7 +62,8 @@ jobs:
 
   headless:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Generous: a cache miss rebuilds textures.pak and meshes.pak (~25 min), then the selftests run.
+    timeout-minutes: 60
     permissions:
       contents: write  # publish shots/film to the rolling per-branch release (artifacts hit the account quota)
     steps:
@@ -71,6 +78,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev
           python -m pip install --quiet Pillow
+      # The headless selftests and shots read ASH_ASSETS; the packs are built, not committed.
+      - uses: ./.github/actions/build-paks
+        with:
+          key: ashfall-paks-${{ hashFiles('tools/assets/*.py', '.github/actions/build-paks/action.yml') }}
       - name: build
         run: |
           cmake -S tools/headless -B build/headless \

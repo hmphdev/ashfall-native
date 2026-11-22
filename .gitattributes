@@ -1,1 +1,6 @@
-app/src/main/assets/*.pak filter=lfs diff=lfs merge=lfs -text
+# Only the small, hand-merged packs stay in LFS. textures.pak (~105 MB) and meshes.pak (~56 MB) are
+# rewritten whole by tools/assets/build_assets.py, so every commit added a fresh full-size blob and
+# the repo grew ~160 MB per pipeline change. They are gitignored now and built in CI instead
+# (.github/actions/build-paks); run the same script locally to regenerate them.
+app/src/main/assets/regions.pak filter=lfs diff=lfs merge=lfs -text
+app/src/main/assets/wolf.pak filter=lfs diff=lfs merge=lfs -text

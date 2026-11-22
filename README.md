@@ -62,7 +62,7 @@ Shared base textures keep the cost per extra character to about two texture laye
 python3 tools/assets/preview_characters.py out.png
 ```
 
-Rebuild the packs after changing anything in `tools/assets`. Downloads are cached in `tools/assets/.cache`. `--only <names>` writes a partial build to the cache's preview folder for quick checks:
+Rebuild the packs after changing anything in `tools/assets`. `textures.pak` and `meshes.pak` are generated and gitignored (CI builds them, see `.github/actions/build-paks`); only the small hand-merged `regions.pak` and `wolf.pak` are in Git LFS. Downloads are cached in `tools/assets/.cache`. `--only <names>` writes a partial build to the cache's preview folder for quick checks:
 
 ```bash
 python3 tools/assets/build_assets.py

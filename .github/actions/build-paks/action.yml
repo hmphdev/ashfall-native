@@ -1,0 +1,47 @@
+name: build-paks
+description: >-
+  Build app/src/main/assets/{textures,meshes}.pak with tools/assets/build_assets.py. Both packs are
+  rewritten whole on every pipeline run (~105 MB and ~56 MB of ETC2/EAC data), so they are gitignored
+  and built here instead of being committed to Git LFS. A cold build is ~25 minutes on top of the
+  ~280 MB of CC0/VRM sources it downloads (cached separately); the pack cache restores them in
+  seconds, so keep `key` dependent on tools/assets.
+
+inputs:
+  key:
+    description: >-
+      Cache key for the built packs. Make it a hash of tools/assets (and this action), otherwise an
+      asset change silently reuses stale packs.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The Poly Haven / VRM / poly.pizza sources build_assets.py pulls down, ~280 MB. Rarely changes, so
+    # a fixed key: this only saves the downloads, never the build.
+    - uses: actions/cache@v4
+      with:
+        path: tools/assets/.cache
+        key: ashfall-asset-sources-v1
+
+    - uses: actions/cache@v4
+      id: paks
+      with:
+        path: |
+          app/src/main/assets/textures.pak
+          app/src/main/assets/meshes.pak
+        key: ${{ inputs.key }}
+
+    - uses: actions/setup-python@v5
+      if: steps.paks.outputs.cache-hit != 'true'
+      with:
+        python-version: "3.12"
+
+    # Unpinned dependencies, like the other workflows: a newer numpy/Pillow/trimesh can change the
+    # compressed bytes, which only costs a cache miss -- nothing reads the packs by checksum.
+    - name: Build the packs
+      if: steps.paks.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        pip install --quiet numpy scipy Pillow trimesh pymeshlab etcpak
+        python tools/assets/build_assets.py
+        ls -l app/src/main/assets/*.pak
