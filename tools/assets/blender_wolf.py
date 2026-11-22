@@ -202,20 +202,25 @@ def build_wolf():
         pivots.update({leg: hip, shin: knee, foot: ankle})
         upper = (knee - hip).normalized()
         lower = (hock - knee).normalized()
-        loft("Upper leg " + label, leg, [(hip - upper * 0.027, 0.045, 0.064),
-             (hip.lerp(knee, 0.28), 0.065 if hind else 0.059, 0.113 if hind else 0.072),
-             (knee, 0.035 if hind else 0.042, 0.039 if hind else 0.042),
-             (knee + upper * 0.039, 0.022, 0.024)],
+        # Overlap the rigid rig parts at the knee and inside the paw so the
+        # silhouette stays full at the joints without changing their pivots.
+        loft("Upper leg " + label, leg, [(hip - upper * 0.027, 0.053, 0.071),
+             (hip.lerp(knee, 0.28), 0.070 if hind else 0.074, 0.113 if hind else 0.089),
+             (hip.lerp(knee, 0.73), 0.061, 0.086 if hind else 0.070),
+             (knee, 0.051 if hind else 0.054, 0.057 if hind else 0.059),
+             (knee + upper * 0.036, 0.036, 0.040)],
              lambda i, k: (COAT, SILVER if hind and i == 0 and k in (0, 2, 3, 5) else COAT), sides=6)
-        loft("Lower leg " + label, shin, [(knee - lower * 0.025, 0.025, 0.028),
-             (knee + lower * 0.027, 0.032 if hind else 0.040, 0.034 if hind else 0.043),
-             (hock, 0.023 if hind else 0.027, 0.025 if hind else 0.030),
-             (ankle + Vector((0, 0, -0.018)), 0.020, 0.022)],
-             lambda i, k: (COAT, COAT) if k in (0, 3) else (SHADOW, SHADOW), sides=6)
+        loft("Lower leg " + label, shin, [(knee - lower * 0.037, 0.036, 0.040),
+             (knee, 0.048 if hind else 0.051, 0.050 if hind else 0.056),
+             (knee.lerp(hock, 0.37), 0.047 if hind else 0.048, 0.053 if hind else 0.052),
+             (hock, 0.035 if hind else 0.039, 0.039 if hind else 0.043),
+             (ankle + Vector((0, 0, -0.013)), 0.031 if hind else 0.033, 0.035 if hind else 0.037)],
+             lambda i, k: (SHADOW, SHADOW) if k in (3, 4) else (COAT, COAT), sides=6)
         x, y, _ = ankle
-        loft("Paw " + label, foot, [((x, y - 0.038, 0.034), 0.027, 0.036),
-             ((x, y + 0.008, 0.039), 0.039, 0.042),
-             ((x, y + 0.074, 0.023), 0.034, 0.025)], solid(COAT), sides=8, profile=True)
+        loft("Paw " + label, foot, [((x, y - 0.053, 0.034), 0.034, 0.036),
+             ((x, y + 0.002, 0.043), 0.048, 0.046),
+             ((x, y + 0.065, 0.031), 0.045, 0.033),
+             ((x, y + 0.087, 0.025), 0.034, 0.026)], solid(COAT), sides=8, profile=True)
     return pivots
 
 
