@@ -53,7 +53,7 @@ jobs:
           SCRIPT="${{ github.event.inputs.script || 'blender_house.py' }}"
           ASSET="${{ github.event.inputs.asset_name || 'ashfall_house_hero' }}"
           blender --version
-          blender -b --factory-startup -P "$SCRIPT" -- \
+          blender -b --factory-startup --python-exit-code 1 -P "$SCRIPT" -- \
             --out bpy_scene.npz \
             --blend "${ASSET}.blend" \
             --pak "${ASSET}.pak" \
@@ -64,15 +64,19 @@ jobs:
         working-directory: tools/assets
         run: |
           SCRIPT="${{ github.event.inputs.script || 'blender_house.py' }}"
+          EXTRA=()
           if [ "$SCRIPT" = "blender_wolf.py" ] || [ "$SCRIPT" = "render_wolf.py" ]; then
             RENDERER="render_wolf.py"
+          elif [ "$SCRIPT" = "blender_birches.py" ]; then
+            RENDERER="render_tree.py"
+            EXTRA+=(--grove)
           elif [ "$SCRIPT" = "blender_tree.py" ]; then
             RENDERER="render_tree.py"
           else
             RENDERER="render_showcase.py"
           fi
           echo "Rendering with $RENDERER"
-          xvfb-run -a python3 "$RENDERER" --scene bpy_scene.npz --outdir renders
+          xvfb-run -a python3 "$RENDERER" --scene bpy_scene.npz --outdir renders "${EXTRA[@]}"
           ls -lh renders/
 
       - name: Upload Rendered Images, Blender File & Engine ASHM Pak
@@ -82,5 +86,6 @@ jobs:
           path: |
             tools/assets/renders/*.png
             tools/assets/*.blend
+            tools/assets/*.glb
             tools/assets/*.pak
           retention-days: 14

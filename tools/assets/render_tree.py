@@ -2,7 +2,7 @@
 """
 render_tree.py
 ==============
-Renders the `bpy`-built oak tree (bpy_scene.npz from blender_tree.py) on a meadow hillside
+Renders `bpy`-built trees (blender_tree.py or blender_birches.py) on a meadow hillside
 using Ashfall's exact GLSL cel-shading pipeline (texture-array surfaces, painted sky domes,
 4-tap PCF shadow maps, inverted-hull ink outlines, two-sided cutout foliage with translucent
 wrap lighting, ACES tonemapping, 2x SSAA).
@@ -494,6 +494,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--scene", default="bpy_scene.npz")
     parser.add_argument("--outdir", default="renders")
+    parser.add_argument("--grove", action="store_true", help="Frame the birch lineup instead of a single oak")
     args = parser.parse_args()
     os.makedirs(args.outdir, exist_ok=True)
 
@@ -559,6 +560,10 @@ def main():
         ("fern_0", (-3.4, 3.2), 0.5, 1.0),
         ("fern_1", (3.6, 3.4), 1.9, 1.0),
     ]
+
+    if args.grove:
+        # Keep foreground trees and bushes out of the lineup's silhouette.
+        backdrop = backdrop[:2]
 
     def mesh_to_vdata(mesh, xform=None, tint=(1.0, 1.0, 1.0), force_outline=None):
         v, idx = mesh.merged()
@@ -929,6 +934,13 @@ def main():
         return img
 
     print("[5/5] Rendering tree showcase camera angles...")
+    if args.grove:
+        render_shot("birch_grove.png", eye=(3.1, 4.2, 17.5), target=(-0.5, 4.1, 0), fov=37)
+        render_shot("birch_grove_dusk.png", eye=(-2.5, 3.5, 18.5), target=(-0.4, 4.0, 0),
+                    fov=37, mode="dusk")
+        render_shot("birch_bark_detail.png", eye=(-7.8, 1.9, 4.6), target=(-4.5, 2.5, 0), fov=38)
+        return
+
     # 1. hero beauty shot, sunlit from the front-left (shows leaf detail + trunk character)
     img_day = render_shot("tree_hero_day.png", eye=(-7.6, 3.2, 11.4), target=(-0.2, 4.1, 0.0),
                           fov=44.0, mode="day")
