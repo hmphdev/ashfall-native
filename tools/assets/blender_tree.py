@@ -487,7 +487,9 @@ def build_oak(seed=7, leaf_density=1.0):
         obj.location = (0.0, 0.0, 0.0)
         obj.data.materials.append(mat)
         if ao_range is not None:
-            obj["ash_ao_range"] = [float(x) for x in ao_range]
+            # kit format: [lo_z, hi_z, lo_ao, hi_ao, top_z, top_ao]; -999 disables the top fade
+            ao6 = list(ao_range) + [-999.0, 1.0]
+            obj["ash_ao_range"] = [float(x) for x in ao6]
         bpy.context.collection.objects.link(obj)
         return obj
 
