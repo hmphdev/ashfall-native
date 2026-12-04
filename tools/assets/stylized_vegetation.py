@@ -79,6 +79,11 @@ GRASS_BLADE = [(0.0, (0.10, 0.18, 0.05)), (0.35, (0.18, 0.31, 0.09)), (0.7, (0.3
                (1.0, (0.52, 0.72, 0.26))]
 FERN = [(0.0, (0.05, 0.13, 0.08)), (0.35, (0.12, 0.27, 0.13)), (0.7, (0.27, 0.45, 0.19)),
         (1.0, (0.50, 0.64, 0.28))]
+# single-blade leaf tints: mostly fresh summer green, then lime, then amber autumn accents
+LEAF_LIGHT = [(0.0, (0.13, 0.19, 0.05)), (0.35, (0.26, 0.36, 0.10)), (0.65, (0.46, 0.54, 0.15)),
+              (1.0, (0.70, 0.72, 0.26))]
+LEAF_GOLD = [(0.0, (0.23, 0.12, 0.04)), (0.35, (0.46, 0.24, 0.07)), (0.65, (0.70, 0.41, 0.11)),
+             (1.0, (0.88, 0.60, 0.20))]
 FLOWER = [(0.0, (0.62, 0.52, 0.38)), (0.6, (0.86, 0.78, 0.58)), (1.0, (0.97, 0.92, 0.76))]
 FLOWER_B = [(0.0, (0.38, 0.36, 0.55)), (0.6, (0.56, 0.54, 0.76)), (1.0, (0.72, 0.70, 0.88))]
 # snow-laden needles: the upper, lit-facing parts of every tuft carry snow (the painted value field
@@ -307,6 +312,70 @@ def paint_leaf(name="anime_leaf_clump", ramp=None, extra=None):
     return pt.layer(name, normal_strength=0.3, blur=4.0)
 
 
+LEAF_ATLAS_GRID = 8  # cells per side; each cell is one whole leaf, tip up (low v) stem at high v
+
+
+def _leaf_blade(bx, by, L, W, rot, lobes, lobe_amp):
+    """One lobed oak-style leaf: base point (bx, by), tip at distance L along `rot`, serrated lobes
+    along both margins, rounded base, pointed tip. d in px; lu 0 base -> 1 tip; lv -1..1 across."""
+    c, s = math.cos(rot), math.sin(rot)
+
+    def fn(X, Y):
+        dx, dy = X - bx, Y - by
+        x = dx * c + dy * s
+        y = -dx * s + dy * c
+        t = x / L
+        tt = np.clip(t, 0.0, 1.0)
+        env = np.sin(np.pi * np.clip(0.10 + 0.90 * tt, 0.0, 1.0) ** 0.9)
+        env = np.maximum(env, 0.0) ** 0.5
+        env = np.maximum(env, 0.30 * (1.0 - tt))  # rounded basal lobes
+        lb = 0.82 + lobe_amp * np.abs(np.sin(lobes * math.pi * tt)) ** 0.55
+        hw = 0.5 * W * env * lb
+        d = np.abs(y) - hw
+        d = np.where(t > 1.0, np.hypot(x - L, y * 1.9), d)   # pointed tip
+        d = np.where(t < 0.0, np.hypot(x, y * 2.4), d)       # taper into the stem
+        return d, tt, np.clip(y / np.maximum(hw, 1e-3), -1, 1)
+
+    r = L + W
+    return fn, (bx - r, by - r, bx + r, by + r)
+
+
+def paint_leaf_blade(name="anime_leaf_blade"):
+    """A cutout atlas of 8x8 whole leaves (one per cell, tip up, small stem at the base). Each is a
+    single lobed blade with a light midrib, serrated margins and a soft rim line; cells vary lobe
+    count, aspect and tint: 48 fresh green, 8 lime, 8 amber, so trees can scatter autumn accents
+    by cell index. A leaf card UVs one whole cell."""
+    pt = _Paint(P, P)
+    g = LEAF_ATLAS_GRID
+    cw = P / g
+    for r in range(g):
+        for c in range(g):
+            idx = r * g + c
+            crng = np.random.default_rng(4000 + idx)
+            cx, cy = (c + 0.5) * cw, (r + 0.5) * cw
+            ramp = LEAF if idx < 48 else (LEAF_LIGHT if idx < 56 else LEAF_GOLD)
+            lobes = int(crng.integers(3, 7))
+            lobe_amp = float(crng.uniform(0.22, 0.36))
+            L = cw * float(crng.uniform(0.62, 0.70))
+            W = L * float(crng.uniform(0.78, 0.92))
+            rot = -math.pi / 2 + float(crng.uniform(-0.13, 0.13))  # tip up
+            axx, axy = math.cos(rot), math.sin(rot)
+            bx, by = cx - axx * L * 0.46, cy - axy * L * 0.46
+            base = float(crng.uniform(0.30, 0.42))
+            fn, bb = _leaf_blade(bx, by, L, W, rot, lobes, lobe_amp)
+
+            def shade(lu, lv, base=base):
+                return base + 0.32 * lu - 0.10 * np.abs(lv) \
+                    + 0.13 * np.exp(-((lv * 2.6) ** 2)) * (0.30 + 0.70 * lu)
+
+            pt.shape(fn, bb, shade, ramp, height=0.5, edge=0.0, outer=0.09, edge_px=2.5, bands=4)
+            # small dark stem at the base, pointing away from the tip
+            fn_s, bb_s = _tuft(bx, by, rot + math.pi, L * 0.13, max(L * 0.05, 3.0), round_base=0.5)
+            pt.shape(fn_s, bb_s, lambda lu, lv: 0.18 + 0.18 * lu, TWIG, height=0.4, edge=0.0, outer=0.0,
+                     edge_px=1.5)
+    return pt.layer(name, normal_strength=0.3, blur=4.0)
+
+
 # grass atlas rects: (u0, v0, u1, v1, aspect) with v0 at the blade tips and v1 at the base
 GRASS_RECTS = [(0.0, 0.02, 0.5, 0.49, 1.06), (0.5, 0.02, 1.0, 0.49, 1.06),
                (0.0, 0.51, 1 / 3, 0.995, 0.69), (1 / 3, 0.51, 2 / 3, 0.995, 0.69),
@@ -414,7 +483,7 @@ def paint_fern():
 
 def build_layers():
     return {l.name: l for l in (paint_pine(), paint_pine("anime_pine_snow", PINE_SNOW), paint_leaf(), paint_grass(),
-                                paint_fern())}
+                                paint_fern(), paint_leaf_blade())}
 
 
 # ================================================================ mesh helpers

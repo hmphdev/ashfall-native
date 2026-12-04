@@ -64,8 +64,10 @@ jobs:
         working-directory: tools/assets
         run: |
           SCRIPT="${{ github.event.inputs.script || 'blender_house.py' }}"
-          if [ "$SCRIPT" = "blender_wolf.py" ]; then
+          if [ "$SCRIPT" = "blender_wolf.py" ] || [ "$SCRIPT" = "render_wolf.py" ]; then
             RENDERER="render_wolf.py"
+          elif [ "$SCRIPT" = "blender_tree.py" ]; then
+            RENDERER="render_tree.py"
           else
             RENDERER="render_showcase.py"
           fi
