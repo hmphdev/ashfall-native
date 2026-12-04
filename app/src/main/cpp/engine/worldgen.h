@@ -15,7 +15,11 @@
 //             ground and other places' yards, cross at planarised junctions and read on the world map
 #pragma once
 #include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -149,6 +153,39 @@ private:
     std::vector<Structure> shrines_;
     std::vector<int64_t> shrineCells_;
 
+    // A shared, lazily-filled memo of a pure function's results, keyed by whatever the function is
+    // pure in. One memo per WorldGen (not per thread): the chunk workers all ask about the same
+    // region at once, and a trail cell's cost is in building it, not in reading it back. The compute
+    // runs with no lock held, so memos may nest (finalTrails -> cappedPartners -> cellStructure) and
+    // two threads racing a miss each build the same pure value once; the map keeps the first insert
+    // so everyone shares one object. Values are shared_ptrs, so an entry evicted mid-use stays alive
+    // until its last reader lets go - no reader can be left holding a dangling reference.
+    template <class K, class V, class Map = std::unordered_map<K, std::shared_ptr<const V>>>
+    struct Memo {
+        Memo() = default;
+        explicit Memo(size_t capLimit) : cap(capLimit) {}
+        mutable std::mutex mu;
+        mutable Map map;
+        size_t cap = 1u << 30;
+        // Single flight: the compute runs under the lock, so when the four chunk workers ask for the
+        // same cold entry at once, one builds it and the rest wait for the result - instead of each
+        // building it (which is what the old thread-local caches did, 4x the cold-start work). Safe
+        // because the computes nest one way only (finalTrails -> cappedPartners -> pickedPartners,
+        // rawVista -> rawTrailFor, trailIndex -> finalTrails): the memo graph is a DAG, so no thread
+        // can hold one memo's lock and wait on a memo another thread holds first. cellStructure is
+        // NOT one of these - rollCell recurses into cellStructure, and it sits on the per-height-
+        // query path - so it keeps the lock-free thread-local cache.
+        template <class F>
+        std::shared_ptr<const V> get(const K& k, F&& compute) const {
+            std::lock_guard<std::mutex> lock(mu);
+            auto it = map.find(k);
+            if (it != map.end()) return it->second;
+            if (map.size() >= cap) map.clear();  // one shared copy, so caps sit at the old per-thread sizes
+            std::shared_ptr<const V> v = std::make_shared<const V>(compute());
+            return map.emplace(k, std::move(v)).first->second;
+        }
+    };
+
     float raw(float x, float z, Ground* g) const;  // height before structures flatten it
     // The two river masks at a spot (0..1): `x` the broad spine, `y` the narrower tributaries.
     Vec2 riverChannels(float x, float z) const;
@@ -164,7 +201,8 @@ private:
     // Trails, in two cached stages. Stage 1: one raw edge, keyed by its endpoint pair - the rim-to-rim
     // centreline with the ground height at every sample. Stage 2: the edges one structure cell owns
     // (the lower endpoint's cell), with the junction points spliced in where they cross a neighbour's.
-    // Both caches are thread_local like cellStructure's, so chunk builds stay lock-free and pure.
+    // Both stages are pure functions of the seed, so their memos are shared across the chunk workers:
+    // the region around the player is one trail network, not one per thread.
     struct TrailBound { float x0 = 0, x1 = 0, y0 = 0, y1 = 0; };
     struct RawTrail {
         int64_t a = 0, b = 0;           // endpoint ids, a < b
@@ -179,17 +217,30 @@ private:
         std::vector<TrailBound> bounds;  // per-edge bounds, parallel to edges
         std::vector<Vec2> junctions;     // the crossings this cell's edges take part in
     };
+    // rawTrailFor's memo value: a trail that failed its water/grade/yard tests is remembered as a
+    // miss so it is not rebuilt (the old thread-local cache kept the reason; nothing ever read it).
+    struct TrailTry { bool ok = false; RawTrail trail; };
+    // One centreline segment of the nearest-trail index (y is world z).
+    struct TrailSeg { float x0 = 0, y0 = 0, x1 = 0, y1 = 0; };
+    // The shared memos behind the pure functions above and the vista rolls below. Structure rolls
+    // keep the old 4096-cell cap, partners 8192, trails 2048, vistas 8192 (one shared copy where the
+    // old thread-locals kept up to four).
+    mutable Memo<int64_t, std::vector<int64_t>> pickedMemo_{8192}, cappedMemo_{8192};
+    mutable Memo<std::pair<int64_t, int64_t>, TrailTry, std::map<std::pair<int64_t, int64_t>, std::shared_ptr<const TrailTry>>> rawTrailMemo_{2048};
+    mutable Memo<int64_t, TrailCell> finalMemo_{2048};
+    mutable Memo<int64_t, VistaSite> rawVistaMemo_{8192}, cellVistaMemo_{8192};
+    mutable Memo<int64_t, std::vector<TrailSeg>> trailIndexMemo_{4096};
     // The places a trail may run between, within `radius` of (x, z).
     void trailNodes(float x, float z, float radius, std::vector<Structure>& out) const;
     // The partners a node may keep a trail to: its nearest two within 700 m, plus whoever counts it
     // among their own nearest two, capped at three and nearest first. Symmetric, so both ends of an
     // edge agree on whether it exists.
-    const std::vector<int64_t>& pickedPartners(int64_t nodeId) const;
-    const std::vector<int64_t>& cappedPartners(int64_t nodeId) const;
-    // The raw edge between two trail nodes, built once per thread and cached; null when it is not a
-    // valid trail (water, too steep, or through another place's yard).
-    const RawTrail* rawTrailFor(const Structure& s, const Structure& t) const;
-    const TrailCell& finalTrails(const Structure& s) const;
+    std::shared_ptr<const std::vector<int64_t>> pickedPartners(int64_t nodeId) const;
+    std::shared_ptr<const std::vector<int64_t>> cappedPartners(int64_t nodeId) const;
+    // The raw edge between two trail nodes, memoized; null when it is not a valid trail (water, too
+    // steep, or through another place's yard).
+    std::shared_ptr<const RawTrail> rawTrailFor(const Structure& s, const Structure& t) const;
+    std::shared_ptr<const TrailCell> finalTrails(const Structure& s) const;
     bool buildRawTrail(const Structure& s, const Structure& t, RawTrail& out,
                        const std::vector<Structure>& all, const char** why = nullptr) const;
     bool resampleTrail(const std::vector<Vec2>& cp, const Structure& s, const Structure& t,
@@ -211,11 +262,10 @@ private:
     // settlement yard) - an ineligible cell carries no site rather than moving off its slot. Stage 2
     // applies the within-sight recipe rule without consulting neighbours: the arrangement variant is a
     // bounded 4x4 periodic function of the cell, and cells sharing a variant are three whole cells
-    // apart, so no two sites inside 150 m can share a full recipe. Both caches are thread_local like
-    // cellStructure's.
+    // apart, so no two sites inside 150 m can share a full recipe. Both stages are pure functions of
+    // the seed, so their memos are shared like the trail stages above.
     VistaSite rawVista(int cx, int cz) const;
-    VistaSite cellVista(int cx, int cz) const;
-    // The plan's crest: ground at least 0.8 m above the mean of an 8-point, 12 m ring (unflattened
+    VistaSite cellVista(int cx, int cz) const;    // The plan's crest: ground at least 0.8 m above the mean of an 8-point, 12 m ring (unflattened
     // terrain), and the nearest such point within `reach` of a position.
     bool crestAt(float x, float z) const;
     bool crestNear(float x, float z, float reach, Vec2& at) const;

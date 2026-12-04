@@ -1,0 +1,14 @@
+cmake_minimum_required(VERSION 3.18)
+project(ashfall_terrainmap CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Just the world generator: the terrain's shape has no GL in it, so this builds without EGL or a GPU.
+set(ENGINE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../app/src/main/cpp/engine)
+set(WORLD_SRC
+    ${ENGINE_DIR}/worldgen.cpp
+    ${ENGINE_DIR}/biome.cpp)
+
+add_executable(terrainmap terrainmap.cpp ${WORLD_SRC})
+target_include_directories(terrainmap PRIVATE ${ENGINE_DIR})
+target_compile_options(terrainmap PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)

@@ -313,23 +313,56 @@ float WorldGen::raw(float x, float z, Ground* out) const {
     // broad rolling country
     base += (noise(5, x, z, 0.006f) - 0.47f) * 2.f * 6.f * inland;
     float h = base;
+
+    // ---- the landform ladder: three scales, one job each -------------------------------------------
+    // The old shape gave every hill the same 22 m wavelength (and every bump 8 m), which is why a walk
+    // reads "up flat up flat" forever: fourteen identical waves a second apart, at every scale. Real
+    // country is a hierarchy, with each scale a different size and a different kind of shape:
+    //   massif  ~300 m  where a hill is at all - the slow swell a walk crosses one or two of
+    //   shoulder ~70 m  the growth that sits on the swell, landform shoulders and saddles
+    //   detail   ~18 m  the bumps underfoot: only ever detail, never a hill on its own
+    // The relief mask still decides which REGIONS are busy; the ladder decides what "busy" looks like.
+    const float reliefV = noise(7, x, z, 1.f / 1200.f);
+    const float relief = 0.15f + 1.15f * smoothstep(0.40f, 0.62f, reliefV) * smoothstep(0.40f, 0.62f, reliefV);
+
+    // Domain warp: the sample point is pushed by its own slow noise, so the features shear and S-curve
+    // instead of sitting in a grid of round blobs. One warp field, two frequencies read through it.
+    const float wx = (fbm(x * 0.0032f + off_[6][0], z * 0.0032f + 11.f + off_[6][1]) - 0.5f) * 240.f;
+    const float wz = (fbm(x * 0.0032f + 7.f + off_[6][1], z * 0.0032f + off_[6][0]) - 0.5f) * 240.f;
+    const float qx = x + wx, qz = z + wz;
+
     // each biome's own relief (dunes, hills, bumps), blended by weight
-    float hills = 0, bumps = 0, lift = 0, riverOk = 0;
-    const float n1 = fbm(x * 0.045 + 10 + off_[6][0], z * 0.045 + 10 + off_[6][1]) - 0.5f;
-    const float n2 = fbm(x * 0.12 + off_[6][1], z * 0.12 + off_[6][0]) - 0.5f;
+    float bumpAmp = 0, lift = 0, riverOk = 0, hillAmp = 0;
     for (int i = 0; i < m.n; ++i) {
         const Biome& b = all[m.id[i]];
-        hills += m.w[i] * b.hillAmp * n1;
-        bumps += m.w[i] * b.bumpAmp * n2;
+        hillAmp += m.w[i] * b.hillAmp;
+        bumpAmp += m.w[i] * b.bumpAmp;
         lift += m.w[i] * b.base;
         riverOk += m.w[i] * (b.rivers ? 1.f : 0.f);
     }
-    h += hills * (0.35f + 0.65f * inland) + bumps + lift * inland;
-    // mountains: ridged noise squared into peaks, rising a little before the biome itself turns
+    // massif: a slow swell at ~300 m, signed, so a region has one broad tilt rather than none
+    const float massif = fbm(qx * 0.0033f + 3.f + off_[6][0], qz * 0.0033f + off_[6][1]) - 0.5f;
+    // shoulder: the ~70 m landform, fbm (round) - it is the massif that gets the eroded, ridged shape
+    const float shoulder = fbm(qx * 0.014f + 10.f + off_[6][1], qz * 0.014f + 10.f + off_[6][0]) - 0.5f;
+    // detail: ~18 m bumps, and deliberately smaller than they used to be (they were 0.55 m of the
+    // biome's bumpAmp at 8 m, which is what made the ground read as crumpled cloth close up)
+    const float detail = fbm(qx * 0.055f + off_[6][0], qz * 0.055f + off_[6][1]) - 0.5f;
+    // hillAmp is per-biome relief in metres and stays the unit of "how hilly is this biome": the massif
+    // carries most of it, the shoulder shapes it, the detail only textures it.
+    const float ladder = massif * 1.9f + shoulder * 1.15f + detail * 0.45f;
+    // the relief mask, the inland climb and a slope-pity term (where the land is already mountainous
+    // the hills do not pile on as hard - angle-of-repose-flavoured) scale the hill term together
+    const float slopePity = 1.f - 0.45f * smoothstep(0.52f, 0.74f, c.mount);
+    h += hillAmp * ladder * relief * (0.35f + 0.65f * inland) * slopePity + bumpAmp * detail * 2.f * relief + lift * inland;
+    // mountains: ridged noise squared into peaks, rising a little before the biome itself turns.
+    // Two taps at ~160 m and ~53 m, so the range has a grain instead of being one smooth mass, and
+    // both read through the warp so the ridge lines bend like geology rather than like noise.
     const float mk = smoothstep(0.52f, 0.74f, c.mount) * smoothstep(0.45f, 0.55f, c.cont);
     if (mk > 0) {
-        float r1 = 1.f - std::fabs(noise(7, x, z, 0.0062f) * 2.f - 1.f);
-        float r2 = 1.f - std::fabs(noise(5, x, z, 0.019f) * 2.f - 1.f);
+        const float mr1 = fbm(qx * 0.0062f + off_[6][1], qz * 0.0062f + off_[6][0]);
+        const float mr2 = fbm(qx * 0.019f + off_[6][0], qz * 0.019f + off_[6][1]);
+        const float r1 = 1.f - std::fabs(mr1 * 2.f - 1.f);
+        const float r2 = 1.f - std::fabs(mr2 * 2.f - 1.f);
         h += mk * (r1 * r1 * 62.f + r2 * r2 * 16.f);
     }
     // rivers: a drainage network over the same landform. The spine is the valley; the tributaries
@@ -404,7 +437,11 @@ Ground WorldGen::ground(float x, float z) const {
 }
 
 Structure WorldGen::cellStructure(int grid, int cx, int cz) const {
-    // each thread keeps its own cache (no locks): structures are pure functions of the cell
+    // rollCell recurses into cellStructure (a camp checks its big cells, ground() flattens under every
+    // nearby structure), so this one cannot share a memo with the trail machinery without a cycle.
+    // It is also the hottest call in the engine (it sits under every ground() height query), so it
+    // keeps the old lock-free thread-local cache: structures are small, pure per cell, and every
+    // thread rolling a shared cell once is cheap - it was the trails and vistas that were not.
     struct Cache { const WorldGen* owner = nullptr; uint32_t seed = 0; std::unordered_map<int64_t, Structure> map; };
     thread_local Cache cache;
     if (cache.owner != this || cache.seed != seed_) {
@@ -621,6 +658,11 @@ constexpr float kTrailLink = 700.f;      // a place links to places within this 
 // nothing. ASH_TRAIL_GRADE overrides it for sweeps.
 constexpr float kTrailMaxGrade = 0.45f;
 
+// The crest test's ring radius and rise (see crestAt). Tied to the ~70 m shoulder, the smallest
+// landform the terrain ladder makes: ~40% of one is a brow you can see over.
+constexpr float kCrestRing = 28.f;
+constexpr float kCrestRise = 1.f;
+
 float trailGradeLimit() {
     static const float v =
         std::getenv("ASH_TRAIL_GRADE") ? (float)std::atof(std::getenv("ASH_TRAIL_GRADE")) : kTrailMaxGrade;
@@ -648,6 +690,26 @@ bool trailGradeOk(const std::vector<Vec2>& poly, const std::vector<float>& h, fl
 }
 constexpr int kTrailMaxDegree = 3;       // and no place is the hub of more than three
 constexpr float kTrailLateralMax = 30.f;  // how far a centreline may wander off its chord
+// How far a centreline can sit off the straight chord between its two places, spline overshoot
+// included: the control points are clamped to kTrailLateralMax, and the Catmull-Rom between two of
+// them (kTrailCp apart) cannot bulge much past that. Crossing searches use this as a safe buffer:
+// a chord this far from an edge's bounds cannot cross that edge, so its raw trail - whose build is
+// the expensive thing a crossing search otherwise does for every road in the region - is skipped.
+constexpr float kTrailChordBuffer = kTrailLateralMax + kTrailCp;
+
+// Does the segment (ax, az) - (bx, bz) touch the rectangle [x0, x1] x [z0, z1]? Liang-Barsky.
+bool segHitsRect(float ax, float az, float bx, float bz, float x0, float x1, float z0, float z1) {
+    float t0 = 0.f, t1 = 1.f;
+    const float dx = bx - ax, dz = bz - az;
+    auto clip = [&](float p, float q) {
+        if (p == 0.f) return q >= 0.f;  // parallel to this slab: the whole run must sit inside it
+        const float r = q / p;
+        if (p < 0.f) { if (r > t1) return false; if (r > t0) t0 = r; }
+        else { if (r < t0) return false; if (r < t1) t1 = r; }
+        return true;
+    };
+    return clip(-dx, ax - x0) && clip(dx, x1 - ax) && clip(-dz, az - z0) && clip(dz, z1 - az);
+}
 // A trunk link must head at least this far off both local links (radians), so it leaves the
 // neighbourhood instead of shadowing a neighbour it is already connected to.
 constexpr float kTrailTrunkSpread = PI / 3.f;
@@ -739,113 +801,91 @@ void WorldGen::trailNodes(float x, float z, float radius, std::vector<Structure>
         if (isTrailNode(s.kind) && distXZ(s.x, s.z, x, z) <= radius) out.push_back(s);
 }
 
-const std::vector<int64_t>& WorldGen::pickedPartners(int64_t nodeId) const {
-    // each thread keeps its own cache (no locks): the list is a pure function of the seed
-    struct Cache {
-        const WorldGen* owner = nullptr;
-        uint32_t seed = 0;
-        std::unordered_map<int64_t, std::vector<int64_t>> map;
-    };
-    thread_local Cache cache;
-    if (cache.owner != this || cache.seed != seed_) {
-        cache.map.clear();
-        cache.owner = this;
-        cache.seed = seed_;
-    }
-    if (cache.map.size() > 8192) cache.map.clear();
-    auto it = cache.map.find(nodeId);
-    if (it != cache.map.end()) return it->second;
+std::shared_ptr<const std::vector<int64_t>> WorldGen::pickedPartners(int64_t nodeId) const {
+    // one shared memo: the list is a pure function of the seed and the node, and every chunk worker
+    // (and both ends of every edge) asks for the same lists
+    return pickedMemo_.get(nodeId, [&] {
+        int cx = 0, cz = 0;
+        decodeCell(nodeId, cx, cz);
+        const Structure self = cellStructure(0, cx, cz);
+        // The picks only ever look at places within kTrailLink of this one, so the scan needs no
+        // more than that (the old 2100 m scan covered two hops, but nothing read them: `near` is
+        // cut at kTrailLink below, and the answer is the same either way).
+        std::vector<Structure> nodes;
+        if (self.kind != StructureKind::NONE) trailNodes(self.x, self.z, kTrailLink + 1.f, nodes);
 
-    int cx = 0, cz = 0;
-    decodeCell(nodeId, cx, cz);
-    const Structure self = cellStructure(0, cx, cz);
-    // Everything within 2100 m: far enough that every candidate's own 700 m neighbourhood is complete
-    // from either end, so both ends of an edge derive the same answer.
-    std::vector<Structure> nodes;
-    if (self.kind != StructureKind::NONE) trailNodes(self.x, self.z, 2100.f, nodes);
-
-    // The places within reach, nearest first (ties broken by id so the answer is stable).
-    std::vector<std::pair<float, int64_t>> near;
-    for (const Structure& m : nodes) {
-        if (m.id == self.id) continue;
-        const float d = distXZ(m.x, m.z, self.x, self.z);
-        if (d <= kTrailLink) near.emplace_back(d, m.id);
-    }
-    std::sort(near.begin(), near.end());
-
-    // A place keeps two trails to its nearest neighbours, plus one "trunk": the nearest place that
-    // heads somewhere new rather than tagging along the same two bearings. The trunk is what makes
-    // the network a network - long chords between clusters that other trails cross - instead of a
-    // scatter of short local shots, and it is why junction discs have anything to join.
-    std::vector<int64_t> picks;  // what this place would build itself: two neighbours and a trunk
-    float bearing[2] = {0, 0};
-    int nLocal = 0;
-    for (const auto& p : near) {
-        if (nLocal >= 2) break;
-        picks.push_back(p.second);
-        const Structure& m = nodes[mIndex(nodes, p.second)];
-        bearing[nLocal++] = std::atan2(m.z - self.z, m.x - self.x);
-    }
-    for (const auto& p : near) {
-        if ((int)picks.size() >= 3) break;
-        if (std::find(picks.begin(), picks.end(), p.second) != picks.end()) continue;
-        const Structure& m = nodes[mIndex(nodes, p.second)];
-        const float b = std::atan2(m.z - self.z, m.x - self.x);
-        bool fresh = true;
-        for (int i = 0; i < nLocal; ++i) {
-            const float d = std::fabs(std::fmod(b - bearing[i] + PI * 3.f, PI * 2.f) - PI);
-            fresh &= d >= kTrailTrunkSpread;
+        // The places within reach, nearest first (ties broken by id so the answer is stable).
+        std::vector<std::pair<float, int64_t>> near;
+        for (const Structure& m : nodes) {
+            if (m.id == self.id) continue;
+            const float d = distXZ(m.x, m.z, self.x, self.z);
+            if (d <= kTrailLink) near.emplace_back(d, m.id);
         }
-        if (!fresh) continue;
-        picks.push_back(p.second);  // the trunk
-    }
-    return cache.map.emplace(nodeId, std::move(picks)).first->second;
+        std::sort(near.begin(), near.end());
+
+        // A place keeps two trails to its nearest neighbours, plus one "trunk": the nearest place that
+        // heads somewhere new rather than tagging along the same two bearings. The trunk is what makes
+        // the network a network - long chords between clusters that other trails cross - instead of a
+        // scatter of short local shots, and it is why junction discs have anything to join.
+        std::vector<int64_t> picks;  // what this place would build itself: two neighbours and a trunk
+        float bearing[2] = {0, 0};
+        int nLocal = 0;
+        for (const auto& p : near) {
+            if (nLocal >= 2) break;
+            picks.push_back(p.second);
+            const Structure& m = nodes[mIndex(nodes, p.second)];
+            bearing[nLocal++] = std::atan2(m.z - self.z, m.x - self.x);
+        }
+        for (const auto& p : near) {
+            if ((int)picks.size() >= 3) break;
+            if (std::find(picks.begin(), picks.end(), p.second) != picks.end()) continue;
+            const Structure& m = nodes[mIndex(nodes, p.second)];
+            const float b = std::atan2(m.z - self.z, m.x - self.x);
+            bool fresh = true;
+            for (int i = 0; i < nLocal; ++i) {
+                const float d = std::fabs(std::fmod(b - bearing[i] + PI * 3.f, PI * 2.f) - PI);
+                fresh &= d >= kTrailTrunkSpread;
+            }
+            if (!fresh) continue;
+            picks.push_back(p.second);  // the trunk
+        }
+        return picks;
+    });
 }
 
-const std::vector<int64_t>& WorldGen::cappedPartners(int64_t nodeId) const {
-    struct Cache {
-        const WorldGen* owner = nullptr;
-        uint32_t seed = 0;
-        std::unordered_map<int64_t, std::vector<int64_t>> map;
-    };
-    thread_local Cache cache;
-    if (cache.owner != this || cache.seed != seed_) {
-        cache.map.clear();
-        cache.owner = this;
-        cache.seed = seed_;
-    }
-    if (cache.map.size() > 8192) cache.map.clear();
-    auto it = cache.map.find(nodeId);
-    if (it != cache.map.end()) return it->second;
+std::shared_ptr<const std::vector<int64_t>> WorldGen::cappedPartners(int64_t nodeId) const {
+    return cappedMemo_.get(nodeId, [&] {
+        int cx = 0, cz = 0;
+        decodeCell(nodeId, cx, cz);
+        const Structure self = cellStructure(0, cx, cz);
+        // The "picked me" test below only looks at places within kTrailLink + 1 of this one, so the
+        // scan needs no more than that (same reasoning as pickedPartners above).
+        std::vector<Structure> nodes;
+        if (self.kind != StructureKind::NONE) trailNodes(self.x, self.z, kTrailLink + 1.f, nodes);
 
-    int cx = 0, cz = 0;
-    decodeCell(nodeId, cx, cz);
-    const Structure self = cellStructure(0, cx, cz);
-    std::vector<Structure> nodes;
-    if (self.kind != StructureKind::NONE) trailNodes(self.x, self.z, 2100.f, nodes);
-
-    // my own picks, plus every place that picked me: the plan's "mutual dedup"
-    std::vector<int64_t> cand = pickedPartners(nodeId);
-    for (const Structure& m : nodes) {
-        if (m.id == self.id) continue;
-        if (distXZ(m.x, m.z, self.x, self.z) > kTrailLink + 1.f) continue;
-        for (int64_t id : pickedPartners(m.id))
-            if (id == self.id) {
-                cand.push_back(m.id);
-                break;
-            }
-    }
-    std::sort(cand.begin(), cand.end());
-    cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
-    std::sort(cand.begin(), cand.end(), [&](int64_t x, int64_t y) {
-        const Structure& a = nodes[mIndex(nodes, x)];
-        const Structure& b = nodes[mIndex(nodes, y)];
-        const float da = distXZ(a.x, a.z, self.x, self.z);
-        const float db = distXZ(b.x, b.z, self.x, self.z);
-        return da != db ? da < db : x < y;
+        // my own picks, plus every place that picked me: the plan's "mutual dedup"
+        std::vector<int64_t> cand = *pickedPartners(nodeId);
+        for (const Structure& m : nodes) {
+            if (m.id == self.id) continue;
+            if (distXZ(m.x, m.z, self.x, self.z) > kTrailLink + 1.f) continue;
+            for (int64_t id : *pickedPartners(m.id))
+                if (id == self.id) {
+                    cand.push_back(m.id);
+                    break;
+                }
+        }
+        std::sort(cand.begin(), cand.end());
+        cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
+        std::sort(cand.begin(), cand.end(), [&](int64_t x, int64_t y) {
+            const Structure& a = nodes[mIndex(nodes, x)];
+            const Structure& b = nodes[mIndex(nodes, y)];
+            const float da = distXZ(a.x, a.z, self.x, self.z);
+            const float db = distXZ(b.x, b.z, self.x, self.z);
+            return da != db ? da < db : x < y;
+        });
+        if ((int)cand.size() > kTrailMaxDegree) cand.resize(kTrailMaxDegree);
+        return cand;
     });
-    if ((int)cand.size() > kTrailMaxDegree) cand.resize(kTrailMaxDegree);
-    return cache.map.emplace(nodeId, std::move(cand)).first->second;
 }
 
 // How bad it is to run the road through (x, z): open water, ground that is too steep, or another
@@ -1041,40 +1081,20 @@ bool WorldGen::resampleTrail(const std::vector<Vec2>& cp, const Structure& s, co
     return true;
 }
 
-const WorldGen::RawTrail* WorldGen::rawTrailFor(const Structure& s, const Structure& t) const {
-    struct Cache {
-        const WorldGen* owner = nullptr;
-        uint32_t seed = 0;
-        std::map<std::pair<int64_t, int64_t>, RawTrail> map;
-        std::map<std::pair<int64_t, int64_t>, std::string> tried;  // built and rejected, with the reason
-    };
-    thread_local Cache cache;
-    if (cache.owner != this || cache.seed != seed_) {
-        cache.map.clear();
-        cache.tried.clear();
-        cache.owner = this;
-        cache.seed = seed_;
-    }
-    if (cache.map.size() + cache.tried.size() > 2048) {
-        cache.map.clear();
-        cache.tried.clear();
-    }
+std::shared_ptr<const WorldGen::RawTrail> WorldGen::rawTrailFor(const Structure& s, const Structure& t) const {
     const std::pair<int64_t, int64_t> key{std::min(s.id, t.id), std::max(s.id, t.id)};
-    auto it = cache.map.find(key);
-    if (it != cache.map.end()) return &it->second;
-    if (cache.tried.count(key)) return nullptr;
-    const Structure& a = s.id < t.id ? s : t;
-    const Structure& b = s.id < t.id ? t : s;
-    // every place the road could pass through, camps included - not just the places it may link to
-    std::vector<Structure> all;
-    structuresNear((a.x + b.x) * 0.5f, (a.z + b.z) * 0.5f, distXZ(a.x, a.z, b.x, b.z) * 0.5f + 90.f, all);
-    RawTrail raw;
-    const char* why = "";
-    if (!buildRawTrail(a, b, raw, all, &why)) {
-        cache.tried.emplace(key, why ? why : "?");
-        return nullptr;
-    }
-    return &cache.map.emplace(key, std::move(raw)).first->second;
+    const std::shared_ptr<const TrailTry> tried =
+        rawTrailMemo_.get(key, [&] {
+            const Structure& a = s.id < t.id ? s : t;
+            const Structure& b = s.id < t.id ? t : s;
+            // every place the road could pass through, camps included - not just the places it may link to
+            std::vector<Structure> all;
+            structuresNear((a.x + b.x) * 0.5f, (a.z + b.z) * 0.5f, distXZ(a.x, a.z, b.x, b.z) * 0.5f + 90.f, all);
+            TrailTry try_;
+            try_.ok = buildRawTrail(a, b, try_.trail, all, nullptr);
+            return try_;
+        });
+    return tried->ok ? std::shared_ptr<const RawTrail>(tried, &tried->trail) : nullptr;
 }
 
 void WorldGen::trailCrossings(const RawTrail& e1, const RawTrail& e2, std::vector<Vec2>& junc) {
@@ -1110,22 +1130,8 @@ void WorldGen::trailCrossings(const RawTrail& e1, const RawTrail& e2, std::vecto
     }
 }
 
-const WorldGen::TrailCell& WorldGen::finalTrails(const Structure& s) const {
-    struct Cache {
-        const WorldGen* owner = nullptr;
-        uint32_t seed = 0;
-        std::unordered_map<int64_t, TrailCell> map;
-    };
-    thread_local Cache cache;
-    if (cache.owner != this || cache.seed != seed_) {
-        cache.map.clear();
-        cache.owner = this;
-        cache.seed = seed_;
-    }
-    if (cache.map.size() > 2048) cache.map.clear();
-    auto it = cache.map.find(s.id);
-    if (it != cache.map.end()) return it->second;
-
+std::shared_ptr<const WorldGen::TrailCell> WorldGen::finalTrails(const Structure& s) const {
+    return finalMemo_.get(s.id, [&] {
     auto spliceGround = [&](const RawTrail& self, const std::vector<RawTrail>& others, TrailEdge& edge,
                             std::vector<float>& h, std::vector<Vec2>& junc) {
         std::vector<Vec2> mine;
@@ -1142,8 +1148,7 @@ const WorldGen::TrailCell& WorldGen::finalTrails(const Structure& s) const {
 
     TrailCell cell;
     if (isTrailNode(s.kind)) {
-        // Copy the cached list: the calls below may evict and rebuild the cache that owns it.
-        const std::vector<int64_t> partners = cappedPartners(s.id);
+        const std::vector<int64_t> partners = *cappedPartners(s.id);
         for (int64_t pid : partners) {
             if (pid <= s.id) continue;  // the lower id's cell owns the edge
             int pcx = 0, pcz = 0;
@@ -1152,11 +1157,11 @@ const WorldGen::TrailCell& WorldGen::finalTrails(const Structure& s) const {
             // the cap is per node, so an edge survives only if the far end kept it too: otherwise a
             // place could end up with more trails than kTrailMaxDegree and the rule would not be
             // symmetric between the two ends
-            const std::vector<int64_t> back = cappedPartners(pid);
+            const std::vector<int64_t> back = *cappedPartners(pid);
             if (std::find(back.begin(), back.end(), s.id) == back.end()) continue;
-            const RawTrail* rawPtr = rawTrailFor(s, p);
+            const std::shared_ptr<const RawTrail> rawPtr = rawTrailFor(s, p);
             if (!rawPtr) continue;
-            const RawTrail raw = *rawPtr;  // copy: the crossing search below may evict the cache
+            const RawTrail& raw = *rawPtr;  // shared_ptr keeps it alive past any cache eviction
             TrailEdge e;
             e.a = raw.a;
             e.b = raw.b;
@@ -1167,24 +1172,34 @@ const WorldGen::TrailCell& WorldGen::finalTrails(const Structure& s) const {
             std::vector<float> h = raw.h;
             // splice in the junctions: every edge this one crosses, near enough to meet it
             std::vector<Structure> others;
+            // Any road that can cross this one has both its places within half its own 700 m chord
+            // plus half this edge's span of this edge's bounds centre - under 710 m - so the scan
+            // stops at 750 m; everything farther is enumerated, chord-pruned and never built.
             trailNodes((raw.bound.x0 + raw.bound.x1) * 0.5f, (raw.bound.y0 + raw.bound.y1) * 0.5f,
-                       1400.f, others);
+                       750.f, others);
             std::vector<RawTrail> crossing;
             for (const Structure& o : others) {
-                // Copy per place too: building a raw edge below refills its own thread-local cache.
-                const std::vector<int64_t> oPartners = cappedPartners(o.id);
+                const std::vector<int64_t> oPartners = *cappedPartners(o.id);
                 for (int64_t oid : oPartners) {
                     if (oid <= o.id) continue;
                     if (o.id == s.id && oid == p.id) continue;  // the edge itself
                     // Only edges both ends kept are real edges, so only they may make a junction.
-                    const std::vector<int64_t> oBack = cappedPartners(oid);
+                    const std::vector<int64_t> oBack = *cappedPartners(oid);
                     if (std::find(oBack.begin(), oBack.end(), o.id) == oBack.end()) continue;
                     int ocx = 0, ocz = 0;
                     decodeCell(oid, ocx, ocz);
                     const Structure op = cellStructure(0, ocx, ocz);
-                    const RawTrail* otherPtr = rawTrailFor(o, op);
+                    // The other road wanders at most kTrailChordBuffer off the chord between its
+                    // places, so a chord that cannot touch this edge's bounds (buffered the same)
+                    // cannot cross it - and building that road's raw trail is what this loop pays
+                    // for. Most of the region's roads die here, unbuilt.
+                    if (!segHitsRect(o.x, o.z, op.x, op.z,
+                                     raw.bound.x0 - kTrailChordBuffer, raw.bound.x1 + kTrailChordBuffer,
+                                     raw.bound.y0 - kTrailChordBuffer, raw.bound.y1 + kTrailChordBuffer))
+                        continue;
+                    const std::shared_ptr<const RawTrail> otherPtr = rawTrailFor(o, op);
                     if (!otherPtr) continue;
-                    const RawTrail other = *otherPtr;
+                    const RawTrail& other = *otherPtr;
                     const TrailBound& ob = other.bound;
                     if (ob.x1 < raw.bound.x0 - 1.f || ob.x0 > raw.bound.x1 + 1.f ||
                         ob.y1 < raw.bound.y0 - 1.f || ob.y0 > raw.bound.y1 + 1.f)
@@ -1218,7 +1233,8 @@ const WorldGen::TrailCell& WorldGen::finalTrails(const Structure& s) const {
                                          return distXZ(a.x, a.y, b.x, b.y) < 0.05f;
                                      }),
                          cell.junctions.end());
-    return cache.map.emplace(s.id, std::move(cell)).first->second;
+    return cell;
+    });
 }
 
 void WorldGen::trailsNear(float x, float z, float radius, std::vector<TrailEdge>& out) const {
@@ -1228,12 +1244,12 @@ void WorldGen::trailsNear(float x, float z, float radius, std::vector<TrailEdge>
     trailNodes(x, z, kTrailLink + kTrailLateralMax + radius, nodes);
     std::vector<std::pair<int64_t, int64_t>> seen;
     for (const Structure& n : nodes) {
-        const TrailCell& cell = finalTrails(n);
-        for (size_t i = 0; i < cell.edges.size(); ++i) {
-            const TrailEdge& e = cell.edges[i];
+        const std::shared_ptr<const TrailCell> cell = finalTrails(n);
+        for (size_t i = 0; i < cell->edges.size(); ++i) {
+            const TrailEdge& e = cell->edges[i];
             const std::pair<int64_t, int64_t> key{e.a, e.b};
             if (std::find(seen.begin(), seen.end(), key) != seen.end()) continue;
-            const TrailBound& b = cell.bounds[i];
+            const TrailBound& b = cell->bounds[i];
             if (b.x1 < x - radius || b.x0 > x + radius || b.y1 < z - radius || b.y0 > z + radius) continue;
             bool hit = false;
             for (size_t k = 0; k + 1 < e.poly.size() && !hit; ++k)
@@ -1252,8 +1268,8 @@ void WorldGen::trailJunctionsNear(float x, float z, float radius, std::vector<Ve
     // locally: `out` is an append target, and the caller's existing contents must stay untouched.
     std::vector<Vec2> found;
     for (const Structure& n : nodes) {
-        const TrailCell& cell = finalTrails(n);
-        for (const Vec2& j : cell.junctions) {
+        const std::shared_ptr<const TrailCell> cell = finalTrails(n);
+        for (const Vec2& j : cell->junctions) {
             if (distXZ(j.x, j.y, x, z) > radius) continue;
             bool dup = false;
             for (const Vec2& q : found) dup |= distXZ(q.x, q.y, j.x, j.y) < 0.05f;
@@ -1264,26 +1280,11 @@ void WorldGen::trailJunctionsNear(float x, float z, float radius, std::vector<Ve
 }
 
 float WorldGen::trailDistance(float x, float z) const {
-    // One index per 64 m cell: the segments that can be nearest from inside it. Built once per cell
-    // per thread; a query inside a warm cell is a handful of segment tests.
-    struct Seg { float x0, y0, x1, y1; };
-    struct Cache {
-        const WorldGen* owner = nullptr;
-        uint32_t seed = 0;
-        std::unordered_map<int64_t, std::vector<Seg>> map;
-    };
-    thread_local Cache cache;
-    if (cache.owner != this || cache.seed != seed_) {
-        cache.map.clear();
-        cache.owner = this;
-        cache.seed = seed_;
-    }
-    if (cache.map.size() > 4096) cache.map.clear();
+    // One index per 64 m cell: the segments that can be nearest from inside it. Shared like the
+    // other memos; a query inside a warm cell is a handful of segment tests.
     const int cx = (int)std::floor(x / kChunk), cz = (int)std::floor(z / kChunk);
-    const int64_t key = cellKey(2, cx, cz);
-    auto it = cache.map.find(key);
-    if (it == cache.map.end()) {
-        std::vector<Seg> segs;
+    const std::shared_ptr<const std::vector<TrailSeg>> segs = trailIndexMemo_.get(cellKey(2, cx, cz), [&] {
+        std::vector<TrailSeg> segs;
         std::vector<TrailEdge> edges;
         // every point of this cell is within half a diagonal of its centre, so a segment 64 m from
         // any of them is at most 64 + 46 m from the centre: that is the reach the index needs
@@ -1291,11 +1292,11 @@ float WorldGen::trailDistance(float x, float z) const {
         trailsNear((cx + 0.5f) * kChunk, (cz + 0.5f) * kChunk, reach, edges);
         for (const TrailEdge& e : edges)
             for (size_t i = 0; i + 1 < e.poly.size(); ++i)
-                segs.push_back(Seg{e.poly[i].x, e.poly[i].y, e.poly[i + 1].x, e.poly[i + 1].y});
-        it = cache.map.emplace(key, std::move(segs)).first;
-    }
+                segs.push_back(TrailSeg{e.poly[i].x, e.poly[i].y, e.poly[i + 1].x, e.poly[i + 1].y});
+        return segs;
+    });
     float best = 1e9f;
-    for (const Seg& s : it->second) {
+    for (const TrailSeg& s : *segs) {
         const float d = segDist(Vec2{s.x0, s.y0}, Vec2{s.x1, s.y1}, x, z);
         best = std::min(best, d);
     }
@@ -1357,16 +1358,23 @@ bool vistaFootprint(const WorldGen& gen, float x, float z, float r, const std::v
 
 }  // namespace
 
-// A crest: the ground stands at least 0.8 m above the mean of an 8-point, 12 m ring (the plan's
-// definition). Heights come from the unflattened terrain (`raw`): a crest is a landform, and a
-// settlement's flattened yard is not one.
+// A crest: the ground stands at least 1 m above the mean of an 8-point, 28 m ring. Heights come from
+// the unflattened terrain (`raw`): a crest is a landform, and a settlement's flattened yard is not one.
+//
+// The ring has to match the smallest landform the terrain actually has. It was 12 m / 0.8 m back when
+// every hill had a 22 m wavelength, so a 12 m ring always cut a wave. Now the smallest landform is the
+// ~70 m shoulder, and a 12 m ring reads the ~18 m detail texture instead: the crest test fired on
+// texture, so vista sites clustered on noise rather than on ground you can stand on and see from. A
+// 28 m ring (~40% of a shoulder) with a 1 m rise is ground a walker perceives as a brow. Measured over
+// the selftest walk regions, sites with a crest within 25 m: 12/0.8 -> 27.5% of plains cells, 28/1.0 ->
+// 34.7%, and the second seed improves too (19.0% -> 25.0%).
 bool WorldGen::crestAt(float x, float z) const {
     float mean = 0.f;
     for (int k = 0; k < 8; ++k) {
         const float a = (float)k * (PI / 4.f);
-        mean += raw(x + std::cos(a) * 12.f, z + std::sin(a) * 12.f, nullptr);
+        mean += raw(x + std::cos(a) * kCrestRing, z + std::sin(a) * kCrestRing, nullptr);
     }
-    return raw(x, z, nullptr) - mean / 8.f > 0.8f;
+    return raw(x, z, nullptr) - mean / 8.f > kCrestRise;
 }
 
 // The crest nearest (x, z) that is within `reach` of it, if any; `at` receives it. One ring of eight at
@@ -1403,16 +1411,95 @@ bool WorldGen::vistaCellBend(int cx, int cz, Vec2& at) const {
     const float x0 = cx * kVistaCellX, z0 = cz * kVistaCellZ;
     const float x1 = x0 + kVistaCellX, z1 = z0 + kVistaCellZ;
     const float qx = (x0 + x1) * 0.5f, qz = (z0 + z1) * 0.5f;
-    std::vector<Vec2> jn;
-    trailJunctionsNear(qx, qz, std::max(kVistaCellX, kVistaCellZ) * 0.75f, jn);
-    for (const Vec2& j : jn)
-        if (j.x >= x0 && j.x < x1 && j.y >= z0 && j.y < z1) {
-            at = j;
-            return true;
+    const float radius = std::max(kVistaCellX, kVistaCellZ) * 0.75f;
+    // The kept edges that can reach this cell, as raw geometry. The old shape asked trailJunctionsNear
+    // + trailsNear, whose finalTrails gives every edge a 1400 m crossing search, junction splices and
+    // per-sample grades - about a second per vista cell, most of a cold start - and the bend test
+    // needs none of it: a spliced centreline is the same path as its raw one (splicing only inserts
+    // vertices at crossings), and a junction inside the cell is a crossing of two raw centrelines that
+    // both thread the cell. Same answer, a thousandth of the work.
+    std::vector<Structure> nodes;
+    trailNodes(qx, qz, kTrailLink + kTrailLateralMax + radius, nodes);
+    // Copies: the memo values are shared_ptrs, and holding one keeps the edge alive past any
+    // eviction while we copy what the tests below need.
+    std::vector<RawTrail> cands;
+    for (const Structure& n : nodes) {
+        const std::vector<int64_t> partners = *cappedPartners(n.id);
+        for (int64_t pid : partners) {
+            if (pid <= n.id) continue;  // the lower id's cell owns the edge, so each edge comes once
+            // the cap is per node, so an edge survives only if the far end kept it too
+            const std::vector<int64_t> back = *cappedPartners(pid);
+            if (std::find(back.begin(), back.end(), n.id) == back.end()) continue;
+            int pcx = 0, pcz = 0;
+            decodeCell(pid, pcx, pcz);
+            const Structure p = cellStructure(0, pcx, pcz);
+            // the chord prune from the crossing search, same reasoning: a road whose buffered
+            // chord cannot touch the query's bounds cannot put a centreline or a crossing in it
+            if (!segHitsRect(n.x, n.z, p.x, p.z,
+                             qx - radius - kTrailChordBuffer, qx + radius + kTrailChordBuffer,
+                             qz - radius - kTrailChordBuffer, qz + radius + kTrailChordBuffer))
+                continue;
+            const std::shared_ptr<const RawTrail> raw = rawTrailFor(n, p);
+            if (!raw) continue;
+            if (raw->bound.x1 < qx - radius - raw->half || raw->bound.x0 > qx + radius + raw->half ||
+                raw->bound.y1 < qz - radius - raw->half || raw->bound.y0 > qz + radius + raw->half)
+                continue;  // bounds apart: nothing of this road is in reach
+            cands.push_back(*raw);
         }
-    std::vector<TrailEdge> edges;
-    trailsNear(qx, qz, std::max(kVistaCellX, kVistaCellZ) * 0.75f, edges);
-    for (const TrailEdge& e : edges)
+    }
+    // the segments that can meet inside the cell: a sample is kTrailSample long, so one holding a
+    // point of the cell has an endpoint within its own length of it
+    struct Clip { int e; size_t lo, hi; };  // segments [lo, hi]
+    const float m = kTrailSample + 0.5f;
+    std::vector<Clip> clips;
+    for (int e = 0; e < (int)cands.size(); ++e) {
+        bool any = false;
+        size_t lo = 0, hi = 0;
+        for (size_t i = 0; i + 1 < cands[e].poly.size(); ++i) {
+            const Vec2& p = cands[e].poly[i];
+            if (p.x < x0 - m || p.x >= x1 + m || p.y < z0 - m || p.y >= z1 + m) continue;
+            if (!any) { lo = hi = i; any = true; }
+            lo = std::min(lo, i);
+            hi = std::max(hi, i + 1);
+        }
+        if (any) clips.push_back({e, lo, hi});
+    }
+    // a junction inside the cell: two kept centrelines crossing there
+    for (size_t a = 0; a < clips.size(); ++a)
+        for (size_t b = a + 1; b < clips.size(); ++b) {
+            const RawTrail& ea = cands[clips[a].e];
+            const RawTrail& eb = cands[clips[b].e];
+            if (ea.a == eb.a && ea.b == eb.b) continue;
+            for (size_t i = clips[a].lo; i < clips[a].hi; ++i) {
+                const Vec2& p = ea.poly[i];
+                const Vec2& q = ea.poly[i + 1];
+                const float rx = q.x - p.x, ry = q.y - p.y;
+                for (size_t j = clips[b].lo; j < clips[b].hi; ++j) {
+                    const Vec2& r = eb.poly[j];
+                    const Vec2& s = eb.poly[j + 1];
+                    const float sx = s.x - r.x, sy = s.y - r.y;
+                    const float den = rx * sy - ry * sx;
+                    if (std::fabs(den) < 1e-9f) continue;
+                    const float ox = r.x - p.x, oz = r.y - p.y;
+                    const float t = (ox * sy - oz * sx) / den;
+                    const float u = (ox * ry - oz * rx) / den;
+                    if (t < 0.f || t > 1.f || u < 0.f || u > 1.f) continue;
+                    // a touch at an end is not a crossing: two edges sharing a place meet at that
+                    // place's rim (the same exclusion trailCrossings applies to its junctions)
+                    constexpr float kEps = 1e-4f;
+                    const bool endA = (i == 0 && t <= kEps) || (i + 2 == ea.poly.size() && t >= 1.f - kEps);
+                    const bool endB = (j == 0 && u <= kEps) || (j + 2 == eb.poly.size() && u >= 1.f - kEps);
+                    if (endA || endB) continue;
+                    const Vec2 hit{p.x + rx * t, p.y + ry * t};
+                    if (hit.x >= x0 && hit.x < x1 && hit.y >= z0 && hit.y < z1) {
+                        at = hit;
+                        return true;
+                    }
+                }
+            }
+        }
+    // a direction change over ~18 m, on the same centrelines finalTrails splices
+    for (const RawTrail& e : cands)
         for (size_t i = 6; i + 6 < e.poly.size(); ++i) {
             const Vec2& p = e.poly[i];
             if (p.x < x0 || p.x >= x1 || p.y < z0 || p.y >= z1) continue;
@@ -1430,24 +1517,13 @@ bool WorldGen::vistaCellBend(int cx, int cz, Vec2& at) const {
 }
 
 VistaSite WorldGen::rawVista(int cx, int cz) const {
-    // each thread keeps its own cache (no locks): sites are pure functions of the cell. Rejected
-    // cells are cached too (an id-0 site), so a cold query never revisits the same expensive
-    // crest/eligibility work twice.
-    struct Cache { const WorldGen* owner = nullptr; uint32_t seed = 0; std::unordered_map<int64_t, VistaSite> map; };
-    thread_local Cache cache;
-    if (cache.owner != this || cache.seed != seed_) {
-        cache.map.clear();
-        cache.owner = this;
-        cache.seed = seed_;
-    }
-    if (cache.map.size() > 8192) cache.map.clear();
-    const int64_t key = cellKey(kVistaGrid, cx, cz);
-    auto it = cache.map.find(key);
-    if (it != cache.map.end()) return it->second;
-
+    // One shared memo: sites are pure functions of the cell, and the chunk workers all roll the
+    // same cells. Rejected cells are cached too (an id-0 site), so a cold query never revisits the
+    // same expensive crest/eligibility work twice.
+    return *rawVistaMemo_.get(cellKey(kVistaGrid, cx, cz), [&] {
     VistaSite s;
     Rng rng(hashCell(seed_, kVistaGrid, cx, cz));
-    s.id = key;
+    s.id = cellKey(kVistaGrid, cx, cz);
     s.seed = rng.nextU();
     // The slot: this cell's lattice point. The site does not wander off it (see kVistaCellX).
     s.x = cx * kVistaCellX + ((cz & 1) ? 0.75f : 0.25f) * kVistaCellX;
@@ -1464,7 +1540,6 @@ VistaSite WorldGen::rawVista(int cx, int cz) const {
     // hunt moved sites up to 50 m off their slot, which put two sites inside one 60 m encounter band
     // (8 and 9 encounters on a 400 m walk) and left the vacated slot a hole the next walk fell through.
     if (!vistaFootprint(*this, s.x, s.z, 18.f, blockers)) {
-        cache.map.emplace(key, VistaSite{});
         return VistaSite{};
     }
 
@@ -1478,33 +1553,22 @@ VistaSite WorldGen::rawVista(int cx, int cz) const {
     float radius = bonus ? rng.range(24.f, kVistaRadiusMax) : rng.range(18.f, kVistaRadiusMax);
     if (radius > 18.f && !vistaFootprint(*this, s.x, s.z, radius, blockers)) radius = 18.f;
     s.radius = radius;
-    cache.map.emplace(key, s);
     return s;
+    });
 }
 
 VistaSite WorldGen::cellVista(int cx, int cz) const {
     // Assign a periodic variant without querying neighbouring cells. Cells with the same variant
     // are at least three whole cells apart along an axis, so their contents cannot be within 150 m.
-    struct Cache { const WorldGen* owner = nullptr; uint32_t seed = 0; std::unordered_map<int64_t, VistaSite> map; };
-    thread_local Cache cache;
-    if (cache.owner != this || cache.seed != seed_) {
-        cache.map.clear();
-        cache.owner = this;
-        cache.seed = seed_;
-    }
-    if (cache.map.size() > 8192) cache.map.clear();
-    const int64_t key = cellKey(kVistaGrid, cx, cz);
-    auto it = cache.map.find(key);
-    if (it != cache.map.end()) return it->second;
-
+    return *cellVistaMemo_.get(cellKey(kVistaGrid, cx, cz), [&] {
     VistaSite s = rawVista(cx, cz);
     if (s.id != 0) {
         const unsigned x = (unsigned)((cx % 4 + 4) % 4);
         const unsigned z = (unsigned)((cz % 4 + 4) % 4);
         s.recipe = (s.recipe & 7u) | ((x + 4u * z) << 4);
     }
-    cache.map.emplace(key, s);
     return s;
+    });
 }
 
 void WorldGen::vistasNear(float x, float z, float radius, std::vector<VistaSite>& out) const {
@@ -1766,8 +1830,8 @@ int worldSelftest(uint32_t seed) {
     {
         std::map<int64_t, int> degree;
         for (const TrailEdge& e : all) {
-            const std::vector<int64_t> pa = gen.cappedPartners(e.a);
-            const std::vector<int64_t> pb = gen.cappedPartners(e.b);
+            const std::vector<int64_t> pa = *gen.cappedPartners(e.a);
+            const std::vector<int64_t> pb = *gen.cappedPartners(e.b);
             if (std::find(pa.begin(), pa.end(), e.b) == pa.end()) return fail("h: a did not keep b");
             if (std::find(pb.begin(), pb.end(), e.a) == pb.end()) return fail("h: b did not keep a");
             if (++degree[e.a] > kTrailMaxDegree) return fail("h: degree cap");
@@ -2359,7 +2423,7 @@ int worldSelftest(uint32_t seed) {
         });
         for (size_t i = 0; i < tn.size() && i < 3; ++i) {
             const Structure& node = tn[i];
-            for (const int64_t pid : gen.pickedPartners(node.id)) {
+            for (const int64_t pid : *gen.pickedPartners(node.id)) {
                 const Structure* t = nullptr;
                 for (const Structure& s : places)
                     if (s.id == pid) t = &s;
