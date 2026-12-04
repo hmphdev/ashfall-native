@@ -27,9 +27,10 @@ GOLDEN_ANGLE = math.pi * (3 - math.sqrt(5))
 PALETTE = {
     "Paper bark": 0xFFF4DF, "Cool bark": 0xD3D6CA, "Root bark": 0x817768,
     "Charcoal scar": 0x423A3B, "Weathered scar": 0x96867C,
-    "Leaf shadow": 0x3F772F, "Leaf jade": 0x59A142, "Leaf spring": 0x79B747,
-    "Leaf lime": 0x9DC74F, "Leaf sun": 0xC0D75E,
+    "Leaf shadow": 0x527E31, "Leaf jade": 0x76AD42, "Leaf spring": 0x92C348,
+    "Leaf lime": 0xB4D656, "Leaf sun": 0xCEDF6C,
 }
+LEAF_TONES = ("Leaf shadow", "Leaf jade", "Leaf spring", "Leaf lime", "Leaf sun")
 # (mesh id, seed, trunk height, girth, width, horizontal display position)
 VARIANTS = (
     ("fork", 27, 6.7, 0.24, 2.25, -4.5),
@@ -131,17 +132,20 @@ class Birch:
                     panel = [v.co for v in (a, b, c, d)]
                     out = (b.co - a.co).cross(c.co - a.co).normalized()
                     dark = rng.random() < 0.60
-                    self.scar(panel, out, rng.uniform(0.31, 0.48), rng.uniform(0.017, 0.066),
+                    self.scar(panel, out, rng.uniform(0.36, 0.49), rng.uniform(0.009, 0.037),
                               "Charcoal scar" if dark else "Weathered scar")
         self.bark.faces.new(list(reversed(rings[0])))[layer] = 2
         self.bark.faces.new(rings[-1])[layer] = 1
 
-    def lobe(self, center, scale, heading, tone, detail=2):
-        rng = self.rng
-        label = tuple(PALETTE)[5 + tone]
+    def leaf_mesh(self, tone):
+        label = LEAF_TONES[tone]
         if label not in self.leaves:
             self.leaves[label] = bmesh.new()
-        bm = self.leaves[label]
+        return self.leaves[label]
+
+    def lobe(self, center, scale, heading, tone, detail=2):
+        rng = self.rng
+        bm = self.leaf_mesh(tone)
         side = UP.cross(heading)
         verts = bmesh.ops.create_icosphere(bm, subdivisions=detail, radius=1.0)["verts"]
         for v in verts:
@@ -150,19 +154,37 @@ class Birch:
             v.co = center + r * (heading * (x * scale[0]) + side * (y * scale[1])
                                  + UP * (z * scale[2]))
 
+    def blade(self, base, heading, pitch, size, tone):
+        """A folded, pointed leaf with a closed back so it reads from below too."""
+        bm = self.leaf_mesh(tone)
+        length = (heading + UP * pitch).normalized() * size
+        right = heading.cross(UP) * (size * 0.30)
+        lift = right.cross(length).normalized() * (size * 0.09)
+        a, b, c, d = [bm.verts.new(p) for p in (base, base + length * 0.40 + right,
+                                               base + length, base + length * 0.40 - right)]
+        ridge = bm.verts.new(base + length * 0.46 + lift)
+        for p, q in ((a, b), (b, c), (c, d), (d, a)):
+            bm.faces.new((p, q, ridge))
+        bm.faces.new((d, c, b, a))
+
     def spray(self, center, direction, size, high):
-        """Small offset lobes break up the rim of every main canopy cluster."""
+        """An irregular crown cluster with pointed leaves along its outer edge."""
         rng = self.rng
-        for i in range(4):
-            a = rng.uniform(-1.4, 1.4) + (math.pi if i == 3 else 0)
+        self.lobe(center, (size * 0.86, size * 0.66, size * 0.52), direction, high)
+        for i in range(5):
+            a = i * math.tau / 5 + rng.uniform(-0.30, 0.30)
             d = direction * math.cos(a) + UP.cross(direction) * math.sin(a)
-            distance = rng.uniform(0.36, 0.86) * size
-            p = center + d * distance + UP * (rng.uniform(-0.30, 0.28) * size)
-            s = size * rng.uniform(0.33, 0.57)
-            self.lobe(p, (s, s * 0.78, s * 0.61), d, rng.choice((1, 2, 2, 3)) + high, detail=1)
-        self.lobe(center, (size, size * 0.72, size * 0.60), direction, 1 + high)
-        self.lobe(center + UP * (size * 0.33) + direction * (size * 0.13),
-                  (size * 0.76, size * 0.59, size * 0.48), direction, 2 + high)
+            distance = rng.uniform(0.43, 0.77) * size
+            p = center + d * distance + UP * (rng.uniform(-0.28, 0.30) * size)
+            s = size * rng.uniform(0.45, 0.62)
+            tone = rng.choice((1, 2, 2, 3)) + high
+            self.lobe(p, (s, s * 0.81, s * 0.68), d, tone, detail=1)
+            for j in (-1, 1):
+                heading = (d + UP.cross(d) * (j * rng.uniform(0.25, 0.85))).normalized()
+                base = p + heading * (s * 0.48) + UP * (s * rng.uniform(0.05, 0.31))
+                self.blade(base, heading, rng.uniform(-0.46, 0.55), s * rng.uniform(0.72, 1.0), tone)
+        cap = center + UP * (size * 0.39) + direction * (size * 0.11)
+        self.lobe(cap, (size * 0.57, size * 0.54, size * 0.40), direction, 2 + high, detail=1)
 
     def stem(self, height, radius, spread, start, heading, lean, levels):
         rng = self.rng
@@ -171,7 +193,7 @@ class Birch:
                + side * (lean * 0.22 * math.sin(t * math.tau))
                for t in (i / 11 for i in range(12))]
         radii = taper(radius, len(pts))
-        radii[0] *= 1.48
+        radii[0] *= 1.48 if start.z < 0 else 0.84
         self.tube(pts, radii, 9, scars=0.73 if height > 5 else 0.50)
         az = rng.uniform(0, math.tau)
         for j in range(levels):
@@ -184,7 +206,7 @@ class Birch:
             branch = bend(start, reach, height * rng.uniform(0.10, 0.18), d, rng.uniform(-0.24, 0.24))
             branch_r = radius * (0.36 - 0.20 * t) * rng.uniform(0.85, 1.2)
             self.tube(branch, taper(branch_r, len(branch)), 5, scars=0.09)
-            s = spread * rng.uniform(0.37, 0.51) * (1.15 - 0.43 * j / (levels - 1))
+            s = spread * rng.uniform(0.40, 0.53) * (1.14 - 0.32 * j / (levels - 1))
             high = int(branch[-1].z > self.height * 0.72)
             self.spray(branch[-1], d, s, high)
             if j < levels - 1:
@@ -192,7 +214,7 @@ class Birch:
                 twig = bend(along(branch, 0.58), reach * 0.37, height * 0.085, dart, 0.08, count=3)
                 self.tube(twig, taper(branch_r * 0.48, len(twig), tip=0.003), 4)
                 self.spray(twig[-1], dart, s * 0.66, high)
-        self.spray(pts[-1], heading, spread * 0.36, 1)
+        self.spray(pts[-1], heading, spread * 0.44, 1)
 
     def build(self, variant, h, radius, width):
         for i in range(5):
@@ -281,7 +303,7 @@ def local_records(collection):
 
 def validate(name, records, height):
     pos = np.concatenate([r["pos"] for r in records]).reshape(-1, 3, 3)
-    assert 1000 < len(pos) < 8500, (name, len(pos))
+    assert 1000 < len(pos) < 9500, (name, len(pos))
     assert np.isfinite(pos).all()
     crosses = np.cross(pos[:, 1] - pos[:, 0], pos[:, 2] - pos[:, 0])
     assert np.min(np.linalg.norm(crosses, axis=1)) > 1e-8, f"{name}: degenerate triangle"

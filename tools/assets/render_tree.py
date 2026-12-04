@@ -562,8 +562,9 @@ def main():
     ]
 
     if args.grove:
-        # Keep foreground trees and bushes out of the lineup's silhouette.
-        backdrop = backdrop[:2]
+        # Keep background trees clear of the lineup's silhouette.
+        backdrop = [("pine_0", (-16.0, -11.0), 0.4, 0.80),
+                    ("pine_1", (14.0, -11.5), 1.3, 0.82)]
 
     def mesh_to_vdata(mesh, xform=None, tint=(1.0, 1.0, 1.0), force_outline=None):
         v, idx = mesh.merged()
@@ -626,7 +627,7 @@ def main():
         gy = terrain_height(gx, gz)
         gm = lush_blades[int(rng.integers(0, len(lush_blades)))]
         gyaw = rng.uniform(0.0, 2.0 * math.pi)
-        gscale = rng.uniform(0.7, 1.15)
+        gscale = rng.uniform(0.7, 1.15) * (0.68 if args.grove else 1.0)
         gtint = (rng.uniform(0.92, 1.06), rng.uniform(0.95, 1.08), rng.uniform(0.86, 1.02))
         vd, idxs = mesh_to_vdata(
             gm, xform=(rot_y(gyaw), np.array([gx, gy, gz], np.float32), gscale),
