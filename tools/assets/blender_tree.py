@@ -242,7 +242,8 @@ class LeafBank:
         vm = 0.5 * (v0 + v1)
 
         def quad(verts, uvs):
-            f = self.bm.faces.new(verts)
+            vs = [self.bm.verts.new(v) for v in verts]
+            f = self.bm.faces.new(vs)
             for li in range(4):
                 f.loops[li][self.uv].uv = uvs[li]
             f.smooth = False
