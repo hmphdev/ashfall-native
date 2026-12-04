@@ -88,7 +88,7 @@ def _dir_at(pts, t):
 def _crown_pt(dirv, shell):
     """A point on/in the crown ellipsoid: crown_c + dir * crown_r * shell (componentwise)."""
     d = dirv.normalized()
-    return CROWN_C + Vector(d.x * CROWN_R.x, d.y * CROWN_R.y, d.z * CROWN_R.z) * shell
+    return CROWN_C + Vector((d.x * CROWN_R.x, d.y * CROWN_R.y, d.z * CROWN_R.z)) * shell
 
 
 def _crown_norm(p):
@@ -360,16 +360,16 @@ def build_oak(seed=7, leaf_density=1.0):
     trunk_pts = []
     for z in tz:
         t = max(0.0, z) / TRUNK_TOP_Z
-        trunk_pts.append(Vector(lean.x * t * t * 1.6 + sway.x * t, z,
-                                lean.z * t * t * 1.6 + sway.z * t))
+        trunk_pts.append(Vector((lean.x * t * t * 1.6 + sway.x * t, z,
+                                 lean.z * t * t * 1.6 + sway.z * t)))
     add_tube(bark, bark_uv, trunk_pts, tr, segs=12, cap_start=True, cap_end=True)
 
     # ---- root buttresses + a couple of long surface roots
     for k in range(int(rng.integers(5, 8))):
         a = k / 6.0 * 2.0 * math.pi + rng.uniform(-0.35, 0.35)
         outd = Vector((math.cos(a), 0.0, math.sin(a)))
-        p0 = trunk_pts[1] + Vector(0.0, 0.42, 0.0) + outd * 0.22
-        p1 = trunk_pts[1] + Vector(0.0, -0.03, 0.0) + outd * rng.uniform(0.75, 1.05)
+        p0 = trunk_pts[1] + Vector((0.0, 0.42, 0.0)) + outd * 0.22
+        p1 = trunk_pts[1] + Vector((0.0, -0.03, 0.0)) + outd * rng.uniform(0.75, 1.05)
         pts = curve_to(rng, p0, p1, n=4, bow=-0.12, sway=0.05)
         add_tube(bark, bark_uv, pts, [0.20, 0.13, 0.075, 0.03], segs=7, cap_end=True)
 
@@ -378,7 +378,7 @@ def build_oak(seed=7, leaf_density=1.0):
         a = rng.uniform(0.0, 2.0 * math.pi)
         z0 = rng.uniform(1.1, 2.6)
         t = z0 / TRUNK_TOP_Z
-        axis = Vector(lean.x * t, z0, lean.z * t)
+        axis = Vector((lean.x * t, z0, lean.z * t))
         d = Vector((math.cos(a) * 0.8, rng.uniform(0.35, 0.7), math.sin(a) * 0.8)).normalized()
         pts = curve_to(rng, axis + d * 0.16, axis + d * rng.uniform(0.45, 0.8), n=3, sway=0.08)
         add_tube(bark, bark_uv, pts, [0.085, 0.05, 0.012], segs=6, cap_end=True)
@@ -394,7 +394,8 @@ def build_oak(seed=7, leaf_density=1.0):
         az0 = rng.uniform(0.0, 2.0 * math.pi)
         attach_z = rng.uniform(2.45, 3.22)
         t = attach_z / TRUNK_TOP_Z
-        attach = Vector(lean.x * t * t * 1.6 + sway.x * t, attach_z, lean.z * t * t * 1.6 + sway.z * t)
+        attach = Vector((lean.x * t * t * 1.6 + sway.x * t, attach_z,
+                        lean.z * t * t * 1.6 + sway.z * t))
         attach += dirv * 0.16
         pts = curve_to(rng, attach, target, n=5, bow=rng.uniform(-0.10, 0.06), sway=0.07)
         r0 = min(0.30, max(0.15, 0.085 * (target - attach).length))
