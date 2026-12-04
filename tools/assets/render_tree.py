@@ -612,6 +612,8 @@ def main():
         tm = veg_by_name[name]
         ty = terrain_height(tx, tz)
         split_and_append_veg(tm, (rot_y(tyaw), np.array([tx, ty, tz], np.float32), tscale), tint=tint)
+
+    rng = np.random.default_rng(2027)
     for _ in range(1400):
         gx, gz = rng.uniform(-24.0, 24.0), rng.uniform(-20.0, 20.0)
         if math.hypot(gx, gz) < 2.0:  # keep the bare earth patch clear
