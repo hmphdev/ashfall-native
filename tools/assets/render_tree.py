@@ -629,6 +629,8 @@ def main():
         gyaw = rng.uniform(0.0, 2.0 * math.pi)
         gscale = rng.uniform(0.7, 1.15) * (0.68 if args.grove else 1.0)
         gtint = (rng.uniform(0.92, 1.06), rng.uniform(0.95, 1.08), rng.uniform(0.86, 1.02))
+        if args.grove:
+            gtint = tuple(t * gain for t, gain in zip(gtint, (0.82, 0.88, 0.93)))
         vd, idxs = mesh_to_vdata(
             gm, xform=(rot_y(gyaw), np.array([gx, gy, gz], np.float32), gscale),
             tint=gtint, force_outline=0.0)
@@ -641,6 +643,8 @@ def main():
     blade_vdata = np.concatenate(blade_v, axis=0)
     blade_idata = np.concatenate(blade_i, axis=0)
     terr_vdata, terr_idata = build_terrain_batch(layer_map)
+    if args.grove:
+        terr_vdata["c"][:, :3] *= (0.82, 0.86, 0.96)
     print(f"    Opaque tris : {len(opaque_idata) // 3:,}")
     print(f"    Cutout tris : {len(cutout_idata) // 3:,}")
     print(f"    Blade tris  : {len(blade_idata) // 3:,}")
@@ -775,6 +779,14 @@ def main():
             exposure = 1.25
             grade = (1.04, 1.00, 0.88)
             fog_tint = np.array([1.0, 1.0, 1.0], np.float32)
+            if args.grove:
+                # Warm front light and a brighter neutral bounce keep paper bark and leaf edges legible.
+                sun_az, sun_el = math.radians(122.0), math.radians(38.0)
+                sun_col = np.array([1.0, 0.95, 0.82], np.float32) * 3.2
+                sky_sat = 1.26
+                ambient_sky, ambient_ground = 1.18, 0.65
+                ground_bounce = np.array([0.31, 0.33, 0.28], np.float32)
+                grade = (1.04, 1.01, 0.97)
         else:
             sun_az = math.radians(125.0)
             sun_el = math.radians(24.0)
@@ -936,10 +948,11 @@ def main():
 
     print("[5/5] Rendering tree showcase camera angles...")
     if args.grove:
-        render_shot("birch_grove.png", eye=(3.1, 4.2, 17.5), target=(-0.5, 4.1, 0), fov=37)
-        render_shot("birch_grove_dusk.png", eye=(-2.5, 3.5, 18.5), target=(-0.4, 4.0, 0),
+        render_shot("birch_grove.png", eye=(2.1, 4.6, 18.3), target=(-0.55, 4.5, 0), fov=37)
+        render_shot("birch_grove_dusk.png", eye=(-2.5, 3.5, 18.5), target=(-0.4, 4.3, 0),
                     fov=37, mode="dusk")
-        render_shot("birch_bark_detail.png", eye=(-7.8, 1.9, 4.6), target=(-4.5, 2.5, 0), fov=38)
+        render_shot("birch_bark_detail.png", eye=(-7.8, 1.9, 4.6), target=(-4.85, 2.5, 0), fov=38)
+        render_shot("birch_leaf_detail.png", eye=(-8.6, 5.1, 6.1), target=(-4.8, 4.8, 0), fov=36)
         return
 
     # 1. hero beauty shot, sunlit from the front-left (shows leaf detail + trunk character)
