@@ -11,9 +11,14 @@ on:
         description: "Mesh name exported into the ASHM .pak"
         required: false
         default: "ashfall_house_hero"
+      native_source_run:
+        description: "Optional: render birches from this asset run with the native engine instead"
+        required: false
+        type: string
 
 jobs:
   build-and-render:
+    if: inputs.native_source_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -88,4 +93,57 @@ jobs:
             tools/assets/*.blend
             tools/assets/*.glb
             tools/assets/*.pak
+          retention-days: 14
+
+  native-preview:
+    if: inputs.native_source_run != '' && github.event.repository.private
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      LP_NUM_THREADS: '4'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch stock textures
+        run: git lfs pull --include=app/src/main/assets/textures.pak --exclude=""
+      - uses: actions/download-artifact@v4
+        with:
+          name: ashfall-bpy-assets
+          path: staged
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.native_source_run }}
+      - name: Install native renderer dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl-dev libgles-dev libgl1-mesa-dri python3-pil
+      - name: Build native renderer
+        run: |
+          cmake -S tools/headless -B build/native-preview
+          cmake --build build/native-preview --target birch_preview --parallel 4
+      - name: Capture native shader frames
+        run: |
+          mkdir -p out
+          build/native-preview/birch_preview app/src/main/assets staged ashfall_birches out
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageChops
+
+          out = Path('out')
+          for path in out.glob('*.ppm'):
+              with Image.open(path) as frame:
+                  assert frame.size == (1600, 1000)
+                  frame.save(path.with_suffix('.png'))
+          lit = Image.open(out / 'birch_native.png')
+          unlit = Image.open(out / 'birch_native_unlit.png')
+          assert ImageChops.difference(lit, unlit).getbbox(), 'lit and unlit captures are identical'
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: birches-native-shading
+          path: out/*.png
+          if-no-files-found: error
           retention-days: 14
