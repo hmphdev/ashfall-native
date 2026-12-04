@@ -39,10 +39,10 @@ LEAF_ATLAS_GRID = 8
 # ---------------------------------------------------------------- options
 
 TRUNK_TOP_Z = 3.30
-CROWN_C = Vector((0.05, 5.30, -0.05))
-CROWN_R = Vector((3.45, 2.30, 3.45))   # crown ellipsoid radii (x, up, z)
-CROWN_BOT = CROWN_C.y - CROWN_R.y
-CROWN_TOP = CROWN_C.y + CROWN_R.y
+CROWN_C = Vector((0.05, -0.05, 5.30))
+CROWN_R = Vector((3.45, 3.45, 2.30))   # crown ellipsoid radii (x, y, z = up)
+CROWN_BOT = CROWN_C.z - CROWN_R.z
+CROWN_TOP = CROWN_C.z + CROWN_R.z
 
 
 # ---------------------------------------------------------------- small utils
@@ -94,7 +94,7 @@ def _crown_pt(dirv, shell):
 def _crown_norm(p):
     """Outward crown-normal direction at point p (elementwise ellipsoid normal)."""
     n = Vector((p.x - CROWN_C.x) / CROWN_R.x, (p.y - CROWN_C.y) / CROWN_R.y, (p.z - CROWN_C.z) / CROWN_R.z)
-    return n.normalized() if n.length > 1e-5 else Vector((0.0, 1.0, 0.0))
+    return n.normalized() if n.length > 1e-5 else Vector((0.0, 0.0, 1.0))
 
 
 def _crown_rad(p):
@@ -122,7 +122,7 @@ def add_tube(bm, uv_layer, pts, radii, segs, cap_start=False, cap_end=True, u_ti
     side = None
     for i, (p, r) in enumerate(zip(pts, radii)):
         d = (pts[min(i + 1, len(pts) - 1)] - pts[max(i - 1, 0)])
-        d = d.normalized() if d.length > 1e-6 else Vector((0.0, 1.0, 0.0))
+        d = d.normalized() if d.length > 1e-6 else Vector((0.0, 0.0, 1.0))
         side, up = _frame(d, side)
         if i:
             arcs.append(arcs[-1] + (pts[i] - pts[i - 1]).length)
@@ -147,15 +147,18 @@ def add_tube(bm, uv_layer, pts, radii, segs, cap_start=False, cap_end=True, u_ti
         c = bm.verts.new(pts[0])
         for k in range(segs):
             f = bm.faces.new((rings[0][k + 1], rings[0][k], c))
-            for li, (kk, ii) in enumerate(((k + 1, 0), (k, 0), (k, 0))):
-                f.loops[li][uv_layer].uv = uv(kk, ii)
+            f.loops[0][uv_layer].uv = uv(k + 1, 0)
+            f.loops[1][uv_layer].uv = uv(k, 0)
+            f.loops[2][uv_layer].uv = (uv(k, 0)[0], uv(0, 0)[1] - 0.08)  # centre pulls v below
             f.smooth = False
     if cap_end:
         c = bm.verts.new(pts[-1])
+        last = len(arcs) - 1
         for k in range(segs):
             f = bm.faces.new((rings[-1][k], rings[-1][k + 1], c))
-            for li, (kk, ii) in enumerate(((k, -1), (k + 1, -1), (k, -1))):
-                f.loops[li][uv_layer].uv = uv(kk, len(arcs) - 1 if ii == -1 else ii)
+            f.loops[0][uv_layer].uv = uv(k, last)
+            f.loops[1][uv_layer].uv = uv(k + 1, last)
+            f.loops[2][uv_layer].uv = (uv(k, last)[0], uv(0, last)[1] + 0.08)
             f.smooth = False
     return rings
 
@@ -174,7 +177,7 @@ def curve_to(rng, p0, target, n, bow=0.0, sway=0.06):
         t = i / n
         q = p0.lerp(target, t)
         q += perp * (math.sin(math.pi * t) * length * sway)
-        q += Vector((0.0, math.sin(math.pi * t) * bow * length, 0.0))
+        q += Vector((0.0, 0.0, math.sin(math.pi * t) * bow * length))
         pts.append(q)
     return pts
 
@@ -207,7 +210,7 @@ class LeafBank:
         right, lng = right * cr + lng * sr, lng * cr - right * sr
 
         # tip points outward/down (droop), then re-orthogonalize about n
-        outward = Vector((n.x, 0.0, n.z))
+        outward = Vector((n.x, n.y, 0.0))
         outward = outward.normalized() if outward.length > 0.05 else Vector((0.3, 0.0, 1.0)).normalized()
         if lng.dot(outward) < 0.0:
             right, lng = -right, -lng
@@ -219,7 +222,7 @@ class LeafBank:
 
         len_c = size * 1.282
         hw = size * 0.444
-        lift = hw * (0.28 + 0.75 * fold01)
+        lift = hw * (0.22 + 0.50 * fold01)
         curl = size * rng.uniform(0.06, 0.16)
 
         base = center - lng * (0.5 * len_c)
@@ -236,7 +239,7 @@ class LeafBank:
         c_col, c_row = cell % g, cell // g
         u0, u1 = c_col / g, (c_col + 1) / g
         v0, v1 = c_row / g, (c_row + 1) / g
-        um, vm = 0.5 * (u0 + u1), 0.5 * (v0 + v1)
+        vm = 0.5 * (v0 + v1)
 
         def quad(verts, uvs):
             f = self.bm.faces.new(verts)
@@ -244,24 +247,24 @@ class LeafBank:
                 f.loops[li][self.uv].uv = uvs[li]
             f.smooth = False
 
-        quad((B, A, C, D), ((u0, v1), (um, v1), (um, vm), (u0, vm)))
-        quad((D, C, E, F), ((u0, vm), (um, vm), (um, v0), (u0, v0)))
+        quad((B, A, C, D), ((u0, v1), (u1, v1), (u1, vm), (u0, vm)))
+        quad((D, C, E, F), ((u0, vm), (u1, vm), (u1, v0), (u0, v0)))
         self.shade.append(shade)
         self.tint.append(tint)
         self.n += 1
 
     def place_cluster(self, rng, center, radius, n_leaves, size_lo, size_hi, base_shade, warm):
         """A puff of leaves around a twig tip, biased to the cluster shell."""
-        up = Vector((0.0, 1.0, 0.0))
+        up = Vector((0.0, 0.0, 1.0))
         for _ in range(n_leaves):
             off = _rand_vec(rng, 1.0)
             if off.length < 1e-4:
-                off = Vector((0.0, 1.0, 0.0))
+                off = Vector((0.0, 0.0, 1.0))
             off = off.normalized() * (radius * (0.35 + 0.65 * math.sqrt(rng.uniform(0.0, 1.0))))
             p = center + off
 
             radir = _crown_norm(p)
-            h = radir.y
+            h = radir.z
             rr = _rand_vec(rng, 0.33)
             if h > 0.25:
                 nd = radir * 0.35 + up * 0.75 + rr
@@ -326,7 +329,7 @@ def fib_dirs(n, rng, up_bias=0.12):
         y = y * 0.85 + up_bias
         r = math.sqrt(max(0.0, 1.0 - y * y))
         a = off + i * math.pi * (3.0 - math.sqrt(5.0))
-        dirs.append(Vector((math.cos(a) * r, y, math.sin(a) * r)).normalized())
+        dirs.append(Vector((math.cos(a) * r, math.sin(a) * r, y)).normalized())
     return dirs
 
 
@@ -352,36 +355,36 @@ def build_oak(seed=7, leaf_density=1.0):
     core = bmesh.new()
     core_uv = core.loops.layers.uv.verify()
 
-    # ---- trunk (flared, gently leaning, S-curved)
-    lean = Vector((rng.normal(0.0, 0.09), 0.0, rng.normal(0.0, 0.09)))
-    sway = _rand_vec(rng, 0.10) * Vector((1.0, 0.0, 1.0))
+    # ---- trunk (flared, gently leaning, S-curved) — Blender is Z-up, so height lives in .z
+    lean = Vector((rng.normal(0.0, 0.09), rng.normal(0.0, 0.09), 0.0))
+    sway = _rand_vec(rng, 0.10) * Vector((1.0, 1.0, 0.0))
     tz = [-0.25, 0.0, 0.55, 1.35, 2.30, TRUNK_TOP_Z]
     tr = [0.68, 0.55, 0.44, 0.38, 0.33, 0.295]
     trunk_pts = []
     for z in tz:
         t = max(0.0, z) / TRUNK_TOP_Z
-        trunk_pts.append(Vector((lean.x * t * t * 1.6 + sway.x * t, z,
-                                 lean.z * t * t * 1.6 + sway.z * t)))
+        trunk_pts.append(Vector((lean.x * t * t * 1.6 + sway.x * t,
+                                 lean.y * t * t * 1.6 + sway.y * t, z)))
     add_tube(bark, bark_uv, trunk_pts, tr, segs=12, cap_start=True, cap_end=True)
 
     # ---- root buttresses + a couple of long surface roots
     for k in range(int(rng.integers(5, 8))):
         a = k / 6.0 * 2.0 * math.pi + rng.uniform(-0.35, 0.35)
         outd = Vector((math.cos(a), 0.0, math.sin(a)))
-        p0 = trunk_pts[1] + Vector((0.0, 0.42, 0.0)) + outd * 0.22
-        p1 = trunk_pts[1] + Vector((0.0, -0.03, 0.0)) + outd * rng.uniform(0.75, 1.05)
+        p0 = trunk_pts[1] + Vector((0.0, 0.0, 0.42)) + outd * 0.22
+        p1 = trunk_pts[1] + Vector((0.0, 0.0, -0.03)) + outd * rng.uniform(0.75, 1.05)
         pts = curve_to(rng, p0, p1, n=4, bow=-0.12, sway=0.05)
-        add_tube(bark, bark_uv, pts, [0.20, 0.13, 0.075, 0.03], segs=7, cap_end=True)
+        add_tube(bark, bark_uv, pts, [0.20, 0.15, 0.10, 0.055, 0.03], segs=7, cap_end=True)
 
     # ---- broken stubs on the trunk (character)
     for _ in range(3):
         a = rng.uniform(0.0, 2.0 * math.pi)
         z0 = rng.uniform(1.1, 2.6)
         t = z0 / TRUNK_TOP_Z
-        axis = Vector((lean.x * t, z0, lean.z * t))
-        d = Vector((math.cos(a) * 0.8, rng.uniform(0.35, 0.7), math.sin(a) * 0.8)).normalized()
+        axis = Vector((lean.x * t, lean.y * t, z0))
+        d = Vector((math.cos(a) * 0.8, math.sin(a) * 0.8, rng.uniform(0.35, 0.7))).normalized()
         pts = curve_to(rng, axis + d * 0.16, axis + d * rng.uniform(0.45, 0.8), n=3, sway=0.08)
-        add_tube(bark, bark_uv, pts, [0.085, 0.05, 0.012], segs=6, cap_end=True)
+        add_tube(bark, bark_uv, pts, [0.085, 0.055, 0.028, 0.012], segs=6, cap_end=True)
 
     # ---- main limbs: trunk top into the crown's mid shell
     n_limbs = int(rng.integers(5, 7))
@@ -389,13 +392,12 @@ def build_oak(seed=7, leaf_density=1.0):
     for j in range(n_limbs):
         az = j / n_limbs * 2.0 * math.pi + rng.uniform(-0.30, 0.30)
         el = rng.uniform(0.30, 0.72)
-        dirv = Vector((math.cos(az) * math.cos(el), math.sin(el), math.sin(az) * math.cos(el)))
+        dirv = Vector((math.cos(az) * math.cos(el), math.sin(az) * math.cos(el), math.sin(el)))
         target = _crown_pt(dirv, rng.uniform(0.50, 0.66))
-        az0 = rng.uniform(0.0, 2.0 * math.pi)
         attach_z = rng.uniform(2.45, 3.22)
         t = attach_z / TRUNK_TOP_Z
-        attach = Vector((lean.x * t * t * 1.6 + sway.x * t, attach_z,
-                        lean.z * t * t * 1.6 + sway.z * t))
+        attach = Vector((lean.x * t * t * 1.6 + sway.x * t,
+                         lean.y * t * t * 1.6 + sway.y * t, attach_z))
         attach += dirv * 0.16
         pts = curve_to(rng, attach, target, n=5, bow=rng.uniform(-0.10, 0.06), sway=0.07)
         r0 = min(0.30, max(0.15, 0.085 * (target - attach).length))
@@ -411,8 +413,8 @@ def build_oak(seed=7, leaf_density=1.0):
             start = _lerp_pts(pts, t0)
             az2 = rng.uniform(0.0, 2.0 * math.pi)
             el2 = rng.uniform(0.10, 0.62)
-            d2 = Vector((math.cos(az2) * math.cos(el2), math.sin(el2), math.sin(az2) * math.cos(el2)))
-            d2 = (d2 * 0.65 + dirv * 0.35 + Vector((0.0, rng.uniform(0.05, 0.3), 0.0))).normalized()
+            d2 = Vector((math.cos(az2) * math.cos(el2), math.sin(az2) * math.cos(el2), math.sin(el2)))
+            d2 = (d2 * 0.65 + dirv * 0.35 + Vector((0.0, 0.0, rng.uniform(0.05, 0.3)))).normalized()
             target = _snap_to_shell(start + d2 * rng.uniform(1.1, 2.1), 0.70, 0.94, rng)
             p2 = curve_to(rng, start, target, n=4, bow=rng.uniform(-0.06, 0.10), sway=0.08)
             r0 = rng.uniform(0.062, 0.088)
@@ -427,7 +429,7 @@ def build_oak(seed=7, leaf_density=1.0):
             t0 = rng.uniform(0.45, 0.98)
             start = _lerp_pts(p2, t0)
             d3 = _dir_at(p2, t0)
-            d3 = (d3 + _rand_vec(rng, 0.55) + Vector((0.0, rng.uniform(0.0, 0.4), 0.0))).normalized()
+            d3 = (d3 + _rand_vec(rng, 0.55) + Vector((0.0, 0.0, rng.uniform(0.0, 0.4)))).normalized()
             tip = start + d3 * rng.uniform(0.55, 1.15)
             tip = _snap_to_shell(tip, 0.78, 1.04, rng)
             p3 = curve_to(rng, start, tip, n=3, sway=0.10)
@@ -435,22 +437,22 @@ def build_oak(seed=7, leaf_density=1.0):
             if rng.uniform(0.0, 1.0) < 0.88:  # a few bare dead tips for character
                 clusters.append(tip)
     for pts, _ in limb_data:
-        clusters.append(pts[-1] + Vector((0.0, 0.25, 0.0)))
+        clusters.append(pts[-1] + Vector((0.0, 0.0, 0.25)))
     for p2 in sec_data:
         if rng.uniform(0.0, 1.0) < 0.55:
-            clusters.append(p2[-1] + Vector((0.0, 0.20, 0.0)))
+            clusters.append(p2[-1] + Vector((0.0, 0.0, 0.20)))
 
     # ---- filler clusters to round off the crown top silhouette
     for d in fib_dirs(10, rng, up_bias=0.22):
         c = _crown_pt(d, rng.uniform(0.88, 1.02))
-        c += Vector((0.0, rng.uniform(0.05, 0.35), 0.0))
+        c += Vector((0.0, 0.0, rng.uniform(0.05, 0.35)))
         clusters.append(c)
 
     # ---- leaves at every cluster
     bank_rng = np.random.default_rng(seed * 7 + 13)
     for c in clusters:
         rad = _crown_rad(c)
-        h01 = (c.y - CROWN_BOT) / (CROWN_TOP - CROWN_BOT)
+        h01 = (c.z - CROWN_BOT) / (CROWN_TOP - CROWN_BOT)
         shade = 0.74 + 0.30 * h01 + 0.10 * np.clip(rad - 0.72, 0.0, 0.3) * 3.3
         warm = np.clip((h01 - 0.35) * 1.6, 0.0, 1.0)
         n_l = max(10, int((18 + rng.uniform(0.0, 12.0)) * leaf_density))
@@ -461,7 +463,7 @@ def build_oak(seed=7, leaf_density=1.0):
     mass_rng = np.random.default_rng(seed * 11 + 3)
     for i, d in enumerate(fib_dirs(30, mass_rng, up_bias=0.1)):
         c = _crown_pt(d, mass_rng.uniform(0.45, 0.74))
-        up = Vector((0.0, 1.0, 0.0)) - d * d.y
+        up = Vector((0.0, 0.0, 1.0)) - d * d.z
         if up.length < 0.15:
             up = Vector((1.0, 0.0, 0.0))
         up = up.normalized()
@@ -475,7 +477,7 @@ def build_oak(seed=7, leaf_density=1.0):
                        d, size * 0.16)
 
     # ---------------------------------------------------------------- finalize objects
-    def finish(name, bm, mat, ao_range=None, smooth=False):
+    def finish(name, bm, mat, ao_range=None):
         bm.normal_update()
         mesh = bpy.data.meshes.new(name)
         bm.to_mesh(mesh)
@@ -483,17 +485,15 @@ def build_oak(seed=7, leaf_density=1.0):
         obj = bpy.data.objects.new(name, mesh)
         obj.location = (0.0, 0.0, 0.0)
         obj.data.materials.append(mat)
-        for f in mesh.polygons:
-            f.use_smooth = smooth
         if ao_range is not None:
             obj["ash_ao_range"] = [float(x) for x in ao_range]
         bpy.context.collection.objects.link(obj)
         return obj
 
-    finish("TreeBark", bark, bark_mat, ao_range=(0.0, 6.0, 0.58, 1.02), smooth=True)
+    finish("TreeBark", bark, bark_mat, ao_range=(0.0, 6.0, 0.58, 1.02))
     finish("TreeLeaves", bank.bm, leaf_mat)
-    finish("TreeLeafMass", mass, mass_mat, ao_range=(CROWN_BOT, CROWN_TOP, 0.52, 0.88), smooth=True)
-    finish("TreeLeafCore", core, core_mat, ao_range=(CROWN_BOT, CROWN_TOP, 0.44, 0.70), smooth=True)
+    finish("TreeLeafMass", mass, mass_mat, ao_range=(CROWN_BOT, CROWN_TOP, 0.52, 0.88))
+    finish("TreeLeafCore", core, core_mat, ao_range=(CROWN_BOT, CROWN_TOP, 0.44, 0.70))
 
     return bank
 
