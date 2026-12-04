@@ -101,12 +101,16 @@ class Birch:
             poly = clip_polygon(profile, lambda p: side * (p[0] - p[1]))
             if len(poly) < 3:
                 continue
-            verts = []
+            points = []
             for x, y in poly:
                 p = (a * (1 - x) + b * (x - y) + c * y if side == 1
                      else a * (1 - y) + c * x + d * (y - x))
-                verts.append(bm.verts.new(p + out * 0.0025))
-            bm.faces.new(verts)
+                points.append(p + out * 0.0025)
+            # Grazing a panel edge can leave an effectively zero-area sliver.
+            p = points[0]
+            for q, r in zip(points[1:], points[2:]):
+                if (q - p).cross(r - p).length > 1e-7:
+                    bm.faces.new([bm.verts.new(v) for v in (p, q, r)])
 
     def tube(self, points, radii, sides, scars=0.0, roots=False):
         rng = self.rng
@@ -167,9 +171,9 @@ class Birch:
         a, b, c, d, ridge = [bm.verts.new(v) for v in (
             p, p + size * (tip * 0.39 + side * 0.36), p + tip * size,
             p + size * (tip * 0.43 - side * 0.36), p + size * (tip * 0.45 + normal * 0.085))]
-        # Two ruled quads deliberately share the raised midrib. The underside is flat.
-        bm.faces.new((a, b, c, ridge))
-        bm.faces.new((a, ridge, c, d))
+        # Explicitly triangulate along the raised midrib, not across the entire blade.
+        for p, q in ((a, b), (b, c), (c, d), (d, a)):
+            bm.faces.new((p, q, ridge))
         bm.faces.new((d, c, b, a))
 
     def spray(self, center, direction, size, density=1.0):
