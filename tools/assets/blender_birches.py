@@ -27,8 +27,8 @@ GOLDEN_ANGLE = math.pi * (3 - math.sqrt(5))
 PALETTE = {
     "Paper bark": 0xFFF4E4, "Cool bark": 0xE2DDCB, "Root bark": 0x796B61,
     "Charcoal scar": 0x403337, "Weathered scar": 0xA49686,
-    "Leaf shadow": 0x448454, "Leaf jade": 0x64A550, "Leaf spring": 0x89BF54,
-    "Leaf lime": 0xAFCF58, "Leaf sun": 0xD0DA71,
+    "Leaf shadow": 0x5A9958, "Leaf jade": 0x79B65D, "Leaf spring": 0x98C963,
+    "Leaf lime": 0xBBD96B, "Leaf sun": 0xD3E27E,
 }
 LEAF_TONES = ("Leaf shadow", "Leaf jade", "Leaf spring", "Leaf lime", "Leaf sun")
 # (mesh id, seed, trunk height, girth, width, horizontal display position)
@@ -168,13 +168,12 @@ class Birch:
         side = (side - tip * side.dot(tip)).normalized()
         normal = side.cross(tip)
         p = center - tip * (size * 0.40)
-        a, b, c, d, ridge = [bm.verts.new(v) for v in (
-            p, p + size * (tip * 0.39 + side * 0.36), p + tip * size,
-            p + size * (tip * 0.43 - side * 0.36), p + size * (tip * 0.45 + normal * 0.085))]
-        # Explicitly triangulate along the raised midrib, not across the entire blade.
-        for p, q in ((a, b), (b, c), (c, d), (d, a)):
-            bm.faces.new((p, q, ridge))
-        bm.faces.new((d, c, b, a))
+        rim = [bm.verts.new(p + size * (tip * u + side * v)) for u, v in (
+            (0, 0), (0.27, 0.32), (0.61, 0.28), (1, 0), (0.62, -0.28), (0.27, -0.32))]
+        ridge = bm.verts.new(p + size * (tip * 0.45 + normal * 0.065))
+        for a, b in zip(rim, rim[1:] + rim[:1]):
+            bm.faces.new((a, b, ridge))
+        bm.faces.new(list(reversed(rim)))
 
     def spray(self, center, direction, size, density=1.0):
         """Five offset swirls of folded leaves; no solid blobs under the canopy."""
@@ -186,29 +185,29 @@ class Birch:
             flow = direction * math.cos(angle) + across * math.sin(angle)
             side = UP.cross(flow)
             anchor = center - direction * (size * 0.33) + flow * (size * 0.46)
-            count = max(5, round(12 * density))
+            count = max(6, round(14 * density))
             phase = rng.uniform(0, math.tau)
             for i in range(count):
                 u = (i + 0.5) / count
                 a = i * GOLDEN_ANGLE + phase
                 x, y = math.cos(a) * math.sqrt(u), math.sin(a) * math.sqrt(u)
-                z = rng.uniform(-0.65, 0.70) * (1 - 0.42 * u)
-                p = anchor + size * (flow * (0.70 * x) + side * (0.44 * y)
-                                     + UP * (0.61 * z - 0.18 * x))
+                z = rng.uniform(-0.65, 0.70) * (1 - 0.31 * u)
+                p = anchor + size * (flow * (0.72 * x) + side * (0.47 * y)
+                                     + UP * (0.83 * z - 0.21 * x))
                 bearing = angle + rng.uniform(-1.25, 1.25) + 0.39 * y
                 heading = direction * math.cos(bearing) + across * math.sin(bearing)
                 high = max(0.0, min(1.0, p.z / self.height))
-                light = 0.23 + 0.70 * high + 1.42 * z + 0.45 * u + rng.uniform(-0.67, 0.67)
+                light = 0.37 + 0.87 * high + 1.67 * z + 0.56 * u + rng.uniform(-0.37, 0.37)
                 tone = max(0, min(4, round(light * 1.55)))
-                self.blade(p, heading, rng.uniform(-0.85, 0.50) - 0.26 * x,
-                           rng.uniform(-0.85, 0.85), size * rng.uniform(0.42, 0.69) * (1 - 0.21 * u),
+                self.blade(p, heading, rng.uniform(-0.72, 0.40) - 0.32 * x,
+                           rng.uniform(-0.78, 0.78), size * rng.uniform(0.37, 0.62) * (1 - 0.21 * u),
                            tone)
 
     def stem(self, height, radius, spread, start, heading, lean, levels):
         rng = self.rng
         side = UP.cross(heading)
         pts = [start + UP * (height * t) + heading * (lean * (0.45 * t + 0.55 * t * t))
-               + side * (lean * 0.22 * math.sin(t * math.tau))
+               + side * ((0.08 + lean * 0.23) * math.sin(t * math.tau))
                for t in (i / 11 for i in range(12))]
         radii = taper(radius, len(pts))
         radii[0] *= 1.48 if start.z < 0 else 0.84
@@ -226,14 +225,18 @@ class Birch:
             branch = bend(attach, reach, height * rng.uniform(0.085, 0.16), d, rng.uniform(-0.24, 0.24))
             branch_r = radius * (0.37 - 0.23 * t) * rng.uniform(0.76, 1.12)
             self.tube(branch, taper(branch_r, len(branch)), 6, scars=0.08)
-            s = spread * rng.uniform(0.52, 0.65) * (1 - 0.25 * level)
+            s = spread * rng.uniform(0.58, 0.70) * (1 - 0.20 * level)
             self.spray(branch[-1], d, s)
             dart = radial(angle + rng.choice((-1, 1)) * rng.uniform(0.68, 1.16))
             twig = bend(along(branch, 0.51), reach * 0.34, height * rng.uniform(0.06, 0.12),
                         dart, 0.07, count=3)
             self.tube(twig, taper(branch_r * 0.48, len(twig), tip=0.002), 4)
-            self.spray(twig[-1], dart, s * 0.72, density=0.65)
-        self.spray(pts[-1], heading, spread * 0.49, density=0.85)
+            self.spray(twig[-1], dart, s * 0.79, density=0.72)
+            if 0 < j < levels - 1 and j % 2:
+                # Inner foliage joins the outer sprays without making a solid wall.
+                point = along(branch, 0.31) + UP * (s * 0.36)
+                self.spray(point, radial(angle + 1.6), s * 0.68, density=0.48)
+        self.spray(pts[-1], heading, spread * 0.53, density=0.90)
 
     def build(self, variant, h, radius, width):
         for i in range(5):
@@ -322,7 +325,7 @@ def local_records(collection):
 
 def validate(name, records, height):
     pos = np.concatenate([r["pos"] for r in records]).reshape(-1, 3, 3)
-    assert 4000 < len(pos) < 18000, (name, len(pos))
+    assert 4000 < len(pos) < 22000, (name, len(pos))
     assert np.isfinite(pos).all()
     crosses = np.cross(pos[:, 1] - pos[:, 0], pos[:, 2] - pos[:, 0])
     assert np.min(np.linalg.norm(crosses, axis=1)) > 1e-8, f"{name}: degenerate triangle"
