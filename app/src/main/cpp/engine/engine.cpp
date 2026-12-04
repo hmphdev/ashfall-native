@@ -38,6 +38,17 @@ const float kFullLod = 40.f;
 const float kFullKeep = 52.f;
 const float kNearLod = 80.f;
 const float kNearKeep = 100.f;
+constexpr float kPlayableRadius = kChunk;
+constexpr float kPlayableFullRadius = 30.f;
+constexpr float kCollisionRadius = 4.f;
+
+float chunkDistanceSq(float x, float z, int cx, int cz) {
+    const float dx = std::max({cx * kChunk - x, 0.f, x - (cx + 1) * kChunk});
+    const float dz = std::max({cz * kChunk - z, 0.f, z - (cz + 1) * kChunk});
+    return dx * dx + dz * dz;
+}
+
+float chunkDistance(float x, float z, int cx, int cz) { return std::sqrt(chunkDistanceSq(x, z, cx, cz)); }
 
 // Background builders run below the GL thread. On Linux/Android nice is per thread. With four
 // chunk builders and the grass thread at the same priority as rendering, a 4-8 core phone hands
@@ -160,7 +171,10 @@ std::shared_ptr<const WorldGen> Engine::gen() const {
 
 void Engine::setSeed(uint32_t seed) {
     if (!seed) seed = 1;
+    if (seed_.load() == seed) return;  // activity recreation keeps the native world
+    const auto start = std::chrono::steady_clock::now();
     auto g = std::make_shared<const WorldGen>(seed);
+    ASH_LOGI("seed setup in %.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     std::lock_guard<std::mutex> stateLock(worldStateMutex_);
     {
         std::lock_guard<std::mutex> lock(genMutex_);
@@ -198,13 +212,12 @@ void Engine::worker() {
             std::unique_lock<std::mutex> lock(jobMutex_);
             jobCv_.wait(lock, [&] { return quit_.load() || !jobs_.empty(); });
             if (quit_.load()) return;
-            // nearest first
+            // Rank by chunk bounds, not centre, so nearby collision geometry comes first.
             const float fx = focusX_.load(), fz = focusZ_.load();
             size_t best = 0;
             float bd = 1e18f;
             for (size_t i = 0; i < jobs_.size(); ++i) {
-                float dx = (jobs_[i].cx + 0.5f) * kChunk - fx, dz = (jobs_[i].cz + 0.5f) * kChunk - fz;
-                float d = dx * dx + dz * dz - (jobs_[i].lod != World::CHUNK_FAR ? 2e4f : 0.f);
+                float d = chunkDistanceSq(fx, fz, jobs_[i].cx, jobs_[i].cz);
                 if (d < bd) { bd = d; best = i; }
             }
             job = jobs_[best];
@@ -255,6 +268,7 @@ void Engine::stream(bool all) {
         beaconPos_.y = g->height(beaconPos_.x, beaconPos_.z);
     }
     if (spawnPending_.exchange(false)) {
+        visibleHazeEnd_ = 0.f;
         std::lock_guard<std::mutex> lock(poseMutex_);
         if (!posePending_) {
             float yaw = 0;
@@ -273,6 +287,7 @@ void Engine::stream(bool all) {
             player_.yaw = pendingPose_[2];
             player_.vx = player_.vz = 0;
             posePending_ = false;
+            visibleHazeEnd_ = 0.f;
             placeTimer_ = gatherTimer_ = 0;
             flags_.fetch_and(~STATE_READY);  // the veil stays up until the ground here is in
             camPos_ = {player_.x, g->height(player_.x, player_.z) + kEye, player_.z};
@@ -283,11 +298,8 @@ void Engine::stream(bool all) {
     focusX_.store(px);
     focusZ_.store(pz);
     const int pcx = (int)std::floor(px / kChunk), pcz = (int)std::floor(pz / kChunk);
-    auto boxDist = [&](int cx, int cz) {
-        float dx = std::max({cx * kChunk - px, 0.f, px - (cx + 1) * kChunk});
-        float dz = std::max({cz * kChunk - pz, 0.f, pz - (cz + 1) * kChunk});
-        return std::hypot(dx, dz);
-    };
+    auto boxDist = [&](int cx, int cz) { return chunkDistance(px, pz, cx, cz); };
+    const bool arriving = !sync_ && !(flags_.load() & STATE_READY);
     // drop what's out of range
     bool nearChanged = false;
     for (auto it = chunks_.begin(); it != chunks_.end();) {
@@ -299,50 +311,60 @@ void Engine::stream(bool all) {
             ++it;
         }
     }
-    // ask for what's missing (or at the wrong detail)
+    // Ask for playable ground first. Drop queued work that's no longer needed (for example,
+    // from the old location after fast travel); in-flight jobs can finish and be discarded.
+    for (auto it = pending_.begin(); it != pending_.end();) {
+        const int cx = (int32_t)((uint64_t)it->first >> 32), cz = (int32_t)it->first;
+        if (std::max(std::abs(cx - pcx), std::abs(cz - pcz)) > kRing || (arriving && boxDist(cx, cz) > kPlayableRadius))
+            it = pending_.erase(it);
+        else ++it;
+    }
     std::vector<Job> want;
     const uint32_t gid = genId_.load();
     for (int dz = -kRing; dz <= kRing; ++dz)
         for (int dx = -kRing; dx <= kRing; ++dx) {
             const int cx = pcx + dx, cz = pcz + dz;
             const float d = boxDist(cx, cz);
-            auto it = chunks_.find(key(cx, cz));
+            if (arriving && d > kPlayableRadius) continue;
+            const int64_t k = key(cx, cz);
+            auto it = chunks_.find(k);
             int lod = d < kFullLod ? World::CHUNK_FULL : d < kNearLod ? World::CHUNK_MID : World::CHUNK_FAR;
             if (it != chunks_.end()) {
                 const int have = it->second.w->detail;
                 if (have == World::CHUNK_FULL && d < kFullKeep) lod = World::CHUNK_FULL;
                 else if (have != World::CHUNK_FAR && lod == World::CHUNK_FAR && d < kNearKeep) lod = World::CHUNK_MID;
-                if (have == lod) continue;
+                if (have == lod) {
+                    pending_.erase(k);  // cancel an unneeded LOD change if we moved back
+                    continue;
+                }
             }
-            auto p = pending_.find(key(cx, cz));
+            auto p = pending_.find(k);
             if (p != pending_.end() && p->second == lod) continue;
-            pending_[key(cx, cz)] = lod;
+            pending_[k] = lod;
             want.push_back({cx, cz, lod, gid});
         }
-    if (!want.empty()) {
-        if (sync_) {
-            for (const Job& j : want) {
-                auto w = std::make_unique<World>();
-                w->build(*g, j.cx, j.cz, j.lod, textures_, meshes_);
-                std::lock_guard<std::mutex> lock(jobMutex_);
-                done_.push_back({j, std::move(w)});
-            }
-        } else {
-            std::lock_guard<std::mutex> lock(jobMutex_);
-            for (const Job& j : want) {
-                // replace an older request for the same chunk
-                jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), [&](const Job& o) { return o.cx == j.cx && o.cz == j.cz; }),
-                            jobs_.end());
-                jobs_.push_back(j);
-            }
-            jobCv_.notify_all();  // several builders share this queue
+    // Take finished chunks: a few per frame (uploads cost a few ms each), all while loading.
+    std::vector<std::pair<Job, std::unique_ptr<World>>> got;
+    if (sync_) {
+        for (const Job& j : want) {
+            auto w = std::make_unique<World>();
+            w->build(*g, j.cx, j.cz, j.lod, textures_, meshes_);
+            got.push_back({j, std::move(w)});
         }
     }
-    // take finished chunks: a few per frame (uploads cost a few ms each), all of them when asked
-    std::vector<std::pair<Job, std::unique_ptr<World>>> got;
     {
         std::lock_guard<std::mutex> lock(jobMutex_);
-        size_t n = all || sync_ ? done_.size() : std::min<size_t>(done_.size(), 2);
+        auto obsolete = [&](const Job& j) {
+            auto p = pending_.find(key(j.cx, j.cz));
+            return j.gen != gid || p == pending_.end() || p->second != j.lod;
+        };
+        jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), obsolete), jobs_.end());
+        if (!sync_ && !want.empty()) {
+            jobs_.insert(jobs_.end(), want.begin(), want.end());
+            jobCv_.notify_all();
+        }
+        done_.erase(std::remove_if(done_.begin(), done_.end(), [&](const auto& entry) { return obsolete(entry.first); }), done_.end());
+        size_t n = all || arriving || sync_ ? done_.size() : std::min<size_t>(done_.size(), 2);
         // nearest first
         std::sort(done_.begin(), done_.end(), [&](const auto& a, const auto& b) {
             return boxDist(a.first.cx, a.first.cz) < boxDist(b.first.cx, b.first.cz);
@@ -399,22 +421,40 @@ void Engine::stream(bool all) {
         nearRequest_ = true;
         nearCv_.notify_one();
     }
-    if (groundReady()) flags_.fetch_or(STATE_READY);
+    updateGroundCoverage();
 }
 
-bool Engine::groundReady() const {
+void Engine::updateGroundCoverage() {
     const float px = player_.x, pz = player_.z;
     const int pcx = (int)std::floor(px / kChunk), pcz = (int)std::floor(pz / kChunk);
+    float radius = kRing * kChunk;
+    bool playable = true;
     for (int dz = -kRing; dz <= kRing; ++dz)
         for (int dx = -kRing; dx <= kRing; ++dx) {
             const int cx = pcx + dx, cz = pcz + dz;
-            float bx = std::max({cx * kChunk - px, 0.f, px - (cx + 1) * kChunk});
-            float bz = std::max({cz * kChunk - pz, 0.f, pz - (cz + 1) * kChunk});
-            float d = std::hypot(bx, bz);
-            if (d > 130.f) continue;
-            auto it = chunks_.find(key(cx, cz));
-            if (it == chunks_.end() || !it->second.uploaded) return false;
-            if (d < 30.f && it->second.w->detail != World::CHUNK_FULL) return false;
+            const auto it = chunks_.find(key(cx, cz));
+            if (it == chunks_.end() || !it->second.uploaded) {
+                radius = std::min(radius, chunkDistance(px, pz, cx, cz));
+            } else if (it->second.w->detail != World::CHUNK_FULL && chunkDistance(px, pz, cx, cz) < kPlayableFullRadius) {
+                playable = false;
+            }
+        }
+    loadedRadius_ = radius;
+    if (playable && radius > kPlayableRadius && !(flags_.load() & STATE_READY)) {
+        // A travel request can arrive while we're uploading the previous location's chunks.
+        std::lock_guard<std::mutex> lock(poseMutex_);
+        if (!posePending_) flags_.fetch_or(STATE_READY);
+    }
+}
+
+bool Engine::collisionGroundReady(float x, float z) const {
+    const int minX = (int)std::floor((x - kCollisionRadius) / kChunk), maxX = (int)std::floor((x + kCollisionRadius) / kChunk);
+    const int minZ = (int)std::floor((z - kCollisionRadius) / kChunk), maxZ = (int)std::floor((z + kCollisionRadius) / kChunk);
+    for (int cz = minZ; cz <= maxZ; ++cz)
+        for (int cx = minX; cx <= maxX; ++cx) {
+            if (chunkDistance(x, z, cx, cz) > kCollisionRadius) continue;
+            const auto it = chunks_.find(key(cx, cz));
+            if (it == chunks_.end() || !it->second.uploaded || it->second.w->detail != World::CHUNK_FULL) return false;
         }
     return true;
 }
@@ -457,6 +497,7 @@ void Engine::preload() {
 
 bool Engine::finishGlInit() {
     if (!assetsOk_.load()) return false;
+    const auto start = std::chrono::steady_clock::now();
     audio_.start();
     int level = quality_.load();
     gfxApplied_ = gfxGen_.load();
@@ -490,6 +531,7 @@ bool Engine::finishGlInit() {
         glGetIntegerv(GL_SAMPLES, &samples);
         glInfo_ = "gpu: " + str(GL_RENDERER) + "\ngl: " + str(GL_VERSION) + "\nsurface msaa: " + std::to_string(samples);
     }
+    ASH_LOGI("renderer ready in %.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     return true;
 }
 
@@ -539,7 +581,14 @@ std::string Engine::info() {
 
 void Engine::onDrawFrame() {
     if (!glReady_) {
-        if (!assetsReady_.load() || !finishGlInit()) return;
+        if (!assetsReady_.load() || !assetsOk_.load()) return;
+        // Kick off the first chunks before the GL thread compiles shaders and uploads textures.
+        // On a context rebuild, finishGlInit reuploads the existing chunks instead.
+        if (!sync_ && !firstFrame_) {
+            std::lock_guard<std::mutex> stateLock(worldStateMutex_);
+            stream(true);
+        }
+        if (!finishGlInit()) return;
     }
     auto now = std::chrono::steady_clock::now();
     float raw = haveLast_ ? std::chrono::duration<float>(now - last_).count() : 1.f / 60.f;
@@ -553,12 +602,12 @@ void Engine::onDrawFrame() {
         gfxApplied_ = gen;
         renderer_.setQuality(currentQuality());
     }
-    const bool wasReady = flags_.load() & STATE_READY;
     auto ms = [](std::chrono::steady_clock::time_point a) {
         return std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - a).count();
     };
     auto t0 = std::chrono::steady_clock::now();
     std::lock_guard<std::mutex> stateLock(worldStateMutex_);
+    const bool wasReady = flags_.load() & STATE_READY;
     stream(!wasReady);
     msStream_ = msStream_ * 0.9f + ms(t0) * 0.1f;
     if (!wasReady && (flags_.load() & STATE_READY) && !readyLogged_) {
@@ -891,14 +940,13 @@ void Engine::updateMount(float dt) {
         player_.vx = player_.vz = 0;
         stamina_ = 1.f;
         winded_ = false;
-    } else if ((req == 2 || (req == 3 && riding_)) && riding_) {
+    } else if ((req == 2 || req == 3) && riding_) {
         riding_ = false;
-        // step off on the left side rather than dropping straight through the horse
-        Vec3 rgt{std::cos(player_.yaw), 0, -std::sin(player_.yaw)};
-        player_.x = mountPos_.x - rgt.x * 1.7f;
-        player_.z = mountPos_.z - rgt.z * 1.7f;
+        // Step off on the left if the collision geometry there has streamed in.
+        const float x = mountPos_.x - std::cos(player_.yaw) * 1.7f;
+        const float z = mountPos_.z + std::sin(player_.yaw) * 1.7f;
+        if (collisionGroundReady(x, z)) { player_.x = x; player_.z = z; }
         player_.vx = player_.vz = 0;
-        flags_.fetch_and(~(0));  // no-op: the next stream() sees the new position
     }
     if (!mountAlive_ && probe_.gen) {
         Vec3 fwd{-std::sin(player_.yaw), 0, -std::cos(player_.yaw)};
@@ -976,6 +1024,13 @@ void Engine::updatePlayer(float dt) {
     const float px0 = player_.x, pz0 = player_.z;
     player_.x += player_.vx * dt;
     player_.z += player_.vz * dt;
+    // Keep looking and rendering if a fast rider catches the streaming frontier, but
+    // don't step into a chunk before its full-detail collision geometry is available.
+    if ((player_.x != px0 || player_.z != pz0) && !collisionGroundReady(player_.x, player_.z)) {
+        player_.x = px0;
+        player_.z = pz0;
+        player_.vx = player_.vz = 0.f;
+    }
     // too steep to climb (cliffs, mountain faces): slide back
     {
         float h0 = g->height(px0, pz0), h1 = g->height(player_.x, player_.z);
@@ -995,7 +1050,7 @@ void Engine::updatePlayer(float dt) {
     if (moving) walkPhase_ += speed * dt * (PI / kWalkStride) * (1.f - 0.5f * swim_);
 
     // colliders of the chunks around you
-    forNear(4.f, [&](const World& w) {
+    forNear(kCollisionRadius, [&](const World& w) {
         for (const auto& c : w.boxes) {
             const float pad = 0.34f;
             if (player_.x > c.minX - pad && player_.x < c.maxX + pad && player_.z > c.minZ - pad && player_.z < c.maxZ + pad) {
@@ -1026,6 +1081,11 @@ void Engine::updatePlayer(float dt) {
             }
         }
     });
+    if ((player_.x != px0 || player_.z != pz0) && !collisionGroundReady(player_.x, player_.z)) {
+        player_.x = px0;
+        player_.z = pz0;
+        player_.vx = player_.vz = 0.f;
+    }
 
     float bob = moving ? std::sin(walkPhase_) * 0.026f * std::min(speed / kWalkSpeed, 1.6f) : std::sin(time_ * 1.35f) * 0.005f;
     if (swim_ > 0.5f) bob = std::sin(time_ * 1.6f) * 0.05f;  // bobbing in the water
@@ -2913,6 +2973,13 @@ FrameParams Engine::frameParams() {
     f.camUp = {f.view.m[1], f.view.m[5], f.view.m[9]};
     f.time = time_;
     f.atmos = atmos_;
+    // Hide the closest unfinished edge, with a margin for movement since streaming.
+    // Let the view open gradually, including while paused (the world still streams).
+    const float hazeLimit = std::max(2.f, std::min(f.atmos.hazeEnd, loadedRadius_ - 3.f));
+    if (sync_ || visibleHazeEnd_ <= 0.f || visibleHazeEnd_ > hazeLimit) visibleHazeEnd_ = hazeLimit;
+    else visibleHazeEnd_ = std::min(hazeLimit, visibleHazeEnd_ + 1.5f);
+    f.atmos.hazeEnd = visibleHazeEnd_;
+    f.atmos.hazeStart = std::min(f.atmos.hazeStart, visibleHazeEnd_ * (atmos_.hazeStart / atmos_.hazeEnd));
     for (int i = 0; i < 2; ++i) {
         if (i >= (int)lights_.size()) continue;
         const auto& l = lights_[i];

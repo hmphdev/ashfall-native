@@ -80,6 +80,10 @@ jobs:
         run: |
           mkdir -p out
           ASH_ASSETS=app/src/main/assets ASH_WORLDTEST=1 build/headless/headless out
+      - name: async spawn and fast-travel smoke test
+        run: |
+          mkdir -p out
+          ASH_ASSETS=app/src/main/assets ASH_STREAMTEST=1 build/headless/headless out 320 200
       - name: soft-rig selftest
         run: |
           mkdir -p out

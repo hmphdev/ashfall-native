@@ -117,4 +117,4 @@ cmake --build build/headless
 ASH_ASSETS=app/src/main/assets build/headless/headless out/ 1280 600
 ```
 
-`ASH_BIOME=<index>` limits the shots to one biome, and `ASH_DEBUG_FLAGS=<bits>` applies the same perf probes as the in-game long-press. `ASH_TIME=<hours 0..24>` pins the world clock to photograph the day/night arc.
+`ASH_BIOME=<index>` limits the shots to one biome, and `ASH_DEBUG_FLAGS=<bits>` applies the same perf probes as the in-game long-press. `ASH_TIME=<hours 0..24>` pins the world clock to photograph the day/night arc. `ASH_STREAMTEST=1` checks async spawn and fast travel through the normal render loop and prints time to play for each.

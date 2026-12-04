@@ -1052,8 +1052,47 @@ int main(int argc, char** argv) {
     engine.onSurfaceChanged(W, H);
 
     const uint32_t seed = std::getenv("ASH_SEED") ? (uint32_t)std::atoll(std::getenv("ASH_SEED")) : 20251029u;
-    engine.setSynchronous(true);
+    const bool streamTest = std::getenv("ASH_STREAMTEST") != nullptr;
+    engine.setSynchronous(!streamTest);
     engine.setSeed(seed);
+    if (streamTest) {
+        using Clock = std::chrono::steady_clock;
+        auto waitForGround = [&](const char* stage) {
+            auto begin = Clock::now();
+            while (!(engine.stateFlags() & ash::STATE_READY)) {
+                if (Clock::now() - begin > std::chrono::seconds(25)) {
+                    std::fprintf(stderr, "%s: timed out waiting on ground\n", stage);
+                    return false;
+                }
+                engine.onDrawFrame();
+                if (!(engine.stateFlags() & ash::STATE_READY)) std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            }
+            std::printf("%s: playable after %.0f ms\n%s\n", stage,
+                        std::chrono::duration<double, std::milli>(Clock::now() - begin).count(), engine.info().c_str());
+            return true;
+        };
+        if (!waitForGround("spawn")) return 1;
+        float spawnPose[3], arrived[3];
+        engine.pose(spawnPose);
+        // Travel across chunk corners while the original ring is still streaming. Hold input
+        // to exercise the same loading/movement gates as the in-game render loop.
+        const float x = (std::floor(spawnPose[0] / ash::kChunk) + 12.f) * ash::kChunk - 0.25f;
+        const float z = (std::floor(spawnPose[1] / ash::kChunk) - 12.f) * ash::kChunk + 0.25f;
+        engine.setMove(0, 1);
+        engine.restorePose(x, z, 0.f);
+        if (engine.stateFlags() & ash::STATE_READY) {
+            std::fprintf(stderr, "travel didn't clear readiness\n");
+            return 1;
+        }
+        if (!waitForGround("fast travel")) return 1;
+        engine.pose(arrived);
+        if (!(std::hypot(arrived[0] - x, arrived[1] - z) < 4.f)) {
+            std::fprintf(stderr, "ready at the wrong travel destination\n");
+            return 1;
+        }
+        std::puts("ASH_STREAMTEST passed");
+        return 0;
+    }
     ash::WorldGen gen(seed);  // the same world, for finding places to point the camera at
     float yaw0 = 0;
     const ash::Vec3 spawn = gen.spawn(&yaw0);

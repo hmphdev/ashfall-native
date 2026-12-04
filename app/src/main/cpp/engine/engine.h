@@ -172,11 +172,14 @@ private:
     // ---- streaming ----
     struct Job { int cx, cz, lod; uint32_t gen; };
     struct Loaded { std::unique_ptr<World> w; bool uploaded = false; };
-    static int64_t key(int cx, int cz) { return ((int64_t)cx << 32) ^ (uint32_t)cz; }
+    static int64_t key(int cx, int cz) { return (int64_t)cx * (int64_t{1} << 32) + (uint32_t)cz; }
     void stream(bool all);              // ask for missing chunks, take finished ones, drop far ones
     void worker();
     void resetWorld();                  // GL thread: drops every chunk (new seed)
-    bool groundReady() const;           // the chunks around the player are in
+    void updateGroundCoverage();        // mark the arrival playable and track the nearest unloaded ground
+    bool collisionGroundReady(float x, float z) const;
+    float loadedRadius_ = 0.f;          // distance to the nearest missing chunk
+    float visibleHazeEnd_ = 0.f;        // eases outward as the horizon streams in
     std::shared_ptr<const WorldGen> gen() const;
     template <class F> void forNear(float radius, F&& f) const;  // loaded near chunks around the player
     std::unordered_map<int64_t, Loaded> chunks_;     // GL thread

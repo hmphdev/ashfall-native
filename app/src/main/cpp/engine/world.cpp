@@ -39,10 +39,9 @@ static float clusterDensity(const ScatterRule& r, float x, float z) {
     return t * t * (3.f - 2.f * t);
 }
 
-// Meadow grass hue (PLAINS "grass_l" only): lime by default, turning gold / orange / red where the
-// autumn groves stand, like the MegaKit preview. The warm field is the autumn trees' own cluster noise
-// (clusterScale 0.03, bias ~0.5), broken into patches by a finer noise.
-// Returns a multiplier for the blade's vertex colour (lime tip ~ (168,235,41)).
+// Meadow palette shared by the plains turf and blades: lime by default, warmer around autumn
+// groves. The warm field is the trees' own cluster noise, broken into patches by a finer noise.
+// Jitter varies individual blades; the terrain passes 0.5 for a continuous colour field.
 static Vec3 meadowHue(float x, float z, float jitter) {
     const float cl = fbm(x * 0.03f + 11.f, z * 0.03f - 4.f);
     float warm = clampf((cl - 0.47f) / 0.05f, 0.f, 1.f);
@@ -1010,6 +1009,7 @@ void World::makeTrails(BuildContext& c) {
 
 void World::makeTerrain(BuildContext& c) {
     const auto& all = biomes();
+    const int plains = biomeIndex("plains");
     // Is there a trail anywhere this chunk's ground could show? A worn vertex is at most half a
     // diagonal (45.3 m) plus the wear band from the chunk centre, so an edge whose centreline stays
     // beyond that reach cannot wear anything here - and the per-vertex distance queries are skipped
@@ -1095,6 +1095,11 @@ void World::makeTerrain(BuildContext& c) {
                 float s = smoothstep(b.blendBias - 0.2f, b.blendBias + 0.2f, nb);
                 s = std::max(s, smoothstep(b.rockLo, b.rockHi, h - g.base));
                 if (b.slopeRock > 0) s = std::max(s, smoothstep(b.slopeRock, b.slopeRock + 0.25f, slope));
+                if (g.mix.id[k] == plains && wearD[v] < bandHi) {
+                    // Count worn dirt before ranking the layers so a grassy chunk can still
+                    // show a trail even when it has no other bare patches.
+                    s = lerpf(s, 1.f, 1.f - smoothstep(bandLo, bandHi, wearD[v]));
+                }
                 float cap = 0;
                 if (!b.cap.empty()) {
                     float cn = (fbm(x * 0.06 + 17, z * 0.06 - 5) - 0.5f) * 6.f;
@@ -1105,7 +1110,13 @@ void World::makeTerrain(BuildContext& c) {
                 add(v, lb, w * s * (1 - cap), b.tileB);
                 if (cap > 0) add(v, c.tex.find(b.cap), w * cap, 3.2f);
                 if (!b.glow.empty() && w > 0.01f) { glowLayerId = la; glowStr = b.glowStrength; glowCol = b.glowColor; glowLayer = std::max(0, c.tex.find(b.glow)); }
-                tint = tint + lerp(b.tintA, b.tintB, s) * w;
+                Vec3 turfTint = b.tintA;
+                if (g.mix.id[k] == plains && s < 1.f) {
+                    // Carry the grass palette past its draw distance without adding any blades
+                    // or shader samples. Muted patches keep the bright blade tips readable.
+                    turfTint = turfTint * lerp(Vec3{1, 1, 1}, meadowHue(x, z, 0.5f), 0.55f);
+                }
+                tint = tint + lerp(turfTint, b.tintB, s) * w;
             }
             float big = fbm(x * 0.02 + 40, z * 0.02 - 40);
             tint = tint * lerpf(0.86f, 1.1f, big);
@@ -1157,7 +1168,7 @@ void World::makeTerrain(BuildContext& c) {
                 if (d < bandHi) {
                     const float w = 1.f - smoothstep(bandLo, bandHi, d);
                     const Ground& gr = grd[v];
-                    if (gr.mix.n > 0) {
+                    if (gr.mix.n > 0 && gr.mix.id[0] != plains) {  // plains wear was baked before ranking
                         const int gb = gbLayer[gr.mix.id[0]];
                         int s = -1;  // groundB absent from L4 (or already the base): nothing to shift
                         if (gb >= 0 && gb != L4[0])
