@@ -93,13 +93,13 @@ def _crown_pt(dirv, shell):
 
 def _crown_norm(p):
     """Outward crown-normal direction at point p (elementwise ellipsoid normal)."""
-    n = Vector((p.x - CROWN_C.x) / CROWN_R.x, (p.y - CROWN_C.y) / CROWN_R.y, (p.z - CROWN_C.z) / CROWN_R.z)
+    n = Vector(((p.x - CROWN_C.x) / CROWN_R.x, (p.y - CROWN_C.y) / CROWN_R.y, (p.z - CROWN_C.z) / CROWN_R.z))
     return n.normalized() if n.length > 1e-5 else Vector((0.0, 0.0, 1.0))
 
 
 def _crown_rad(p):
     """0 at crown centre, 1 on the crown shell."""
-    n = Vector((p.x - CROWN_C.x) / CROWN_R.x, (p.y - CROWN_C.y) / CROWN_R.y, (p.z - CROWN_C.z) / CROWN_R.z)
+    n = Vector(((p.x - CROWN_C.x) / CROWN_R.x, (p.y - CROWN_C.y) / CROWN_R.y, (p.z - CROWN_C.z) / CROWN_R.z))
     return n.length
 
 
