@@ -83,7 +83,7 @@ layout(location = 2) in vec4 aColor;
 uniform mat4 uVP, uModel;
 uniform mat3 uNormal;
 uniform vec3 uCam, uSunDir, uSun, uAmbient;
-uniform vec2 uCue; // first-person, peril pulse
+uniform highp vec2 uCue; // first-person, peril pulse
 out mediump vec3 vColor;
 out highp float vDist;
 void main() {
@@ -107,12 +107,17 @@ constexpr char kSwordFS[] = R"(#version 300 es
 precision mediump float;
 in mediump vec3 vColor;
 in highp float vDist;
-uniform highp vec2 uFogRange;
+uniform highp vec2 uFogRange, uCue;
 uniform vec3 uFogColor;
 out vec4 oColor;
 )";
 constexpr char kSwordFSBody[] = R"(
 void main() {
+    // Usually clear by framing alone; a fast swing can still sweep across the reticle.
+    if (uCue.x > 0.5) {
+        highp vec2 aim = (gl_FragCoord.xy - 0.5 / uInvRes) * uInvRes.y;
+        if (dot(aim, aim) < 0.013 * 0.013) discard;
+    }
     vec3 color = mix(vColor, uFogColor, smoothstep(uFogRange.x, uFogRange.y, vDist));
     oColor = vec4(finalizeColor(color), 1.0);
 }

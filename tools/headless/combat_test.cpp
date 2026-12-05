@@ -225,27 +225,16 @@ void staminaAndWindedGuard() {
     CHECK(near(exhausted.b.health, 1.f) && near(exhausted.b.posture, 1.f));
 }
 
-void simultaneousTrade() {
-    const auto light = attackFrames(Strike::Light).damage;
-    const auto perilous = attackFrames(Strike::Perilous).damage;
-    for (bool aPerilous : {false, true}) {
+void simultaneousBladeContact() {
+    for (Strike overhead : {Strike::Heavy, Strike::Perilous}) {
         Duel duel(1.4f);
         setCombatPose(duel.b, {.22f, 0, -1.4f}, PI);
-        Duel control = duel;
-        beforeContact(control.a, aPerilous ? Strike::Heavy : Strike::Light);
-        beforeContact(control.b, aPerilous ? Strike::Light : Strike::Heavy);
-        CHECK(control.tick().cue == Cue::Clash);
-        CHECK(control.a.current_state == State::BladeLock && control.b.current_state == State::BladeLock);
-
-        beforeContact(duel.a, aPerilous ? Strike::Perilous : Strike::Light);
-        beforeContact(duel.b, aPerilous ? Strike::Light : Strike::Perilous);
-        // Perilous blades can't lock, even in the same geometry. Both measured hits apply
-        // despite the first hit moving its victim into Recovery before their hit is processed.
-        CHECK(duel.tick().cue == Cue::Hit);
-        CHECK(near(duel.a.health, 1.f - (aPerilous ? light : perilous)));
-        CHECK(near(duel.b.health, 1.f - (aPerilous ? perilous : light)));
-        CHECK(duel.a.hitThisSwing && duel.b.hitThisSwing);
-        CHECK(duel.a.current_state == State::Recovery && duel.b.current_state == State::Recovery);
+        beforeContact(duel.a);
+        beforeContact(duel.b, overhead);
+        // A perilous strike bypasses defense, but a live blade can still clash with it.
+        CHECK(duel.tick().cue == Cue::Clash);
+        CHECK(duel.a.current_state == State::BladeLock && duel.b.current_state == State::BladeLock);
+        CHECK(near(duel.a.health, 1.f) && near(duel.b.health, 1.f));
     }
 }
 
@@ -328,14 +317,43 @@ void wallGate() {
     CHECK(near(duel.b.health, 1.f) && near(duel.b.posture, 0.f) && !duel.a.hitThisSwing);
     CHECK(duel.tick().cue == Cue::Hit);  // Opening the path doesn't require a new swing.
 
+    Duel blocked(1.4f);
+    beforeContact(blocked.a);
+    beforeContact(blocked.b);
+    CHECK(blocked.tick({}, {}, false).cue == Cue::None);
+    CHECK(blocked.a.current_state == State::Active && blocked.b.current_state == State::Active);
+    CHECK(!blocked.a.hitThisSwing && !blocked.b.hitThisSwing);
+
     Duel locked = lockedDuel();
     CHECK(locked.tick(attack(), {}, false).cue == Cue::None);
     CHECK(locked.a.current_state == State::Recovery && locked.b.current_state == State::Recovery);
     CHECK(near(locked.a.posture, 0.f) && near(locked.b.posture, 0.f));
 }
 
+void meleeLockPacing() {
+    Duel duel = lockedDuel();
+    mind::Mind npc{};
+    mind::MeleeTactics tactics;
+    Rng rng(123);
+    int previousTap = 0;
+    for (int i = 1; i <= 55; ++i) {
+        const auto intent = mind::meleeThink(npc, tactics, duel.a, duel.b, rng);
+        if (intent.input.attack) {
+            const int gap = i - previousTap;
+            CHECK(previousTap == 0 ? gap >= 9 && gap <= 13 : gap >= 15 && gap <= 20);
+            previousTap = i;
+        }
+        CHECK(duel.tick(intent.input, intent.input).cue == Cue::None);
+        CHECK(duel.a.mash == duel.b.mash);
+    }
+    CHECK(duel.a.mash >= 3 && duel.a.mash <= 4);
+    CHECK(duel.a.current_state == State::BladeLock && duel.b.current_state == State::BladeLock);
+}
+
 void meleeFeintTiming() {
-    for (bool late : {false, true}) {
+    for (int scenario = 0; scenario < 3; ++scenario) {
+        const bool late = scenario == 1;
+        const bool tookBait = scenario < 2;
         Duel duel;
         mind::Mind npc{};
         mind::MeleeTactics tactics;
@@ -345,11 +363,16 @@ void meleeFeintTiming() {
         tactics.feintAt = spec.windup - 5;
         advanceCombat(duel.a, attack(Strike::Heavy));
         for (int i = 0; i < tactics.feintAt + static_cast<int>(late); ++i) advanceCombat(duel.a, {});
+        if (tookBait) {
+            duel.b.current_state = State::Parrying;
+            tactics.feintParryFrames = 4;  // four prior ticks of visible commitment
+        }
         const auto intent = mind::meleeThink(npc, tactics, duel.a, duel.b, rng);
-        CHECK(intent.input.feint == !late && intent.input.dodge == !late);
+        const bool cancels = tookBait && !late;
+        CHECK(intent.input.feint == cancels && intent.input.dodge == cancels);
         CHECK(duel.tick(intent.input).cue == Cue::None);
-        if (late) {
-            CHECK(duel.a.current_state == State::WindingUp && duel.a.frame == spec.windup - 3);
+        if (!cancels) {
+            CHECK(duel.a.current_state == State::WindingUp && duel.a.frame == spec.windup - (late ? 3 : 4));
         } else {
             CHECK(duel.a.current_state == State::Dodging && duel.a.frame == 0);
             CHECK(near(duel.a.stamina, 1.f - spec.stamina - .24f));
@@ -366,10 +389,11 @@ int main() {
     perilousBypassesDefense();
     sweptContact();
     staminaAndWindedGuard();
-    simultaneousTrade();
+    simultaneousBladeContact();
     fairBladeLocks();
     dodgeWindow();
     wallGate();
+    meleeLockPacing();
     meleeFeintTiming();
     std::cout << "Combat tests passed\n";
 }
