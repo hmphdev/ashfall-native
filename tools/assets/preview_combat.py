@@ -20,17 +20,14 @@ from PIL import Image, ImageDraw  # noqa: E402
 
 import rig  # noqa: E402
 from anime import RECIPES, Generator  # noqa: E402
+from PIL import Image  # noqa: E402
 from preview_characters import render  # noqa: E402
 from preview_rig import pose_items  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 X, Y, Z = (1, 0, 0), (0, 1, 0), (0, 0, 1)
 
-SWORD_IMG = None  # flat grey
-
-
-def _flat():
-    return np.full((4, 4, 3), .62, np.float32)
+SWORD_IMG = Image.new('RGB', (4, 4), (150, 150, 155))  # flat steel grey
 
 
 def sword_items(base, tip, part_of=None):
@@ -58,7 +55,7 @@ def sword_items(base, tip, part_of=None):
         I.extend([a, 8 + a, 8 + b, a, 8 + b, b])
     UV = np.zeros((len(P), 2)) + .5
     part = np.full(len(P), 0 if part_of is None else part_of, np.uint8)
-    return [dict(P=P, N=N, UV=UV, I=np.array(I, np.uint32), img=_flat(),
+    return [dict(P=P, N=N, UV=UV, I=np.array(I, np.uint32), img=SWORD_IMG,
                  C=np.ones((len(P), 3)) * .8, outline=True, face=False, part=part)]
 
 
