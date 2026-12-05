@@ -13,11 +13,13 @@ Rig: `ear_L`, `ear_R` (parent head, pivot at the base) and `tail_0` (parent hips
 pivots at the joints, swing 0.8, the same chain contract as the cloth.
 """
 import math
+from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
 import rig
-from anime import hex2, tube
+from anime import hex2
 
 EAR_H, EAR_W, EAR_T = 0.10, 0.074, 0.02  # height, base width, thickness at the base (metres)
 
@@ -169,7 +171,7 @@ def add(out, r, head_c, fur_layer, hair_layers):
             ears.append((o, up, f, s))
         part_hair(out, ears, hs, hair_layers, n_hair)
     if r.get("tail"):
-        tail(out, r, fur, tip, lname, limg)
+        tail(out, r, fur, tip)
 
 
 def part_hair(out, ears, hs, hair_layers, n_items):
@@ -208,91 +210,40 @@ def part_hair(out, ears, hs, hair_layers, n_items):
         print(f"    parted {moved} hair vertices around the ears")
 
 
-def tail(out, r, fur, tip, lname, limg):
-    """A fluffy tail from the lower back, back then curving up, in shingled fur locks with a brush at the tip;
-    8 chain bones. The tail rides the shared `fur` layer (fine strands along V, clumped lobes, a grooved
-    normal) so it catches the toon light like fur instead of a flat vertex-coloured pipe: colour still comes
-    from the vertices (fur, tabby rings, darker tip, lighter lock tips and darker lock roots), the texture
-    supplies the strand structure and the shingled tufts break the silhouette."""
-    L = float(r["tail"])
-    pts_body = out.body_ref[0].data
-    hips = out.pivots[rig.PART["hips"]]
-    # above the skirt's waistband when there is one, so the tail never starts inside the cloth
-    y0 = hips[1] + (0.1 if r.get("skirt") else 0.05)
-    band = pts_body[(np.abs(pts_body[:, 0]) < 0.03) & (np.abs(pts_body[:, 1] - y0) < 0.015)]
-    back = band[:, 2].min()
-    n = 43  # 42 ring gaps: a joint every 5 rings is 8 bones over the first 40
-    s = np.linspace(0, 1, n)
-    # heading: out of the back and level, lifting into a soft upcurl by the tip (the plush brush of the
-    # reference), matching the engine's neutral shape (tail.cpp kShapes[0]) so the sim holds the tail
-    # near the pose it was sculpted in
-    ang = np.radians(-4 + 38 * s ** 1.3)
-    step = L / (n - 1)
-    pts = [np.array([0.0, y0, back + 0.022])]  # the root ring 2 cm inside the body
-    for k in range(1, n):
-        a = (ang[k] + ang[k - 1]) / 2
-        pts.append(pts[-1] + step * np.array([0.0, math.sin(a), -math.cos(a)]))
-    pts = np.array(pts)
-    pts[:, 0] += 0.035 * np.sin(np.pi * s) * s * r.get("tail_sway", 1.0)  # a lazy S to one side
-    # plush, like the reference (Raphtalia): thick the whole way and swelling into a rounded brush —
-    # not a housecat rope tapering to a whisker, which reads as stringy at 2-5 m. Pinched where it
-    # leaves the back, near-constant ~5 cm along the body, the brush swelling to ~7.5 cm so the
-    # silhouette holds at gameplay distance, coming to a soft point.
-    rad = 0.050 * (0.78 + 0.22 * np.clip(s / 0.15, 0, 1) ** 0.7)
-    brush = np.exp(-((s - 0.82) / 0.15) ** 2)
-    rad = rad * (1 + 0.5 * brush) * np.clip((1 - s) / 0.10, 0, 1) ** 0.45
-    rad[-1] = 0.003  # closed tip
-    segs = 16
-    P, N, UV, I = tube(pts, list(rad), segs)
-    ring = np.repeat(np.arange(n), segs + 1)
-    # fur locks: shingled tufts along the tail (each swells towards its tip, then the next starts under it),
-    # split round the tail into clumps that shift from lock to lock, so the outline reads as fur, not a pipe
-    locks = 12
-    lk = s * locks
-    t = lk - np.floor(lk)
-    th = np.tile(np.arange(segs + 1) / segs * 2 * math.pi, n)
-    clump = 0.5 + 0.5 * np.cos(5 * th + (np.floor(lk) * 2.3)[ring])
-    # plush rather than spiky: the shingles are a soft nap (low, round lobes) — the reference tail is a
-    # smooth brush, the locks break the silhouette only a little
-    fluff = (0.04 + 0.20 * clump ** 3) * (t ** 1.5)[ring]
-    fluff *= (np.clip(s / 0.12, 0, 1) * np.clip((1 - s) / 0.08, 0, 1))[ring]  # smooth root, closed tip
-    P = P + N * (rad[ring] * fluff)[:, None]
-    # normals from the surface, so the shingles catch the light (the seam column shares its twin's)
-    tri = I.reshape(-1, 3)
-    fn = np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]])
-    acc = np.zeros_like(P)
-    for k in range(3):
-        np.add.at(acc, tri[:, k], fn)
-    col_k = np.arange(len(P)) % (segs + 1)
-    seam = col_k == segs
-    acc[seam] += acc[np.nonzero(seam)[0] - segs]
-    acc[np.nonzero(seam)[0] - segs] = acc[seam]
-    Nn = acc / np.maximum(np.linalg.norm(acc, axis=1, keepdims=True), 1e-9)
-    Nn = np.where((Nn * N).sum(1, keepdims=True) > 0, Nn, N)  # the closed tip: keep the tube's
-    # colour: fur, tabby rings, darker tip; lock tips lighter, lock roots darker
-    col = np.tile(fur, (n, 1))
-    if r.get("tabby"):
-        stripe = np.asarray(hex2(r["tabby"]), float)
-        band_k = (np.sin(s * math.pi * 2 * 4.5 - 1.2) > 0.35) & (s > 0.12)
-        col[band_k] = stripe
-    kt = np.clip((s - 0.8) / 0.12, 0, 1)[:, None]
-    col = col * (1 - kt) + tip * kt
-    # the shingles carry the read, so their contrast has to survive the fur's own darkness: on a pale
-    # coat a 0.90-1.32 swing is plenty, but a charcoal fur (#3a3a40, linear ~0.045) crushes both ends of
-    # the toon band to black and the locks vanish. Widen the range as the fur darkens instead.
-    lum = float(np.dot(fur, [0.2126, 0.7152, 0.0722]))
-    lo, hi = (0.90, 1.32) if lum > 0.5 else (0.72, 1.62)
-    col = np.clip(col[ring] * (lo + (hi - lo) * (fluff / 0.24))[:, None], 0, 1)
-    # rig: an 8-bone chain, tail_0 from the root, a joint every eighth of the length (the engine resamples it
-    # into a finer rope; the bones are what other tools and the static pose see)
-    joints = list(range(0, 40, 5))
-    ids = out.chain("tail", "hips", [pts[j] for j in joints], swing=0.8)
-    seg = np.searchsorted(joints, np.arange(n), side="right") - 1
-    part = np.array(ids)[seg][ring]
-    # u wraps the tail a few times so the clumps never line up into a stripe; v runs along it at ~1.6
-    # tiles per metre. At gameplay distance the tail is only ~5-10 px across, so ~26 strand bands down
-    # 0.6 m resolve as visible shingles, while the clumped lobes stay larger than a pixel (the 130
-    # strands of a finer scale all mip into one flat grey and read as nothing).
-    uv = np.stack([UV[:, 0] * 3.0, UV[:, 1] * 1.6], 1)
-    out.emit(P, Nn, uv, I, "fur", rig.white(), col, np.zeros(len(P)), True, part=part)
-    print(f"    tail {L:.2f} m from y {y0:.3f}, root z {back:.3f}")
+@lru_cache(maxsize=3)
+def _brush_asset(lod):
+    name = ('brush_tail', 'brush_tail_lod1', 'brush_tail_lod2')[lod]
+    with np.load(Path(__file__).with_name(name + '.npz'), allow_pickle=False) as mesh:
+        return tuple(mesh[k] for k in ('pos', 'normal', 'slot', 'bone', 'index', 'joints'))
+
+
+def brush_palette(fur, tip, tabby=None):
+    fur = np.asarray(fur)
+    # Two fields of colour only: carry the character's darker fur swatch along
+    # the back and leave the underside light. Ink comes from the silhouette pass.
+    coat = (np.asarray(hex2(tabby)) * .65 + np.asarray(tip) * .35 if tabby
+            else fur * .35 + np.asarray(tip) * .65)
+    belly = fur * .42 + np.array([1., .91, .79]) * .58
+    # Only the turned-under edges of raised locks use these shadow tints.
+    return np.array([coat, belly, coat * .79, belly * .85])
+
+
+def brush_mesh(fur, tip, tabby=None, lod=0):
+    """Fixed Blender geometry; recipes only customize its coat and size."""
+    p, n, slot, bone, index, joints = _brush_asset(lod)
+    colors = brush_palette(fur, tip, tabby)[slot]
+    # Planar projection across the coat, with strands running root to tip.
+    uv = np.column_stack(((p[:, 0] + p[:, 1]) * 5, -p[:, 2] * 1.6))
+    return p, n, uv, index, colors, bone, joints
+
+
+def tail(out, r, fur, tip):
+    p, n, uv, index, colors, bones, joints = brush_mesh(fur, tip, r.get('tabby'))
+    scale = float(r['tail']) / 0.60
+    skin = out.body_ref[0].data
+    y = out.pivots[rig.PART['hips']][1] + (0.1 if r.get('skirt') else 0.05)
+    band = skin[(np.abs(skin[:, 0]) < 0.03) & (np.abs(skin[:, 1] - y) < 0.015)]
+    root = np.array([0, y, band[:, 2].min() + 0.022])
+    ids = out.chain('tail', 'hips', root + joints * scale, swing=0.8)
+    out.emit(root + p * scale, n.copy(), uv, index, 'fur', rig.white(), colors,
+             np.zeros(len(p)), True, part=np.asarray(ids)[bones])
