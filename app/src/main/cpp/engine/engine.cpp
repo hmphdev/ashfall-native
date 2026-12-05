@@ -244,6 +244,7 @@ void Engine::resetWorld() {
     heads_.clear();
     walkBlend_.clear();
     paceBlend_.clear();
+    resetCombat(true);
     npcAgents_.clear();
     beastAgents_.clear();
     carcassSites_.clear();
@@ -282,6 +283,7 @@ void Engine::stream(bool all) {
     {
         std::lock_guard<std::mutex> lock(poseMutex_);
         if (posePending_) {
+            resetCombat(true);
             player_.x = pendingPose_[0];
             player_.z = pendingPose_[1];
             player_.yaw = pendingPose_[2];
@@ -662,7 +664,10 @@ void Engine::addLook(float dx, float dy) {
     lookDY_ += dy;
 }
 
-void Engine::setDialogueOpen(bool open) { dialogueOpen_.store(open); }
+void Engine::setDialogueOpen(bool open) {
+    dialogueOpen_.store(open);
+    if (open) { combatButtons_.store(0); combatBlock_.store(false); }
+}
 void Engine::setQuality(int level) { quality_.store(std::max(0, std::min(2, level))); }
 
 void Engine::setGraphics(const Quality& q) {
@@ -678,8 +683,11 @@ Quality Engine::currentQuality() {
 }
 void Engine::setPaused(bool paused) {
     paused_.store(paused);
-    if (paused) audio_.pause();
-    else audio_.resume();
+    if (paused) {
+        combatButtons_.store(0);
+        combatBlock_.store(false);
+        audio_.pause();
+    } else audio_.resume();
 }
 int Engine::stateFlags() const { return flags_.load(); }
 
@@ -895,6 +903,23 @@ std::vector<uint32_t> Engine::mapImage(float x, float z, float mpp, int size) {
 // ---------------------------------------------------------------- simulation
 
 void Engine::update(float dt) {
+    // Effects play in real time through the stop; the clock, locomotion, NPCs and weather don't.
+    updateCombatSparks(dt);
+    combatAcc_ = std::min(combatAcc_ + dt, 4.f * kCombatTick);
+    const bool frozen = hitstopFrames_ > 0;
+    if (!frozen) updatePlayer(dt);
+    while (combatAcc_ + 1e-6f >= kCombatTick) {
+        combatAcc_ = std::max(0.f, combatAcc_ - kCombatTick);
+        if (hitstopFrames_ > 0) --hitstopFrames_;
+        else if (!frozen) {
+            updateCombat(kCombatTick);
+            if (hitstopFrames_ > 0) { combatAcc_ = 0; break; }
+        }
+    }
+    if (!frozen) updateSimulation(dt);
+}
+
+void Engine::updateSimulation(float dt) {
     time_ += dt;
     // the world clock: one in-game day per kDaySeconds of play, so a village's day can be seen in one sitting
     clockHours_.store(std::fmod(clockHours_.load() + dt * (24.f / kDaySeconds), 24.f));
@@ -903,7 +928,6 @@ void Engine::update(float dt) {
         phaseMs_[i] = phaseMs_[i] * 0.9f + std::chrono::duration<float, std::milli>(n - t).count() * 0.1f;
         t = n;
     };
-    updatePlayer(dt);
     updateMount(dt);
     lap(0);
     updateAtmosphere(dt, false);
@@ -935,11 +959,10 @@ void Engine::update(float dt) {
 void Engine::updateMount(float dt) {
     const int req = mountReq_.exchange(0);
     const float dist = std::hypot(mountPos_.x - player_.x, mountPos_.z - player_.z);
-    if ((req == 1 || (req == 3 && !riding_)) && !riding_ && mountAlive_ && dist < 3.6f) {
+    if ((req == 1 || (req == 3 && !riding_)) && !riding_ && mountAlive_ && dist < 3.6f &&
+        duelKey_.empty() && playerCombat_.current_state == CombatState::Idle) {
         riding_ = true;
         player_.vx = player_.vz = 0;
-        stamina_ = 1.f;
-        winded_ = false;
     } else if ((req == 2 || req == 3) && riding_) {
         riding_ = false;
         // Step off on the left if the collision geometry there has streamed in.
@@ -1005,20 +1028,24 @@ void Engine::updatePlayer(float dt) {
     const float wade = clampf(depth, 0.f, 1.f);
     swim_ = lerpf(swim_, depth > 1.15f ? 1.f : 0.f, 1 - std::exp(-4 * dt));
     // sprint: only pushing forward, on dry-ish ground, with stamina left (~7 s of running, ~5 s to recover)
-    const bool sprinting = sprintWanted_.load() && !dlg && iz > 0.5f && wade < 0.35f && !winded_;
+    const float mobility = combatMovement(playerCombat_);
+    const bool sprinting = sprintWanted_.load() && !dlg && iz > 0.5f && wade < 0.35f &&
+                           !playerCombat_.winded && mobility == 1.f;
     if (sprinting) {
-        stamina_ = std::max(0.f, stamina_ - dt / 7.f);
-        if (stamina_ <= 0) winded_ = true;
-    } else {
-        stamina_ = std::min(1.f, stamina_ + dt / (len > 0.05f ? 6.5f : 4.5f));
-        if (winded_ && stamina_ > 0.35f) winded_ = false;
+        playerCombat_.stamina = std::max(0.f, playerCombat_.stamina - dt / 7.f);
+        playerCombat_.staminaDelay = 24;
+        if (playerCombat_.stamina <= 0) playerCombat_.winded = true;
     }
-    staminaOut_.store(winded_ ? -stamina_ : stamina_);  // negative = winded (the HUD shows it red)
+    staminaOut_.store(playerCombat_.winded ? -std::max(.001f, playerCombat_.stamina) : playerCombat_.stamina);
     sprintK_ = lerpf(sprintK_, sprinting ? 1.f : 0.f, 1 - std::exp(-5 * dt));
     const float topSpeed = lerpf(kWalkSpeed, kSprintSpeed, sprintK_) * (1.f - 0.45f * wade * (1 - swim_)) *
                            (1.f - 0.5f * swim_) * (riding_ ? 2.1f : 1.f);
-    Vec3 want = (fwd * iz + rgt * ix) * topSpeed;
+    Vec3 want = (fwd * iz + rgt * ix) * (topSpeed * mobility);
     float k = 1.f - std::exp(-(len > 0.01f ? 10.f : 14.f) * dt * (1.f - 0.6f * swim_));
+    if (playerCombat_.current_state == CombatState::Dodging) {
+        want = playerCombat_.dodgeDirection * lerpf(6.2f, 2.f, playerCombat_.frame / 17.f);
+        k = 1.f;
+    } else if (mobility == 0.f) k = 1.f;  // no residual drift in recovery, lock or stagger
     player_.vx = lerpf(player_.vx, want.x, k);
     player_.vz = lerpf(player_.vz, want.z, k);
     const float px0 = player_.x, pz0 = player_.z;
@@ -1073,6 +1100,8 @@ void Engine::updatePlayer(float dt) {
         }
         for (const auto& p : w.people) {
             if (p.beast) continue;
+            auto it = npcAgents_.find(p.key);
+            if (it != npcAgents_.end() && it->second.combat.current_state == CombatState::Dead) continue;
             float dx = player_.x - p.pos.x, dz = player_.z - p.pos.z;
             float d = std::hypot(dx, dz), mn = 0.6f;
             if (d < mn && d > 0.0001f) {
@@ -1392,6 +1421,9 @@ void Engine::reconcileChunkAgents(World& w) {
         NpcAgent& ag = npcAgents_[p.key];
         if (!ag.init) {
             ag.rng = Rng(hashKey(p.key, seed_.load()));
+            ag.mind = mind::spawnMind(p.key, seed_.load(), p.tail ? "catfolk" : "human");
+            // Ruin mercenaries pick fights; village and outpost life stays non-hostile.
+            ag.hostile = p.role == "mercenary";
             int hx = 0, hz = 0;
             if (nav.nearestWalkable(p.pos.x, p.pos.z, hx, hz, 8)) {
                 const Vec2 hc = nav.cellToWorld(hx, hz);
@@ -1523,7 +1555,7 @@ void Engine::updateNpc(float dt) {
     for (const FgRef& r : fg) {
         const auto& p = r.w->people[r.idx];
         const float d = std::hypot(camPos_.x - p.pos.x, camPos_.z - p.pos.z);
-        if (d < 16.f && d < nearestDist_) {
+        if (!r.ag->hostile && d < 16.f && d < nearestDist_) {
             nearestDist_ = d;
             nearest_ = {r.w, (int)r.idx};
         }
@@ -1541,7 +1573,8 @@ void Engine::updateNpc(float dt) {
             NpcAgent& ag = *r.ag;
             const bool freeze = (dlg && p.key == activeKey_) ||
                                 (nearest_.chunk == &w && nearest_.index == (int)r.idx && nearestDist_ < 3.2f);
-            if (freeze || !ag.path.empty() || time_ < ag.idleUntil || time_ < ag.repathAt) continue;
+            if (freeze || p.key == duelKey_ || ag.combat.current_state == CombatState::Dead ||
+                !ag.path.empty() || time_ < ag.idleUntil || time_ < ag.repathAt) continue;
 
             const NavGrid& nav = w.nav();
             if (nav.empty()) continue;
@@ -1605,6 +1638,11 @@ void Engine::updateNpc(float dt) {
         World& w = *r.w;
         auto& p = w.people[r.idx];
         NpcAgent& ag = *r.ag;
+        if (p.key == duelKey_ || ag.combat.current_state == CombatState::Dead) {
+            p.pos = ag.pos;
+            p.yaw = ag.yaw;
+            continue;
+        }
         const bool freeze = (dlg && p.key == activeKey_) ||
                             (nearest_.chunk == &w && nearest_.index == (int)r.idx && nearestDist_ < 3.2f);
         if (freeze) {
@@ -1758,7 +1796,8 @@ void Engine::updateNpc(float dt) {
         bgTickAcc_ -= bgDt;
         for (auto& kv : npcAgents_) {
             NpcAgent& ag = kv.second;
-            if (!ag.init || ag.tier == NpcAgent::TIER_FOREGROUND) continue;
+            if (!ag.init || ag.tier == NpcAgent::TIER_FOREGROUND ||
+                kv.first == duelKey_ || ag.combat.current_state == CombatState::Dead) continue;
             if (time_ >= ag.bgFlipAt) {
                 ag.activity = (ag.activity == NpcAgent::ACT_BG_SPOT) ? NpcAgent::ACT_IDLE : NpcAgent::ACT_BG_SPOT;
                 ag.bgFlipAt = time_ + ag.rng.range(120.f, 240.f);
@@ -1802,7 +1841,7 @@ void Engine::updateNpc(float dt) {
     forNear(16.f, [&](const World& w) {
         for (size_t i = 0; i < w.people.size(); ++i) {
             const auto& p = w.people[i];
-            if (p.beast) continue;  // animals are never talk targets
+            if (p.beast || p.role == "mercenary" || !duelKey_.empty()) continue;
             float d = std::hypot(camPos_.x - p.pos.x, camPos_.z - p.pos.z);
             if (d < nearestDist_) { nearestDist_ = d; nearest_ = {&w, (int)i}; }
             if (!activeKey_.empty() && p.key == activeKey_) { active = {&w, (int)i}; activeDist = d; }
@@ -2967,10 +3006,17 @@ FrameParams Engine::frameParams() {
     float aspect = (float)width_ / height_;
     float fov = (aspect < 0.9f ? 84.f : (aspect > 1.7f ? 62.f : 70.f)) + 5.f * sprintK_;
     f.proj = perspective(fov * PI / 180.f, aspect, 0.05f, 400.f);
-    f.view = Mat4::rotZ(-player_.roll) * Mat4::rotX(-player_.pitch) * Mat4::rotY(-player_.yaw) * Mat4::translation(-camPos_);
+    f.view = Mat4::rotZ(-player_.roll - combatKick_ * .30f) * Mat4::rotX(-player_.pitch + combatKick_) *
+             Mat4::rotY(-player_.yaw) * Mat4::translation(-camPos_);
     f.camPos = camPos_;
     f.camRight = {f.view.m[0], f.view.m[4], f.view.m[8]};
     f.camUp = {f.view.m[1], f.view.m[5], f.view.m[9]};
+    if (drawSword_ > 0.f && playerCombat_.current_state != CombatState::Dead && !riding_) {
+        Combatant visual = playerCombat_;
+        visual.feet = {player_.x, camPos_.y - kEye, player_.z};
+        visual.yaw = player_.yaw;
+        f.playerBlade = swordPose(visual);
+    }
     f.time = time_;
     f.atmos = atmos_;
     // Hide the closest unfinished edge, with a margin for movement since streaming.
@@ -3193,6 +3239,27 @@ FrameParams Engine::frameParams() {
             float pace = 0.f;  // 0 strolling .. 1 hurrying: how far past a stroll they are going
             float wp = p.phase;
             auto agIt = npcAgents_.find(p.key);
+            const bool dueling = !duelKey_.empty() && p.key == duelKey_ && agIt != npcAgents_.end();
+            if (agIt != npcAgents_.end() && agIt->second.combat.current_state == CombatState::Dead) {
+                FrameParams::PersonPose down;
+                down.chunk = &w;
+                down.index = (int)i;
+                down.body = Mat4::translation(p.pos + Vec3{0, .16f, 0}) * Mat4::rotY(p.yaw) * Mat4::rotZ(1.49f);
+                down.head = down.body;
+                down.breath = Mat4::identity();
+                down.dist = d;
+                down.level = characterLevel(d);
+                f.people.push_back(down);
+                continue;
+            }
+            if (dueling) {
+                const auto& combat = agIt->second.combat;
+                f.enemyBlade = swordPose(combat);
+                f.enemyCombatHead = combat.feet + Vec3{0, p.headPivotY + .42f, 0};
+                f.enemyPosture = combat.posture;
+                if (combat.current_state == CombatState::WindingUp && combat.strike == Strike::Perilous)
+                    f.enemyPeril = .64f + .36f * std::sin(combat.frame * .48f);
+            }
             if (agIt != npcAgents_.end()) {
                 const NpcAgent& ag = agIt->second;
                 wp = ag.walkPhase;
@@ -3240,7 +3307,7 @@ FrameParams Engine::frameParams() {
                 }
                 h.z = lerpf(h.z, target, 1 - std::exp(-2.5f * pdt));
             }
-            const float bodyYaw = p.yaw + h.z;
+            const float bodyYaw = p.yaw + (dueling ? 0.f : h.z);
             float local = std::atan2(dx, dz) - bodyYaw;
             local = std::atan2(std::sin(local), std::cos(local));
             bool looking = d < 10.f && std::fabs(local) < 1.6f;
@@ -3270,8 +3337,12 @@ FrameParams Engine::frameParams() {
             FrameParams::PersonPose o;
             o.chunk = &w;
             o.index = (int)i;
-            o.body = Mat4::translation(p.pos + Vec3{0, walkLift, 0}) * Mat4::rotY(bodyYaw) *
-                     Mat4::rotX(lean) * Mat4::rotZ(walkRoll) * idleSway(t, p.phase);
+            const auto fightState = dueling ? agIt->second.combat.current_state : CombatState::Idle;
+            if (fightState == CombatState::Staggered) lean -= .34f;
+            else if (fightState == CombatState::Dodging) lean -= .21f;
+            else if (fightState == CombatState::BladeLock) lean -= .13f;
+            o.body = Mat4::translation(p.pos + Vec3{0, walkLift - (fightState == CombatState::Staggered ? .12f : 0.f), 0}) *
+                     Mat4::rotY(bodyYaw) * Mat4::rotX(lean) * Mat4::rotZ(walkRoll) * idleSway(t, p.phase);
             o.head = o.body * Mat4::translation({0, p.headPivotY, 0}) * Mat4::rotY(h.x) *
                      Mat4::rotX(h.y + nod) * Mat4::rotZ(tilt) * Mat4::translation({0, -p.headPivotY, 0});
             o.breath = breath(t, p.phase, p.chestPivotY);
@@ -3333,6 +3404,18 @@ FrameParams Engine::frameParams() {
                 loc[RIG_FOREARM_L] = Mat4::rotX(faL);
                 loc[RIG_UPPERARM_R] = Mat4::rotX(uaR);
                 loc[RIG_FOREARM_R] = Mat4::rotX(faR);
+                if (dueling) {
+                    const bool gripping = fightState == CombatState::Blocking || fightState == CombatState::Parrying ||
+                                          fightState == CombatState::BladeLock;
+                    const auto& c = agIt->second.combat;
+                    const float swing = fightState == CombatState::Active
+                        ? static_cast<float>(c.frame) / (attackFrames(c.strike).active - 1) : 0.f;
+                    const float lift = fightState == CombatState::WindingUp ? (c.strike == Strike::Light ? 1.0f : 2.18f)
+                                      : fightState == CombatState::Active ? lerpf(1.25f, .68f, swing) : .58f;
+                    loc[RIG_UPPERARM_R] = Mat4::rotY(gripping ? -.30f : lerpf(.40f, -.85f, swing)) * Mat4::rotX(gripping ? 1.02f : lift);
+                    loc[RIG_FOREARM_R] = Mat4::rotX(gripping ? .76f : .30f);
+                    if (gripping) loc[RIG_UPPERARM_L] = Mat4::rotX(.63f);
+                }
                 evalRig(*mRig, loc, o.rig);
                 o.rigOn = true;
             }
@@ -3437,6 +3520,20 @@ FrameParams Engine::frameParams() {
         }
     }
     f.particles = &points_;
+    bool sparkBatch = false;
+    for (const auto& spark : combatSparks_) {
+        if (spark.life <= 0) continue;
+        if (!sparkBatch) { framePoints_ = points_; sparkBatch = true; }
+        const float life = spark.life / spark.maxLife;
+        // Three tapering additive beads form a short trail without a second GPU batch.
+        for (int i = 0; i < 3; ++i) {
+            const Vec3 p = spark.pos - spark.vel * (.009f * i);
+            framePoints_.push_back({p.x, p.y, p.z, (.025f + life * .037f) / (1.f + .55f * i),
+                                    uint8_t(spark.color >> 16), uint8_t(spark.color >> 8), uint8_t(spark.color),
+                                    uint8_t(255.f * life / (1.f + .7f * i)), 1});
+        }
+    }
+    if (sparkBatch) f.particles = &framePoints_;
     f.rain = &rainLines_;
     f.creatures = &creatures_;
     const bool snow = dominant_ >= 0 && biomes()[dominant_].snow;
@@ -3452,6 +3549,7 @@ FrameParams Engine::frameParams() {
 
 void Engine::teleport(float x, float z) {
     std::lock_guard<std::mutex> stateLock(worldStateMutex_);
+    resetCombat(true);
     player_.x = x;
     player_.z = z;
     player_.vx = player_.vz = 0;

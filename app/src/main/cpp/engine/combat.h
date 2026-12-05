@@ -1,0 +1,50 @@
+#pragma once
+#include "math.h"
+
+namespace ash {
+
+// One combat frame is 1/60 s independent of the display rate.
+inline constexpr float kCombatTick = 1.f / 60.f;
+enum class CombatState : uint8_t { Idle, WindingUp, Active, Recovery, Blocking, Parrying, Staggered, Dead, Dodging, BladeLock };
+enum class Strike : uint8_t { Light, Heavy, Perilous };
+enum class CombatCue : uint8_t { None, Hit, Guard, Deflect, Break, Deathblow, Clash, Escape };
+struct Capsule { Vec3 base{}, tip{}; float radius = 0.f; };
+struct AttackFrames {
+    int windup, active, recovery;
+    float stamina, damage, posture;
+};
+const AttackFrames& attackFrames(Strike strike);
+
+struct Combatant {
+    float health = 1, posture = 0, stamina = 1;
+    CombatState current_state = CombatState::Idle;
+    Capsule weapon_hitbox{}, hurtbox{};
+    Vec3 feet{}, dodgeDirection{};
+    float yaw = 0, attackYaw = 0;
+    Strike strike = Strike::Light;
+    int frame = 0, postureDelay = 0, staminaDelay = 0, parryCooldown = 0;
+    int attackBuffer = 0, dodgeBuffer = 0, mash = 0;
+    bool winded = false, hitThisSwing = false;
+};
+struct CombatInput {
+    bool attack = false, block = false, blockPressed = false, dodge = false, feint = false;
+    Strike strike = Strike::Light;
+    Vec3 dodgeDirection{};
+};
+struct CombatEvent {
+    CombatCue cue = CombatCue::None;
+    Vec3 at{};
+    int hitstop = 0;
+};
+
+// At most one opponent per duel; movement and obstacle checks are owned by the engine. Call advance
+// once per fighter then resolve for the pair. `reachable` is the engine's wall/terrain gate.
+void advanceCombat(Combatant& fighter, const CombatInput& input);
+CombatEvent resolveCombat(Combatant& a, Combatant& b, bool reachable = true);
+void cancelCombat(Combatant& fighter);
+float combatMovement(const Combatant& fighter);
+Capsule swordPose(const Combatant& fighter);  // shared by collision and the world-space blades
+bool sweptBladeHits(const Capsule& from, const Capsule& to, const Capsule& target);
+void setCombatPose(Combatant& fighter, Vec3 feet, float yaw);
+
+}  // namespace ash

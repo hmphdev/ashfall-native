@@ -13,6 +13,8 @@
 #include "ambient.h"
 #include "assets.h"
 #include "audio.h"
+#include "combat.h"
+#include "mind/melee.h"
 #include "renderer.h"
 #include "world.h"
 #include "worldgen.h"
@@ -47,7 +49,15 @@ public:
     void addLook(float dx, float dy);  // radians
     void setDialogueOpen(bool open);
     void setSprint(bool on) { sprintWanted_.store(on); }
-    float stamina() const { return staminaOut_.load(); }  // 0..1, for the HUD
+    float stamina() const { return staminaOut_.load(); }  // 0..1, negative while winded
+    void combatAttack() { combatButtons_.fetch_or(1); }
+    void combatDodge() { combatButtons_.fetch_or(2); }
+    void setCombatBlock(bool on) {
+        if (combatBlock_.exchange(on) != on && on) combatButtons_.fetch_or(4);
+    }
+    float combatHealth() const { return combatHealthOut_.load(); }
+    float combatPosture() const { return combatPostureOut_.load(); }
+    int combatStatus() const { return combatStatusOut_.load(); }
     void setQuality(int level);
     // Every graphics option on its own (the app's settings screen); replaces the preset level.
     void setGraphics(const Quality& q);
@@ -156,7 +166,15 @@ private:
     bool loadAssets();
     bool finishGlInit();  // first frame after the packs are in: audio, renderer, chunk upload
     void update(float dt);
+    void updateSimulation(float dt);
     void updatePlayer(float dt);
+    struct NpcAgent;
+    const World* combatWorld(float x, float z) const;
+    bool combatClear(Vec3 a, Vec3 b) const;
+    void updateCombat(float dt);
+    void resetCombat(bool restoreHealth);
+    void updateCombatSparks(float dt);
+    void playCombatEvent(CombatEvent event);
     void updateMount(float dt);
     void updateNpc(float dt);
     void updateBeasts(float dt);
@@ -276,8 +294,19 @@ private:
     // simulation state (GL thread only)
     struct { float x = 0, z = 0, vx = 0, vz = 0, yaw = 0, pitch = -0.02f, bob = 0, roll = 0; } player_;
     float walkPhase_ = 0, time_ = 0;
-    float stamina_ = 1, sprintK_ = 0;  // sprintK_: 0 walking .. 1 full sprint (smoothed)
-    bool winded_ = false;              // ran dry: no sprinting until stamina is back to 35%
+    float sprintK_ = 0;  // 0 walking .. 1 full sprint (smoothed)
+    Combatant playerCombat_;
+    std::atomic<unsigned> combatButtons_{0};
+    std::atomic<bool> combatBlock_{false};
+    std::atomic<float> combatHealthOut_{1.f}, combatPostureOut_{0.f};
+    std::atomic<int> combatStatusOut_{0};
+    std::string duelKey_;
+    float combatAcc_ = 0, combatScan_ = 0, drawSword_ = 0, respawnIn_ = 0, combatKick_ = 0;
+    int hitstopFrames_ = 0;
+    struct CombatSpark { Vec3 pos{}, vel{}; float life = 0, maxLife = 1; uint32_t color = 0; };
+    CombatSpark combatSparks_[64];
+    unsigned combatSparkNext_ = 0;
+    Rng combatRng_{187};
     float swim_ = 0;                   // 0 on foot .. 1 swimming (smoothed)
     bool wasDialogue_ = false, focusSettled_ = false;
     float focusYaw_ = 0, focusPitch_ = 0, focusT_ = 0;
@@ -304,6 +333,10 @@ private:
         Vec3 pos{}, home{}, bgSpot{};
         float yaw = 0.f, maxSpeed = 1.25f, speed = 0.f;
         Vec2 goal{};
+        mind::Mind mind;
+        mind::MeleeTactics melee;
+        Combatant combat;
+        bool hostile = false;
         std::vector<Vec2> path;
         size_t pathIndex = 0;
         float walkPhase = 0.f;
@@ -397,7 +430,7 @@ private:
     struct { float rain = 0, target = 0, timer = 30, wet = 0, flash = 0, flashTimer = 10, flashT = 0; } wx_;
     float waterNear_ = 0, waterTimer_ = 0;
     float canopy_ = 0, canopyTimer_ = 0;  // 0 open ground .. 1 under a closed canopy (the leaves' bed)
-    std::vector<PointVertex> points_;
+    std::vector<PointVertex> points_, framePoints_;  // merged only while a melee burst is alive
     Rng rng_{777};
 
     std::chrono::steady_clock::time_point last_{};

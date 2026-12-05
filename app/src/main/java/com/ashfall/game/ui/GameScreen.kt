@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.ashfall.game.CombatInput
 import com.ashfall.game.GamePrefs
 import com.ashfall.game.GameSurfaceView
 import com.ashfall.game.KeyboardInput
@@ -74,7 +75,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
-fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInput, saves: SaveStore, initialSave: SaveState) {
+fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInput, combatInput: CombatInput, saves: SaveStore, initialSave: SaveState) {
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
@@ -111,6 +112,9 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     var gpuMs by remember { mutableFloatStateOf(-1f) }
     var renderScale by remember { mutableFloatStateOf(1f) }
     var stamina by remember { mutableFloatStateOf(1f) }
+    var combatStatus by remember { mutableIntStateOf(NativeEngine.COMBAT_NONE) }
+    val combatHealth = remember { mutableFloatStateOf(1f) }
+    val combatPosture = remember { mutableFloatStateOf(0f) }
     var clock by remember { mutableFloatStateOf(8f) }
     var target by remember { mutableStateOf<TalkTarget?>(null) }
     var ride by remember { mutableStateOf("") }
@@ -144,7 +148,25 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     val inSetup = campaign == null
     val chatting = talk.open
     val paused = menuOpen || aiOpen || mapOpen
-    LaunchedEffect(paused) { NativeEngine.setPaused(paused) }
+    LaunchedEffect(paused) { combatInput.updateUiPaused(paused) }
+
+    fun combatAllowed(): Boolean = combatInput.active && flags and NativeEngine.FLAG_READY != 0 &&
+        !showTitle && talk.campaign != null && !talk.open && !keyboard.typing &&
+        !menuOpen && !aiOpen && !mapOpen && !graphicsOpen && reportStep == null
+
+    fun combatActionAllowed(): Boolean = combatAllowed() && NativeEngine.combatStatus() != NativeEngine.COMBAT_DOWNED
+
+    fun releaseCombatGuard() {
+        keyboard.clearGuard()
+        combatInput.releaseGuard()
+    }
+
+    fun blade() { if (combatActionAllowed()) NativeEngine.combatAttack() }
+    fun dodge() { if (combatActionAllowed()) NativeEngine.combatDodge() }
+
+    val showCombatHud = combatAllowed() && combatStatus != NativeEngine.COMBAT_NONE
+    val showCombatButtons = combatAllowed() && combatStatus != NativeEngine.COMBAT_DOWNED
+    LaunchedEffect(showCombatButtons) { if (!showCombatButtons) releaseCombatGuard() }
     LaunchedEffect(save.embers, save.beacon) { NativeEngine.setProgress(save.embers, save.beacon) }
 
     fun persist(s: SaveState = save) {
@@ -191,7 +213,8 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
 
     fun openTalk() {
         val who = target ?: return
-        if (talk.open || talk.campaign == null || paused) return
+        if (talk.open || talk.campaign == null || paused || NativeEngine.combatStatus() != NativeEngine.COMBAT_NONE) return
+        releaseCombatGuard()
         // everyone has heard something: talking to someone tells you where the next ember lies
         val p = NativeEngine.pose()
         val next = Quest.nextRumour(landmarks, save.embers, save.revealed, p[0], p[1])
@@ -294,6 +317,13 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             withFrameNanos { now ->
                 val f = NativeEngine.stateFlags()
                 if (f != flags) flags = f
+                val status = if (f and NativeEngine.FLAG_READY != 0) NativeEngine.combatStatus() else NativeEngine.COMBAT_NONE
+                combatStatus = status
+                if (status != NativeEngine.COMBAT_NONE) {
+                    combatHealth.floatValue = NativeEngine.combatHealth()
+                    combatPosture.floatValue = NativeEngine.combatPosture()
+                }
+                if (!combatAllowed() || status == NativeEngine.COMBAT_DOWNED) releaseCombatGuard()
                 val blocked = reportStep != null || talk.campaign == null || titleNow
                 val mx = if (blocked) 0f else (stick.x + keyboard.axisX()).coerceIn(-1f, 1f)
                 val my = if (blocked) 0f else (stick.y + keyboard.axisY()).coerceIn(-1f, 1f)
@@ -344,9 +374,13 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     }
     DisposableEffect(Unit) { onDispose { persist() } }
 
-    DisposableEffect(keyboard) {
+    DisposableEffect(keyboard, combatInput) {
+        keyboard.combatEnabled = ::combatActionAllowed
         keyboard.onAction = { action ->
             when (action) {
+                KeyboardInput.Action.Blade -> blade()
+                KeyboardInput.Action.Dodge -> dodge()
+                is KeyboardInput.Action.Guard -> combatInput.holdGuard(action.held && combatActionAllowed(), touch = false)
                 KeyboardInput.Action.Talk -> if (!showTitle) {
                     if (flags and NativeEngine.FLAG_NEAR_BEACON != 0 && target == null) lightBeacon() else openTalk()
                 }
@@ -365,7 +399,11 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 }
             }
         }
-        onDispose { keyboard.onAction = null }
+        onDispose {
+            releaseCombatGuard()
+            keyboard.combatEnabled = null
+            keyboard.onAction = null
+        }
     }
     BackHandler(enabled = true) {
         when {
@@ -443,24 +481,40 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 )
             }
 
-            BarkSubtitle(talk.bark, Modifier.align(Alignment.BottomCenter).padding(bottom = if (chatting) 250.dp else 120.dp))
+            val barkBottom = if (chatting) 250.dp else if (showCombatHud) 176.dp else 120.dp
+            BarkSubtitle(talk.bark, Modifier.align(Alignment.BottomCenter).padding(bottom = barkBottom))
+
+            if (showCombatHud) CombatHud(
+                combatStatus, { combatHealth.floatValue }, { combatPosture.floatValue },
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp),
+            )
+            if (showCombatButtons) CombatButtons(
+                onBlade = ::blade,
+                onGuard = { combatInput.holdGuard(it && combatActionAllowed(), touch = true) },
+                onDodge = ::dodge,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 30.dp, bottom = 34.dp),
+            ) {
+                if (combatStatus == NativeEngine.COMBAT_NONE) SprintButton(
+                    on = sprintOn, stamina = stamina, onToggle = { sprintOn = !sprintOn },
+                )
+            }
 
             if (!chatting) {
                 val nearBeacon = flags and NativeEngine.FLAG_NEAR_BEACON != 0 && !save.beacon && Quest.count(save.embers) >= Quest.TOTAL
                 val who = target
                 TalkButton(
-                    visible = (who != null || nearBeacon) && !paused,
+                    visible = (who != null || nearBeacon) && !paused && combatStatus == NativeEngine.COMBAT_NONE,
                     label = if (nearBeacon && who == null) "Light the beacon" else if (who == null) "Talk" else "Talk to ${talk.nameFor(who)}",
                     onClick = { if (nearBeacon && who == null) lightBeacon() else openTalk() },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 112.dp),
                 )
                 TalkButton(
-                    visible = (ride.startsWith("Horse") || ride == "Riding") && !paused,
+                    visible = (ride.startsWith("Horse") || ride == "Riding") && !paused && combatStatus == NativeEngine.COMBAT_NONE,
                     label = if (ride == "Riding") "Dismount" else "Ride",
-                    onClick = { NativeEngine.mount() },
+                    onClick = { if (NativeEngine.combatStatus() == NativeEngine.COMBAT_NONE) NativeEngine.mount() },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 178.dp),
                 )
-                SprintButton(
+                if (!showCombatButtons && combatStatus == NativeEngine.COMBAT_NONE) SprintButton(
                     on = sprintOn, stamina = stamina, onToggle = { sprintOn = !sprintOn },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 30.dp, bottom = 34.dp),
                 )
@@ -474,7 +528,8 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             )
         }
 
-        Reticle(near = target != null && !chatting, hidden = chatting || inSetup || paused || showTitle)
+        Reticle(near = target != null && !chatting && combatStatus == NativeEngine.COMBAT_NONE,
+            hidden = chatting || inSetup || paused || showTitle)
         ArrivalCard(arrival.takeIf { !inSetup && !paused && !showTitle }, null)
         Toast(if (showTitle) null else toast?.first, toast?.second)
 

@@ -61,6 +61,12 @@ ASH_JNI(void, setMove)(JNIEnv*, jclass, jfloat x, jfloat y) { engine()->setMove(
 ASH_JNI(void, addLook)(JNIEnv*, jclass, jfloat dx, jfloat dy) { engine()->addLook(dx, dy); }
 ASH_JNI(void, setDialogueOpen)(JNIEnv*, jclass, jboolean open) { engine()->setDialogueOpen(open == JNI_TRUE); }
 ASH_JNI(void, setSprint)(JNIEnv*, jclass, jboolean on) { engine()->setSprint(on == JNI_TRUE); }
+ASH_JNI(void, combatAttack)(JNIEnv*, jclass) { engine()->combatAttack(); }
+ASH_JNI(void, combatDodge)(JNIEnv*, jclass) { engine()->combatDodge(); }
+ASH_JNI(void, setCombatBlock)(JNIEnv*, jclass, jboolean on) { engine()->setCombatBlock(on == JNI_TRUE); }
+ASH_JNI(jfloat, combatHealth)(JNIEnv*, jclass) { return engine()->combatHealth(); }
+ASH_JNI(jfloat, combatPosture)(JNIEnv*, jclass) { return engine()->combatPosture(); }
+ASH_JNI(jint, combatStatus)(JNIEnv*, jclass) { return engine()->combatStatus(); }
 ASH_JNI(jfloat, stamina)(JNIEnv*, jclass) { return engine()->stamina(); }
 ASH_JNI(jfloat, worldTime)(JNIEnv*, jclass) { return engine()->worldTime(); }
 ASH_JNI(void, setWorldTime)(JNIEnv*, jclass, jfloat hours) { engine()->setWorldTime(hours); }

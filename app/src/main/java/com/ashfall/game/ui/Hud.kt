@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,16 +42,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import com.ashfall.game.NativeEngine
 
 /** FPS readout; tapping it cycles the quality preset, long-pressing cycles the perf probes. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -81,6 +88,46 @@ fun StatsChip(fps: Int, quality: String, hint: String, hintVisible: Boolean, not
                     .background(Ash.Glass)
                     .padding(horizontal = 9.dp, vertical = 5.dp),
             )
+        }
+    }
+}
+
+@Composable
+fun CombatHud(status: Int, health: () -> Float, posture: () -> Float, modifier: Modifier = Modifier) {
+    if (status == NativeEngine.COMBAT_NONE) return
+    val prompt = when (status) {
+        NativeEngine.COMBAT_DUEL -> "Hold GUARD to block"
+        NativeEngine.COMBAT_LOCK -> "Blade lock — tap BLADE fast"
+        NativeEngine.COMBAT_DOWNED -> "Downed — respawning…"
+        NativeEngine.COMBAT_PERILOUS -> "Perilous attack — DODGE now"
+        NativeEngine.COMBAT_DEATHBLOW -> "Deathblow — tap BLADE"
+        else -> null
+    }
+    Column(
+        modifier.width(196.dp).background(Ash.Glass, RoundedCornerShape(8.dp))
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        CombatMeter("Health", Ash.Danger, health)
+        CombatMeter("Posture", Ash.Accent, posture)
+        if (prompt != null) BasicText(
+            prompt,
+            Modifier.fillMaxWidth(),
+            style = Ash.chip.copy(color = Ash.Paper, fontSize = 11.sp, textAlign = TextAlign.Center),
+        )
+    }
+}
+
+@Composable
+private fun CombatMeter(label: String, color: Color, level: () -> Float) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        BasicText(label, Modifier.width(49.dp), style = Ash.chip.copy(fontSize = 10.sp))
+        Canvas(Modifier.weight(1f).height(5.dp).clip(CircleShape).semantics {
+            contentDescription = label
+            progressBarRangeInfo = ProgressBarRangeInfo(level().coerceIn(0f, 1f), 0f..1f)
+        }) {
+            drawRect(Ash.Paper.copy(alpha = 0.2f))
+            drawRect(color, size = Size(size.width * level().coerceIn(0f, 1f), size.height))
         }
     }
 }

@@ -2,12 +2,16 @@ package com.ashfall.game.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
@@ -15,15 +19,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -154,5 +161,64 @@ fun SprintButton(on: Boolean, stamina: Float, onToggle: () -> Unit, modifier: Mo
                 fontWeight = FontWeight.SemiBold,
             ),
         )
+    }
+}
+
+@Composable
+fun CombatButtons(
+    onBlade: () -> Unit,
+    onGuard: (Boolean) -> Unit,
+    onDodge: () -> Unit,
+    modifier: Modifier = Modifier,
+    before: @Composable () -> Unit = {},
+) {
+    val guardNow by rememberUpdatedState(onGuard)
+    var guarding by remember { mutableStateOf(false) }
+    Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        before()
+        CombatTapButton("DODGE", onDodge)
+        CombatButton("GUARD", guarding, Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown()
+                down.consume()
+                try {
+                    guarding = true
+                    guardNow(true)
+                    while (true) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                        val x = change.position.x
+                        val y = change.position.y
+                        if (!change.pressed || change.isConsumed || x < 0f || y < 0f || x >= size.width || y >= size.height) break
+                        change.consume()
+                    }
+                } finally {
+                    guarding = false
+                    guardNow(false)
+                }
+            }
+        })
+        CombatTapButton("BLADE", onBlade)
+    }
+}
+
+@Composable
+private fun CombatTapButton(label: String, onTap: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    CombatButton(label, pressed, Modifier.clickable(
+        interactionSource = interaction, indication = null, role = Role.Button, onClick = onTap,
+    ))
+}
+
+@Composable
+private fun CombatButton(label: String, pressed: Boolean, input: Modifier) {
+    Box(
+        Modifier.size(56.dp).clip(Ash.pill)
+            .background(if (pressed) Ash.Accent else Ash.Glass)
+            .border(1.dp, Ash.GlassStroke, Ash.pill)
+            .then(input),
+        contentAlignment = Alignment.Center,
+    ) {
+        BasicText(label, style = Ash.button.copy(color = if (pressed) Ash.Ink else Ash.Paper, fontSize = 10.sp))
     }
 }

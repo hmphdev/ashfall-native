@@ -8,6 +8,13 @@ object NativeEngine {
     const val FLAG_NEAR_BEACON = 8
     const val FLAG_SWIMMING = 16
 
+    const val COMBAT_NONE = 0
+    const val COMBAT_DUEL = 1
+    const val COMBAT_LOCK = 2
+    const val COMBAT_DOWNED = 3
+    const val COMBAT_PERILOUS = 4
+    const val COMBAT_DEATHBLOW = 5
+
     init {
         System.loadLibrary("ashfall")
     }
@@ -52,6 +59,13 @@ object NativeEngine {
     @JvmStatic external fun setDialogueOpen(open: Boolean)
     /** Run while held (only pushing forwards, with stamina left). */
     @JvmStatic external fun setSprint(on: Boolean)
+    @JvmStatic external fun combatAttack()
+    @JvmStatic external fun combatDodge()
+    @JvmStatic external fun setCombatBlock(on: Boolean)
+    /** Player health and posture, each 0..1. */
+    @JvmStatic external fun combatHealth(): Float
+    @JvmStatic external fun combatPosture(): Float
+    @JvmStatic external fun combatStatus(): Int
 
     /** World time in hours since midnight, 0..24 (one in-game day per 24 real minutes). */
     @JvmStatic external fun worldTime(): Float

@@ -15,6 +15,7 @@ import com.ashfall.game.ui.GameScreen
 class MainActivity : ComponentActivity() {
     private lateinit var surface: GameSurfaceView
     private val keyboard = KeyboardInput()
+    private val combatInput = CombatInput()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,21 +42,28 @@ class MainActivity : ComponentActivity() {
         if (save.hasPose && savedInstanceState == null) NativeEngine.restorePose(save.x, save.z, save.yaw)
         NativeEngine.setProgress(save.embers, save.beacon)
         surface = GameSurfaceView(this, msaaSamples = prefs.surfaceSamples)
-        setContent { GameScreen(surface, prefs, keyboard, saves, save) }
+        setContent { GameScreen(surface, prefs, keyboard, combatInput, saves, save) }
     }
 
     override fun onResume() {
         super.onResume()
+        combatInput.updateFocus(hasWindowFocus())
+        combatInput.updateResumed(true)
         surface.onResume()
-        NativeEngine.setPaused(false)
     }
 
     override fun onPause() {
-        NativeEngine.setPaused(true)
+        combatInput.updateResumed(false)
         NativeEngine.setMove(0f, 0f)
         keyboard.clear()
         surface.onPause()
         super.onPause()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        combatInput.updateFocus(hasFocus)
+        if (!hasFocus) keyboard.clearGuard()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =

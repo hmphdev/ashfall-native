@@ -196,6 +196,13 @@ void Audio::render(float* out, int frames, int rate) {
         chime_.t = 0;
         chime_.kind = params.chimeKind.load();
     }
+    const int meleeEvents = params.meleeEvents.load();
+    if (meleeEvents != seenMelee_) {
+        seenMelee_ = meleeEvents;
+        melee_ = MeleeVoice{};
+        melee_.t = 0;
+        melee_.kind = params.meleeKind.load();
+    }
     int thunders = params.thunders.load();
     if (thunders != seenThunders_) {
         seenThunders_ = thunders;
@@ -822,6 +829,21 @@ void Audio::render(float* out, int frames, int rate) {
                 L += s;
                 R += s;
             }
+        }
+
+        // Short, inharmonic metal ring or a low, dry body impact. No asset or callback allocation.
+        if (melee_.t >= 0) {
+            const float t = melee_.t;
+            const bool metal = melee_.kind == 2 || melee_.kind == 3 || melee_.kind == 4 || melee_.kind == 6 || melee_.kind == 7;
+            const bool perfect = melee_.kind == 3;
+            const float hz = metal ? (perfect ? 1240.f : 730.f) : (melee_.kind == 5 ? 88.f : 132.f);
+            melee_.phase += kTau * hz * dt;
+            const float crack = melee_.filter.process(white(), svfF(metal ? 3700.f : 850.f, rate), .7f);
+            const float wave = std::sin(melee_.phase) + (metal ? .47f * std::sin(melee_.phase * 2.71f) : 0.f);
+            const float hit = .26f * crack * std::exp(-t * 53.f) + .19f * wave * std::exp(-t * (metal ? 13.f : 33.f));
+            L += hit;
+            R += hit;
+            melee_.t = t < .36f ? t + dt : -1.f;
         }
 
         // ---- the horse's hooves: a hard knock with a short ring, four beats with a stutter

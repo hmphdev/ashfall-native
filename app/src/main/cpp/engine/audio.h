@@ -52,6 +52,7 @@ public:
         std::atomic<float> cryGain{0.3f}, cryPan{0.5f};
         std::atomic<int> chimes{0};  // kind 0: an ember taken (bright rising bells); 1: through a waygate
         std::atomic<int> chimeKind{0};
+        std::atomic<int> meleeEvents{0}, meleeKind{0};
         // space: a short stereo reverb send, and distance low-pass per source (1 bright .. 0 muffled)
         std::atomic<float> space{0.14f};
         std::atomic<float> waterCut{1.f}, fireCut{1.f}, plopCut{1.f}, cryCut{1.f};
@@ -103,7 +104,8 @@ private:
     float sWind_ = 0, sRain_ = 0, sWater_ = 0, sFlow_ = 0, sFire_ = 0, sBirds_ = 0, sCrickets_ = 0, sDrone_ = 0,
           sMaster_ = 0, sLeaves_ = 0, sOcean_ = 0, sCrowd_ = 0, sNight_ = 0, sFrogs_ = 0, sUnder_ = 0;
     int seenSteps_ = 0, seenThunders_ = 0, seenPlops_ = 0, seenCries_ = 0, seenChimes_ = 0;
-    int seenHooves_ = 0, seenStrokes_ = 0, seenFlutters_ = 0;
+    int seenHooves_ = 0, seenStrokes_ = 0, seenFlutters_ = 0, seenMelee_ = 0;
+    struct MeleeVoice { float t = -1, phase = 0; int kind = 0; Svf filter; } melee_;
     // chimes: a few bell partials per note; kind 0 three rising notes, kind 1 a slow low chord swell
     struct Chime { float t = -1; int kind = 0; float ph[9] = {}; Svf f; } chime_;
     // fish plop: a pitched "bloop" falling in pitch, plus a little splash noise
