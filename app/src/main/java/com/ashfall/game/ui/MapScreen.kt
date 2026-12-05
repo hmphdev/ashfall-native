@@ -44,7 +44,6 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ashfall.game.NativeEngine
-import com.ashfall.game.game.Landmarks
 import com.ashfall.game.game.SaveState
 import com.ashfall.game.game.Site
 import kotlinx.coroutines.Dispatchers
@@ -58,12 +57,11 @@ fun arrivalNear(s: Site): Triple<Float, Float, Float> {
 }
 
 /**
- * The world map: the land drawn from the world generator around you, the places you've found, the
- * embers you've heard of, home, and you. Drag to look around, +/- to zoom. Places you've walked into
- * can be travelled to.
+ * The world map: the land drawn from the world generator around you, the places you've found, and
+ * you. Drag to look around, +/- to zoom. Places you've walked into can be travelled to.
  */
 @Composable
-fun MapScreen(save: SaveState, landmarks: Landmarks, px: Float, pz: Float, yaw: Float,
+fun MapScreen(save: SaveState, px: Float, pz: Float, yaw: Float,
               onTravel: (Site) -> Unit, onClose: () -> Unit) {
     val zooms = floatArrayOf(4f, 8f, 16f, 32f)
     var zoom by remember { mutableStateOf(1) }
@@ -159,19 +157,6 @@ fun MapScreen(save: SaveState, landmarks: Landmarks, px: Float, pz: Float, yaw: 
                         drawCircle(if (visited) Ash.Accent else Ash.Paper.copy(alpha = 0.75f), r, Offset(x, y))
                         if (selected?.id == s.id) drawCircle(Ash.Accent, r + 5f, Offset(x, y), style = Stroke(2f))
                         drawContext.canvas.nativeCanvas.drawText(s.name, x, y - r - 6f, paint)
-                    }
-                    for (sh in landmarks.shrines) {
-                        val found = (save.embers shr sh.biome) and 1 == 1
-                        val heard = (save.revealed shr sh.biome) and 1 == 1
-                        if (!found && !heard) continue
-                        val x = sx(sh.x); val y = sz(sh.z)
-                        val c = if (found) Color(0x88FFB070) else Ash.Ember
-                        val p = Path().apply { moveTo(x, y - 8); lineTo(x + 6, y); lineTo(x, y + 8); lineTo(x - 6, y); close() }
-                        drawPath(p, c)
-                    }
-                    landmarks.home?.let { h ->
-                        drawCircle(Color(0xFFFFD27A), 6f, Offset(sx(h.x), sz(h.z)))
-                        drawCircle(Color(0xFF8A4A10), 3f, Offset(sx(h.x), sz(h.z)))
                     }
                     // you: an arrow pointing where you face
                     val ux = sx(px); val uy = sz(pz)

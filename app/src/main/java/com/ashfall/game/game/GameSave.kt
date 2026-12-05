@@ -6,15 +6,11 @@ import org.json.JSONObject
 
 /**
  * Everything about a playthrough that isn't the story itself: which world (seed), where you stand,
- * which embers you carry and which you've heard of, the places you've found, how long you've played,
- * and the time of day.
+ * the places you've found, how long you've played, and the time of day.
  */
 data class SaveState(
     val seed: Int,
     val x: Float = Float.NaN, val z: Float = Float.NaN, val yaw: Float = 0f,  // NaN = at the spawn
-    val embers: Int = 0,          // found (bit per biome index)
-    val revealed: Int = 0,        // heard about: shown on the compass
-    val beacon: Boolean = false,
     val sites: List<Site> = emptyList(),  // places discovered (for the map and fast travel)
     val visitedIds: Set<String> = emptySet(),  // places actually walked into (fast travel targets)
     val playSeconds: Long = 0,
@@ -32,9 +28,6 @@ data class SaveState(
         fun encode(s: SaveState): String = JSONObject().apply {
             put("seed", s.seed)
             if (s.hasPose) { put("x", s.x.toDouble()); put("z", s.z.toDouble()); put("yaw", s.yaw.toDouble()) }
-            put("embers", s.embers)
-            put("revealed", s.revealed)
-            put("beacon", s.beacon)
             put("sites", JSONArray().apply {
                 for (p in s.sites) put(JSONObject().put("k", p.kind).put("x", p.x.toDouble()).put("z", p.z.toDouble())
                     .put("n", p.name).put("id", p.id))
@@ -60,9 +53,6 @@ data class SaveState(
                 x = if (o.has("x")) o.optDouble("x").toFloat() else Float.NaN,
                 z = if (o.has("z")) o.optDouble("z").toFloat() else Float.NaN,
                 yaw = o.optDouble("yaw", 0.0).toFloat(),
-                embers = o.optInt("embers"),
-                revealed = o.optInt("revealed"),
-                beacon = o.optBoolean("beacon"),
                 sites = sites,
                 visitedIds = visited,
                 playSeconds = o.optLong("play"),

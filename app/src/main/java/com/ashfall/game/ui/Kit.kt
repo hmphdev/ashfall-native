@@ -19,6 +19,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -35,7 +36,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -43,19 +46,29 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 /**
  * The shared parts every screen is built from.
@@ -522,3 +535,36 @@ internal fun Modifier.clickableNoRipple(onClick: () -> Unit): Modifier =
         indication = null,
         onClick = onClick,
     )
+
+/**
+ * Ghost text over a text field: the typed text again in invisible ink (so it wraps and takes
+ * height exactly like the real thing) with the offered continuation in grey after it. Only the
+ * grey itself is tappable to accept - every other tap falls through to the field, so cursor
+ * placement and the IME keep working as if the ghost were not there.
+ */
+@Composable
+internal fun BoxScope.GhostOverlay(input: String, ghost: String, style: TextStyle, maxLines: Int, onAccept: () -> Unit) {
+    if (input.isEmpty() || ghost.isEmpty()) return
+    var wpx by remember { mutableStateOf(0) }          // overlay width, to keep taps inside the field
+    var hit by remember(ghost, input) { mutableStateOf<Rect?>(null) }   // where the grey sits
+    BasicText(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = Color.Transparent)) { append(input) }
+            withStyle(SpanStyle(color = Ash.Faint)) { append(ghost) }
+        },
+        style = style, maxLines = maxLines, softWrap = maxLines > 1, overflow = TextOverflow.Clip,
+        onTextLayout = { res ->
+            val line = res.getLineForOffset(input.length)
+            hit = res.getBoundingBox(input.length).let { Rect(it.left, it.top, res.getLineRight(line), it.bottom) }
+        },
+        modifier = Modifier.matchParentSize().onSizeChanged { wpx = it.width },
+    )
+    val r = hit?.takeIf { it.right <= wpx } ?: return   // grey pushed out of view: nothing to tap
+    val density = LocalDensity.current
+    Box(
+        Modifier
+            .offset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
+            .size(with(density) { r.width.toDp() }, with(density) { r.height.toDp() })
+            .clickableNoRipple(onAccept),
+    )
+}

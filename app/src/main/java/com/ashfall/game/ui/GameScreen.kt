@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.ashfall.game.CombatInput
 import com.ashfall.game.GamePrefs
 import com.ashfall.game.GameSurfaceView
 import com.ashfall.game.KeyboardInput
@@ -59,12 +60,11 @@ import com.ashfall.game.talk.CampaignStore
 import com.ashfall.game.talk.CampaignWriter
 import com.ashfall.game.talk.LiveContext
 import com.ashfall.game.game.Compass
-import com.ashfall.game.game.Landmarks
 import com.ashfall.game.game.Place
-import com.ashfall.game.game.Quest
 import com.ashfall.game.game.SaveState
 import com.ashfall.game.game.SaveStore
 import com.ashfall.game.game.Site
+import com.ashfall.game.game.Spine
 import com.ashfall.game.game.TalkTarget
 import com.ashfall.game.game.clockText
 import com.ashfall.game.talk.TalkController
@@ -74,7 +74,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
-fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInput, saves: SaveStore, initialSave: SaveState) {
+fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInput, combatInput: CombatInput, saves: SaveStore, initialSave: SaveState) {
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
@@ -100,10 +100,18 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     val campaignStore = remember { CampaignStore(context) }
     val talk = remember { TalkController(scope, router, campaignStore) }
     val writer = remember { CampaignWriter(router) }
+    val setupGhost = remember {
+        GhostComposer(scope) { draft, _ ->
+            router.complete(draft, emptyList(),
+                "You are a text-completion engine. The last message is the player's own half-written " +
+                    "wish for their story: who they want to be, what they are after, or how it should feel. " +
+                    "Continue it mid-sentence: a few words, plain language, in their own voice. Output " +
+                    "ONLY the continuation - no quotes, no lists, no commentary.")
+        }
+    }
 
     // ---- the playthrough
     var save by remember { mutableStateOf(initialSave) }
-    val landmarks = remember(save.seed) { Landmarks.parse(NativeEngine.landmarks()) }
 
     // ---- engine state
     var flags by remember { mutableIntStateOf(0) }
@@ -111,6 +119,9 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     var gpuMs by remember { mutableFloatStateOf(-1f) }
     var renderScale by remember { mutableFloatStateOf(1f) }
     var stamina by remember { mutableFloatStateOf(1f) }
+    var combatStatus by remember { mutableIntStateOf(NativeEngine.COMBAT_NONE) }
+    val combatHealth = remember { mutableFloatStateOf(1f) }
+    val combatPosture = remember { mutableFloatStateOf(0f) }
     var clock by remember { mutableFloatStateOf(8f) }
     var target by remember { mutableStateOf<TalkTarget?>(null) }
     var ride by remember { mutableStateOf("") }
@@ -144,8 +155,32 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     val inSetup = campaign == null
     val chatting = talk.open
     val paused = menuOpen || aiOpen || mapOpen
-    LaunchedEffect(paused) { NativeEngine.setPaused(paused) }
-    LaunchedEffect(save.embers, save.beacon) { NativeEngine.setProgress(save.embers, save.beacon) }
+    LaunchedEffect(paused) { combatInput.updateUiPaused(paused) }
+
+    fun combatAllowed(): Boolean = combatInput.active && flags and NativeEngine.FLAG_READY != 0 &&
+        !showTitle && talk.campaign != null && !talk.open && !keyboard.typing &&
+        !menuOpen && !aiOpen && !mapOpen && !graphicsOpen && reportStep == null
+
+    fun combatActionAllowed(): Boolean = combatAllowed() && NativeEngine.combatStatus() != NativeEngine.COMBAT_DOWNED
+
+    fun releaseCombatGuard() {
+        keyboard.clearGuard()
+        combatInput.releaseGuard()
+    }
+
+    fun blade() {
+        if (combatActionAllowed()) NativeEngine.combatAttack()
+    }
+
+    fun dodge() {
+        if (combatActionAllowed()) NativeEngine.combatDodge()
+    }
+
+    val showCombatHud = combatAllowed() && combatStatus != NativeEngine.COMBAT_NONE
+    val showCombatButtons = combatAllowed() && combatStatus != NativeEngine.COMBAT_DOWNED
+    LaunchedEffect(showCombatButtons) {
+        if (!showCombatButtons) releaseCombatGuard()
+    }
 
     fun persist(s: SaveState = save) {
         val p = NativeEngine.pose()
@@ -180,28 +215,18 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             moving -> "moving about close by"
             else -> "standing close by"
         }
-        val found = Quest.count(save.embers)
-        val quest = when {
-            save.beacon -> "the traveller relit the beacon of Ashfall with all seven embers"
-            found == 0 -> "the traveller is looking for the seven lost embers and carries none yet"
-            else -> "the traveller carries $found of the seven embers"
-        }
-        return LiveContext(weatherText, state, metBefore = false, quest = quest, rumour = rumour)
+        return LiveContext(weatherText, state, metBefore = false, quest = talk.campaign?.spine.orEmpty(), rumour = rumour)
     }
 
     fun openTalk() {
         val who = target ?: return
-        if (talk.open || talk.campaign == null || paused) return
-        // everyone has heard something: talking to someone tells you where the next ember lies
-        val p = NativeEngine.pose()
-        val next = Quest.nextRumour(landmarks, save.embers, save.revealed, p[0], p[1])
-        val rumour = next?.let { Quest.rumourText(it, p[0], p[1]) }.orEmpty()
-        if (next != null) {
-            persist(save.copy(revealed = save.revealed or (1 shl next.biome)))
-            notice = "Heard of an ember in the ${next.title.lowercase()} · marked on your compass"
-        }
+        if (talk.open || talk.campaign == null || paused || NativeEngine.combatStatus() != NativeEngine.COMBAT_NONE) return
+        releaseCombatGuard()
+        // a thread from the local gossip to pass on if the talk turns to news
+        val thread = Spine.thread(talk.campaign, place.biome, place.name)
+        if (thread.isNotBlank()) notice = "A thread of talk: $thread"
         NativeEngine.setDialogueOpen(true)
-        talk.start(who, liveContext(rumour))
+        talk.start(who, liveContext(thread))
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
@@ -209,13 +234,6 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         talk.close()
         NativeEngine.setDialogueOpen(false)
         keyboard.typing = false
-    }
-
-    fun lightBeacon() {
-        if (save.beacon || Quest.count(save.embers) < Quest.TOTAL) return
-        persist(save.copy(beacon = true))
-        toast = "THE BEACON BURNS" to "Ashfall's fire is lit again. Seven embers, home."
-        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
     }
 
     fun travel(site: Site) {
@@ -294,6 +312,13 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             withFrameNanos { now ->
                 val f = NativeEngine.stateFlags()
                 if (f != flags) flags = f
+                val status = if (f and NativeEngine.FLAG_READY != 0) NativeEngine.combatStatus() else NativeEngine.COMBAT_NONE
+                combatStatus = status
+                if (status != NativeEngine.COMBAT_NONE) {
+                    combatHealth.floatValue = NativeEngine.combatHealth()
+                    combatPosture.floatValue = NativeEngine.combatPosture()
+                }
+                if (!combatAllowed() || status == NativeEngine.COMBAT_DOWNED) releaseCombatGuard()
                 val blocked = reportStep != null || talk.campaign == null || titleNow
                 val mx = if (blocked) 0f else (stick.x + keyboard.axisX()).coerceIn(-1f, 1f)
                 val my = if (blocked) 0f else (stick.y + keyboard.axisY()).coerceIn(-1f, 1f)
@@ -317,16 +342,6 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                     target = TalkTarget.parse(NativeEngine.talkTarget())
                     ride = NativeEngine.mountTarget()
                     place = Place.parse(NativeEngine.placeInfo())
-                    // an ember just picked up?
-                    val e = NativeEngine.embers()
-                    if (e != save.embers && f and NativeEngine.FLAG_READY != 0) {
-                        val new = e and save.embers.inv()
-                        val title = landmarks.shrines.firstOrNull { (new shr it.biome) and 1 == 1 }?.title ?: ""
-                        val n = Quest.count(e)
-                        persist(save.copy(embers = e))
-                        toast = "EMBER OF THE $title" to if (n >= Quest.TOTAL) "All seven! Take them home to Ashfall." else "$n of ${Quest.TOTAL} embers"
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    }
                     if (talk.campaign != null && f and NativeEngine.FLAG_READY != 0 && !currentPaused && !titleNow &&
                         talk.tick(TalkTarget.parse(NativeEngine.nearbyPerson()), liveContext())) {
                         NativeEngine.setDialogueOpen(false)
@@ -344,12 +359,14 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     }
     DisposableEffect(Unit) { onDispose { persist() } }
 
-    DisposableEffect(keyboard) {
+    DisposableEffect(keyboard, combatInput) {
+        keyboard.combatEnabled = ::combatActionAllowed
         keyboard.onAction = { action ->
             when (action) {
-                KeyboardInput.Action.Talk -> if (!showTitle) {
-                    if (flags and NativeEngine.FLAG_NEAR_BEACON != 0 && target == null) lightBeacon() else openTalk()
-                }
+                KeyboardInput.Action.Blade -> blade()
+                KeyboardInput.Action.Dodge -> dodge()
+                is KeyboardInput.Action.Guard -> combatInput.holdGuard(action.held && combatActionAllowed(), touch = false)
+                KeyboardInput.Action.Talk -> if (!showTitle) openTalk()
                 KeyboardInput.Action.Close -> when {
                     aiOpen -> aiOpen = false
                     graphicsOpen -> graphicsOpen = false
@@ -365,7 +382,11 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 }
             }
         }
-        onDispose { keyboard.onAction = null }
+        onDispose {
+            releaseCombatGuard()
+            keyboard.combatEnabled = null
+            keyboard.onAction = null
+        }
     }
     BackHandler(enabled = true) {
         when {
@@ -380,17 +401,10 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         }
     }
 
-    // compass marks: embers you've heard of, home, places you know nearby
-    val marks = remember(poseCellX, poseCellZ, save.revealed, save.embers, save.sites.size, save.beacon) {
+    // compass marks: the places you've found nearby
+    val marks = remember(poseCellX, poseCellZ, save.sites.size) {
         val (x, z) = pose[0] to pose[1]
         val out = ArrayList<CompassMark>()
-        for (s in landmarks.shrines)
-            if ((save.revealed shr s.biome) and 1 == 1 && (save.embers shr s.biome) and 1 == 0)
-                out += CompassMark(Compass.bearing(x, z, s.x, s.z), Color(0xFFFF9A3C), big = true)
-        landmarks.home?.let { h ->
-            if (Compass.dist(x, z, h.x, h.z) > 60f)
-                out += CompassMark(Compass.bearing(x, z, h.x, h.z), if (Quest.count(save.embers) >= Quest.TOTAL && !save.beacon) Color(0xFFFFE08A) else Color(0xFFE9E1D3), big = Quest.count(save.embers) >= Quest.TOTAL)
-        }
         for (s in save.sites)
             if (Compass.dist(x, z, s.x, s.z) in 70f..900f) out += CompassMark(Compass.bearing(x, z, s.x, s.z), Color(0x99C9A36A))
         out
@@ -417,7 +431,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                     onClick = { menuOpen = true },
                 )
                 Spacer(Modifier.height(12.dp))
-                ObjectiveLine(Quest.count(save.embers), Quest.TOTAL, Quest.objective(save.embers, save.beacon, save.revealed))
+                ObjectiveLine(Spine.objective(talk.campaign))
             }
             // top centre: the compass, and where you are
             Column(Modifier.align(Alignment.TopCenter).padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -435,7 +449,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 StatsChip(
                     fps = if (showFps) fps else 0,
                     quality = if (!showFps) "" else statsLabel(graphics, gpuMs, renderScale, probe),
-                    hint = "Left side: move   Right side: look\nPush the stick far, Shift, or RUN to sprint\nTalk to people: they know where the embers are",
+                    hint = "Left side: move   Right side: look\nPush the stick far, Shift, or RUN to sprint\nTalk to people: they know the world in their own words",
                     hintVisible = hintVisible && !chatting,
                     notice = notice ?: reportStep,
                     onTap = { graphics = nextPreset(graphics) },
@@ -443,24 +457,39 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 )
             }
 
-            BarkSubtitle(talk.bark, Modifier.align(Alignment.BottomCenter).padding(bottom = if (chatting) 250.dp else 120.dp))
+            val barkBottom = if (chatting) 250.dp else if (showCombatHud) 176.dp else 120.dp
+            BarkSubtitle(talk.bark, Modifier.align(Alignment.BottomCenter).padding(bottom = barkBottom))
+
+            if (showCombatHud) CombatHud(
+                combatStatus, { combatHealth.floatValue }, { combatPosture.floatValue }, { stamina },
+                Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp),
+            )
+            if (showCombatButtons) CombatButtons(
+                onBlade = ::blade,
+                onGuard = { combatInput.holdGuard(it && combatActionAllowed(), touch = true) },
+                onDodge = ::dodge,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 30.dp, bottom = 34.dp),
+            ) {
+                if (combatStatus == NativeEngine.COMBAT_NONE) SprintButton(
+                    on = sprintOn, stamina = stamina, onToggle = { sprintOn = !sprintOn },
+                )
+            }
 
             if (!chatting) {
-                val nearBeacon = flags and NativeEngine.FLAG_NEAR_BEACON != 0 && !save.beacon && Quest.count(save.embers) >= Quest.TOTAL
                 val who = target
                 TalkButton(
-                    visible = (who != null || nearBeacon) && !paused,
-                    label = if (nearBeacon && who == null) "Light the beacon" else if (who == null) "Talk" else "Talk to ${talk.nameFor(who)}",
-                    onClick = { if (nearBeacon && who == null) lightBeacon() else openTalk() },
+                    visible = who != null && !paused && combatStatus == NativeEngine.COMBAT_NONE,
+                    label = if (who == null) "Talk" else "Talk to ${talk.nameFor(who)}",
+                    onClick = ::openTalk,
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 112.dp),
                 )
                 TalkButton(
-                    visible = (ride.startsWith("Horse") || ride == "Riding") && !paused,
+                    visible = (ride.startsWith("Horse") || ride == "Riding") && !paused && combatStatus == NativeEngine.COMBAT_NONE,
                     label = if (ride == "Riding") "Dismount" else "Ride",
-                    onClick = { NativeEngine.mount() },
+                    onClick = { if (NativeEngine.combatStatus() == NativeEngine.COMBAT_NONE) NativeEngine.mount() },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 28.dp, bottom = 178.dp),
                 )
-                SprintButton(
+                if (!showCombatButtons && combatStatus == NativeEngine.COMBAT_NONE) SprintButton(
                     on = sprintOn, stamina = stamina, onToggle = { sprintOn = !sprintOn },
                     modifier = Modifier.align(Alignment.BottomEnd).padding(end = 30.dp, bottom = 34.dp),
                 )
@@ -474,12 +503,14 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             )
         }
 
-        Reticle(near = target != null && !chatting, hidden = chatting || inSetup || paused || showTitle)
+        Reticle(near = target != null && !chatting && combatStatus == NativeEngine.COMBAT_NONE,
+            hidden = chatting || inSetup || paused || showTitle)
         ArrivalCard(arrival.takeIf { !inSetup && !paused && !showTitle }, null)
         Toast(if (showTitle) null else toast?.first, toast?.second)
 
         if (inSetup && ready && !showTitle) SetupScreen(
             writer = writer,
+            ghost = setupGhost,
             aiReady = router.hasProviders(),
             onOpenAi = { aiOpen = true },
             onTyping = { keyboard.typing = it },
@@ -517,7 +548,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 },
             ),
         )
-        if (mapOpen) MapScreen(save, landmarks, mapPose[0], mapPose[1], mapPose[2], onTravel = ::travel, onClose = { mapOpen = false })
+        if (mapOpen) MapScreen(save, mapPose[0], mapPose[1], mapPose[2], onTravel = ::travel, onClose = { mapOpen = false })
         AnimatedVisibility(
             visible = showTitle,
             enter = fadeIn(tween(0)),
@@ -526,8 +557,6 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         ) {
             TitleScreen(
                 campaignTitle = campaign?.title,
-                embers = Quest.count(save.embers),
-                beacon = save.beacon,
                 ready = ready,
                 aiLabel = router.current()?.label ?: "Offline",
                 quality = graphics.preset() ?: Quality.BALANCED,
@@ -575,8 +604,7 @@ private fun nextPreset(g: GraphicsSettings): GraphicsSettings = (g.preset()?.nex
 private fun journal(s: SaveState, peopleMet: Int): String {
     val mins = s.playSeconds / 60
     val time = if (mins < 60) "$mins min" else "${mins / 60} h ${mins % 60} min"
-    return "Embers: ${Quest.count(s.embers)} of ${Quest.TOTAL}${if (s.beacon) " · the beacon burns" else ""}\n" +
-        "Places found: ${s.sites.size} · visited: ${s.visitedIds.size} · people met: $peopleMet\n" +
+    return "Places found: ${s.sites.size} · visited: ${s.visitedIds.size} · people met: $peopleMet\n" +
         "World seed ${s.seed} · played $time"
 }
 

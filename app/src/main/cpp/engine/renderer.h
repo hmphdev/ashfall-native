@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "assets.h"
+#include "combat.h"
 #include "platform.h"
 #include "world.h"
 
@@ -127,6 +128,11 @@ struct FrameParams {
         float dist = 0;     // metres from the camera
     };
     std::vector<PersonPose> people;
+    // One duel. World-space base-to-tip spans from swordPose(); radius 0 hides a blade.
+    Capsule playerBlade{}, enemyBlade{};
+    Vec3 enemyCombatHead{};      // world-space head anchor; the marker sits a little above this
+    float enemyPosture = -1.f;   // < 0 hides the bar; 0..1 fills it (1 = bright red)
+    float enemyPeril = 0.f;      // > 0 flashes the windup marker (strength 0..1)
     // the player's horse: one mesh, drawn wherever it stands (it is not part of any chunk)
     bool mount = false, mountRigOn = false;
     Mat4 mountModel;
@@ -144,7 +150,7 @@ struct FrameParams {
 
 class Renderer {
 public:
-    // Creates programs, the texture arrays and the fire effect meshes. Called on every new GL context.
+    // Creates programs, texture arrays and procedural effect meshes on every new GL context.
     bool init(const TexturePak& tex, const Quality& q);
     // Uploads every sky (indexed by Atmosphere::skyA / skyB).
     void setSkies(const std::vector<SkyData>& skies);
@@ -241,6 +247,8 @@ private:
     bool onShadowMap(Vec3 lo, Vec3 hi) const;
     GLint activeShadowModel_ = -1;  // the model uniform of the shadow program in use
     void drawCharacters(const FrameParams& f, bool outline);
+    void drawSword(const FrameParams& f, const Mat4& viewProj, const Capsule& blade, bool player);
+    void drawCombatMarker(const FrameParams& f, const Mat4& viewProj);
     // Draws the cells of a static batch that intersect the view frustum (and, if maxDist > 0, lie
     // within maxDist of the camera); visible neighbours merge into one draw call.
     void drawCells(const Batch& b, const std::vector<World::Cell>& cells, int mode, float maxDist = 0,
@@ -269,6 +277,14 @@ private:
         GLint viewProj, tex, nrm, sky, ripple, time, cam, sunDir, sunCol, hemiSky, shallow, deep, skyRot, skyLift,
             skyScale, overcast, weather, exposure, grade, invRes, haze, fogCol;
     } wt_{};
+    struct {
+        GLuint id = 0;
+        GLint vp, model, normal, cam, sunDir, sun, ambient, fog, fogColor, cue, exposure, grade, invRes;
+    } swordProg_{};
+    struct {
+        GLuint id = 0;
+        GLint anchor, sizes, cue;
+    } combatMark_{};
     GLint lnVP_ = -1, skyOvercast_ = -1, skyFlash_ = -1;
     GLuint lineVao_ = 0, lineVbo_ = 0;
     size_t lineCap_ = 0;
@@ -284,7 +300,8 @@ private:
     // Cells are stored in world-grid order; the colour passes sort this per draw so early-Z sees
     // near surfaces first instead of shading every building behind them.
     std::vector<std::pair<float, const World::Cell*>> cellOrder_;
-    Batch ember_, flames_[3], skyDome_;
+    Batch ember_, flames_[3], skyDome_, sword_, swordSleeve_;
+    GLsizei bareSwordCount_ = 0;  // index count before the first-person hand
     Batch tails_;  // streamed every frame
     size_t tailVCap_ = 0, tailICap_ = 0;
     void streamTails(const FrameParams& f);

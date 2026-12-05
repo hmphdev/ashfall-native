@@ -82,6 +82,47 @@ class LlmRouter(private val config: () -> LlmConfig) {
         throw last ?: LlmException("All providers failed")
     }
 
+    /** Ghost-text completion for the player's half-typed line. Prefill shape, live-tested on
+     *  glm-5.3 and qwen-3-8-27b: the half-typed line hangs as the last message and the model
+     *  continues it mid-sentence. As a user message the models half the time echo context or
+     *  answer the conversation instead; as a trailing message they simply continue it. Uses
+     *  the provider's fast model when one is set, else the main model. Returns only the continuation. */
+    suspend fun complete(text: String, history: List<ChatMsg>, system: String = COMPLETE_SYS): String? {
+        val p = candidates().firstOrNull() ?: return null
+        // history roles swap so the draft is the one trailing assistant voice in the transcript
+        val msgs = history.takeLast(6).map { ChatMsg(if (it.role == "assistant") "user" else "assistant", it.text) } +
+            ChatMsg("assistant", text)
+        val sb = StringBuilder()
+        try {
+            // a big cap and a cold temperature, both live-tested: a reasoning model thinks before
+            // it continues and thinking counts against max_tokens, so a small cap returns nothing;
+            // and at 0.4 the models echo context about half the time, at 0.2 they just continue
+            Transport.stream(p.copy(model = p.fastModel.ifBlank { p.model }), system, msgs, 2048, 0.2) { sb.append(it) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return null
+        }
+        // a reasoning model streams its reasoning before the answer: keep only what follows
+        // the last closing tag of the reasoning block, split so no literal tag appears here
+        var out = sb.toString()
+        val thinkClose = "</" + "think>"
+        val close = out.lastIndexOf(thinkClose)
+        if (close >= 0) out = out.substring(close + thinkClose.length)
+        // some chat models echo the line back before continuing: keep only the tail after it
+        val t = text.trim()
+        return if (t.isNotEmpty() && out.startsWith(t) && out.length > t.length) out.substring(t.length).trim() else out.trim()
+    }
+
+    companion object {
+        /** The talk-input completion instruction; wording live-tested, see complete(). */
+        val COMPLETE_SYS = "You are a text-completion engine. The conversation is given with roles " +
+            "swapped; the last message is the player's own half-typed line of dialogue. Continue that " +
+            "line mid-sentence: usually 3 to 12 words, in the player's own voice and direction. " +
+            "Output ONLY the continuation - no quotes, no commentary, never answer the conversation " +
+            "for them."
+    }
+
     /** Sends a tiny request through one provider; returns a human-readable status line. */
     suspend fun test(p: ProviderSettings): String {
         val t0 = System.currentTimeMillis()

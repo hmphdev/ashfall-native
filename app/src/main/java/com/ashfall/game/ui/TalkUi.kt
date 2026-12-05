@@ -36,7 +36,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
@@ -108,6 +107,7 @@ fun ChatPanel(talk: TalkController, onSend: (String) -> Unit, onLeave: () -> Uni
                 val send = {
                     if (input.isNotBlank()) onSend(input)
                     input = ""
+                    talk.ghost.onInput("")
                 }
                 Box(
                     Modifier.weight(1f)
@@ -118,7 +118,7 @@ fun ChatPanel(talk: TalkController, onSend: (String) -> Unit, onLeave: () -> Uni
                 ) {
                     if (input.isEmpty()) BasicText("Say something…", style = Ash.choice.copy(color = Ash.Faint))
                     BasicTextField(
-                        input, { input = it },
+                        input, { input = it; talk.ghost.onInput(it) },
                         textStyle = Ash.choice,
                         cursorBrush = SolidColor(Ash.Accent),
                         singleLine = true,
@@ -126,6 +126,9 @@ fun ChatPanel(talk: TalkController, onSend: (String) -> Unit, onLeave: () -> Uni
                         keyboardActions = KeyboardActions(onSend = { send() }),
                         modifier = Modifier.fillMaxWidth().onFocusChanged { onTyping(it.isFocused) },
                     )
+                    // the ghost: the player's line in invisible ink, the offered continuation in grey.
+                    // A tap on the grey takes it; every other tap falls through to the field.
+                    GhostOverlay(input, talk.ghost.ghost, Ash.choice, 1) { input = talk.ghost.accept() }
                 }
                 Spacer(Modifier.width(8.dp))
                 Chip("Say", accent = true) { send() }

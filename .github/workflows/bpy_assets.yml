@@ -11,9 +11,14 @@ on:
         description: "Mesh name exported into the ASHM .pak"
         required: false
         default: "ashfall_house_hero"
+      native_source_run:
+        description: "Optional: render birches from this asset run with the native engine instead"
+        required: false
+        type: string
 
 jobs:
   build-and-render:
+    if: inputs.native_source_run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -53,7 +58,7 @@ jobs:
           SCRIPT="${{ github.event.inputs.script || 'blender_house.py' }}"
           ASSET="${{ github.event.inputs.asset_name || 'ashfall_house_hero' }}"
           blender --version
-          blender -b --factory-startup -P "$SCRIPT" -- \
+          blender -b --factory-startup --python-exit-code 1 -P "$SCRIPT" -- \
             --out bpy_scene.npz \
             --blend "${ASSET}.blend" \
             --pak "${ASSET}.pak" \
@@ -64,15 +69,19 @@ jobs:
         working-directory: tools/assets
         run: |
           SCRIPT="${{ github.event.inputs.script || 'blender_house.py' }}"
+          EXTRA=()
           if [ "$SCRIPT" = "blender_wolf.py" ] || [ "$SCRIPT" = "render_wolf.py" ]; then
             RENDERER="render_wolf.py"
+          elif [ "$SCRIPT" = "blender_birches.py" ]; then
+            RENDERER="render_tree.py"
+            EXTRA+=(--grove)
           elif [ "$SCRIPT" = "blender_tree.py" ]; then
             RENDERER="render_tree.py"
           else
             RENDERER="render_showcase.py"
           fi
           echo "Rendering with $RENDERER"
-          xvfb-run -a python3 "$RENDERER" --scene bpy_scene.npz --outdir renders
+          xvfb-run -a python3 "$RENDERER" --scene bpy_scene.npz --outdir renders "${EXTRA[@]}"
           ls -lh renders/
 
       - name: Upload Rendered Images, Blender File & Engine ASHM Pak
@@ -82,5 +91,59 @@ jobs:
           path: |
             tools/assets/renders/*.png
             tools/assets/*.blend
+            tools/assets/*.glb
             tools/assets/*.pak
+          retention-days: 14
+
+  native-preview:
+    if: inputs.native_source_run != '' && github.event.repository.private
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      LP_NUM_THREADS: '4'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch stock textures
+        run: git lfs pull --include=app/src/main/assets/textures.pak --exclude=""
+      - uses: actions/download-artifact@v4
+        with:
+          name: ashfall-bpy-assets
+          path: staged
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.native_source_run }}
+      - name: Install native renderer dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl-dev libgles-dev libgl1-mesa-dri python3-pil
+      - name: Build native renderer
+        run: |
+          cmake -S tools/headless -B build/native-preview
+          cmake --build build/native-preview --target birch_preview --parallel 4
+      - name: Capture native shader frames
+        run: |
+          mkdir -p out
+          build/native-preview/birch_preview app/src/main/assets staged ashfall_birches out
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageChops
+
+          out = Path('out')
+          for path in out.glob('*.ppm'):
+              with Image.open(path) as frame:
+                  assert frame.size == (1600, 1000)
+                  frame.save(path.with_suffix('.png'))
+          lit = Image.open(out / 'birch_native.png')
+          unlit = Image.open(out / 'birch_native_unlit.png')
+          assert ImageChops.difference(lit, unlit).getbbox(), 'lit and unlit captures are identical'
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: birches-native-shading
+          path: out/*.png
+          if-no-files-found: error
           retention-days: 14

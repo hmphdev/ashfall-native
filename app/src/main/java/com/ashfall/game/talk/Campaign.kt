@@ -7,17 +7,20 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * A campaign: who the player is, what the story is about, and the keeper of the Ashfall fire (the
- * first person you meet). Everyone else in the endless world is written the first time you talk to
- * them (see PeopleWriter) and remembered from then on.
+ * A campaign: who the player is, what the story is about, and the keeper of the first fire you
+ * meet. The deep lore of the world lives in `lore` (written once by the lore passes, held by the GM
+ * and never handed out whole — see WorldLore); `spine` is the player's own situation in a line or
+ * two, the thing the objective shows. Everyone else is written the first time you talk to them
+ * (PeopleWriter) and remembered from then on.
  */
 data class Campaign(
     val title: String,
     val premise: String,       // two or three sentences: the situation the player walks into
     val tone: String,
     val player: PlayerInfo,
-    val keeper: PersonInfo,    // the keeper of the Ashfall fire, by the beacon (mesh "mara")
-    val lore: String = "",     // the embers and the beacon, in this story's words
+    val keeper: PersonInfo,    // the keeper of the first village fire (mesh "mara")
+    val spine: String = "",    // the traveller's situation, in this world's words (the objective line)
+    val lore: WorldLore = WorldLore(),
 )
 
 data class PlayerInfo(val name: String, val who: String, val why: String, val seeking: String)
@@ -28,6 +31,13 @@ data class PersonInfo(
     val background: String,
     val knows: String = "",
     val greeting: String = "",
+    val want: String = "",      // what they're after in any talk: the drive shaft of every line
+    val voice: String = "",     // their signature words and manner, drawn from their trade
+    val beliefs: String = "",   // what they hold true: their people's biased version, in their own words
+    val gossip: String = "",    // one thing they'd pass on now (a person, a place, a fear)
+    val secret: String = "",   // rare: something they half-know, and what it would cost them to tell
+    val sample: List<String> = emptyList(),  // 2-3 lines they'd actually say: the voice anchor
+    val never: String = "",     // two things they would never say or do
 )
 
 /** One person as the brain prompts with: who they are plus where they stand. */
@@ -43,6 +53,13 @@ data class Persona(
     val placeKind: String,
     val biome: String,
     val mesh: String,
+    val want: String = "",
+    val voice: String = "",
+    val beliefs: String = "",
+    val gossip: String = "",
+    val secret: String = "",
+    val sample: List<String> = emptyList(),
+    val never: String = "",
 )
 
 object Looks {
@@ -78,10 +95,12 @@ fun TalkTarget.isKeeper() = mesh == "mara" && role.contains("keeper")
 fun Campaign.keeperPersona(t: TalkTarget) = Persona(
     t.key, keeper.name, t.role, keeper.personality, keeper.background, keeper.knows, keeper.greeting,
     t.place, t.placeKind, t.biome, t.mesh,
+    keeper.want, keeper.voice, keeper.beliefs, keeper.gossip, keeper.secret, keeper.sample, keeper.never,
 )
 
 fun PersonInfo.persona(t: TalkTarget) = Persona(
     t.key, name, t.role, personality, background, knows, greeting, t.place, t.placeKind, t.biome, t.mesh,
+    want, voice, beliefs, gossip, secret, sample, never,
 )
 
 /** Saved campaign, the people met and per-person conversation memory, in app-private storage. */
@@ -120,16 +139,22 @@ class CampaignStore(context: Context) {
     companion object {
         fun encodePerson(p: PersonInfo): JSONObject = JSONObject().put("name", p.name).put("personality", p.personality)
             .put("background", p.background).put("knows", p.knows).put("greeting", p.greeting)
+            .put("want", p.want).put("voice", p.voice).put("beliefs", p.beliefs)
+            .put("gossip", p.gossip).put("secret", p.secret)
+            .put("sample", org.json.JSONArray(p.sample)).put("never", p.never)
 
         fun decodePerson(o: JSONObject) = PersonInfo(
             o.optString("name"), o.optString("personality"), o.optString("background"), o.optString("knows"), o.optString("greeting"),
+            o.optString("want"), o.optString("voice"), o.optString("beliefs"), o.optString("gossip"), o.optString("secret"),
+            o.optJSONArray("sample")?.mapNotNull { it as? String }.orEmpty(), o.optString("never"),
         )
 
         fun encode(c: Campaign): String = JSONObject().apply {
             put("title", c.title)
             put("premise", c.premise)
             put("tone", c.tone)
-            put("lore", c.lore)
+            put("spine", c.spine)
+            put("lore", c.lore.encode())
             put("player", JSONObject().put("name", c.player.name).put("who", c.player.who).put("why", c.player.why)
                 .put("seeking", c.player.seeking))
             put("keeper", encodePerson(c.keeper))
@@ -147,7 +172,8 @@ class CampaignStore(context: Context) {
                 player = PlayerInfo(pl?.optString("name").orEmpty(), pl?.optString("who").orEmpty(),
                     pl?.optString("why").orEmpty(), pl?.optString("seeking").orEmpty()),
                 keeper = k?.let { decodePerson(it) } ?: PersonInfo("", "", ""),
-                lore = o.optString("lore"),
+                spine = o.optString("spine"),
+                lore = WorldLore.decode(o.optJSONObject("lore")),
             )
         }
     }

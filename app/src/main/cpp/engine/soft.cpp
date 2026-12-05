@@ -8,7 +8,9 @@ namespace ash {
 namespace {
 
 constexpr float kStep = 1.f / 60.f;  // fixed substeps, like the tail
-constexpr float kIn = 6.f;           // the anchor's acceleration, times this, drags the handles
+constexpr float kIn = 1.5f;         // the body's acceleration, times this, drives the flesh
+constexpr float kMaxInertia = 6.f;     // m/s^2: the most body acceleration may shove the flesh
+constexpr float kSeamFade = 0.25f;     // of the support radius: the ease-down to a seam vert
 
 // body's upper 3x3, transposed: a world offset back into the body's frame (body is rigid, so this
 // is its rotation's inverse; breath is a near-uniform scale and is ignored for rotations)
@@ -27,8 +29,35 @@ std::vector<bool> softParts(const PakRig& rig) {
 
 // The soft triangles of a mesh (the tail.cpp extract loop, minus the curve): the region's vertices in
 // pack order with each one's weight from its side's handle and the side it belongs to.
+//
+// The weight is two falloffs multiplied. The radial one is the compact support of the paper: 1 at
+// the handle, 0 at the support radius (the farthest vert * 1.15, so every vert of the region sits
+// inside it). But the drawn region's boundary is not the far side of that ball - it is wherever
+// all-soft triangles end, and the pipeline's claim follows vertex labels, not the ball: the cut
+// runs along triangle connectivity (a neckline, a side seam), through verts well inside the
+// support. A vert that also appears in a mixed triangle is drawn twice - displaced by w here, at
+// rest in the static batch - so unless its weight is exactly 0 the two copies tear apart by
+// w * the handle's excursion (a 13 cm convulsion at w 0.67 was a 9 cm slit through the shirt).
+// The seam fade takes every such vert to 0 and eases its neighbours down over a quarter of the
+// radius, so the hand-back is continuous wherever the cut actually falls.
 void extract(const PakMesh& m, const PakRig& rig, const std::vector<bool>& soft, const uint8_t* sideOfPart,
              const SoftRig& r, SoftRig::Skin& out) {
+    // the seam verts: soft verts that also appear in a mixed triangle (one with a static vert)
+    std::vector<uint8_t> inSkin(m.verts.size(), 0), inMixed(m.verts.size(), 0);
+    for (size_t i = 0; i + 2 < m.idx.size(); i += 3) {
+        const bool s[3] = {soft[rig.vertexPart[m.idx[i]]], soft[rig.vertexPart[m.idx[i + 1]]],
+                           soft[rig.vertexPart[m.idx[i + 2]]]};
+        const int n = (int)s[0] + (int)s[1] + (int)s[2];
+        if (n == 3)
+            inSkin[m.idx[i]] = inSkin[m.idx[i + 1]] = inSkin[m.idx[i + 2]] = 1;
+        else if (n > 0)
+            for (int k = 0; k < 3; ++k)
+                if (s[k]) inMixed[m.idx[i + k]] = 1;
+    }
+    std::vector<Vec3> seam;
+    for (size_t v = 0; v < m.verts.size(); ++v)
+        if (inSkin[v] && inMixed[v])
+            seam.push_back({m.verts[v].px, m.verts[v].py, m.verts[v].pz});
     std::vector<int> remap(m.verts.size(), -1);
     for (size_t i = 0; i + 2 < m.idx.size(); i += 3) {
         uint32_t a = m.idx[i], b = m.idx[i + 1], c = m.idx[i + 2];
@@ -39,9 +68,16 @@ void extract(const PakMesh& m, const PakRig& rig, const std::vector<bool>& soft,
                 const Vertex& x = m.verts[v];
                 int s = sideOfPart[rig.vertexPart[v]];
                 const SoftRig::Side& side = r.side[s];
+                Vec3 rest{x.px, x.py, x.pz};
                 // the compact support: 1 at the handle, exactly 0 at and beyond the radius
-                float d = length(Vec3{x.px, x.py, x.pz} - side.pivot);
+                float d = length(rest - side.pivot);
                 float w = side.radius > 0 ? smoothstep(0.f, 1.f, 1.f - d / side.radius) : 0.f;
+                // ...times the ease-down to the nearest seam vert (0 there, 1 past a quarter radius)
+                if (!seam.empty()) {
+                    float best = 1e9f;
+                    for (const Vec3& p : seam) best = std::min(best, length(rest - p));
+                    w *= smoothstep(0.f, 1.f, best / (side.radius * kSeamFade));
+                }
                 out.verts.push_back(x);
                 out.w.push_back(w);
                 out.side.push_back((uint8_t)s);
@@ -115,35 +151,71 @@ std::shared_ptr<const SoftRig> SoftRig::build(const PakMesh& full, const PakRig&
     return r;
 }
 
-void SoftSim::step(const SoftRig& rig, const Mat4& body, const Mat4& breath, float t) {
+void SoftSim::step(const SoftRig& rig, const Mat4& body, const Mat4& torso, const Mat4& breath,
+                   float t) {
     Vec3 anchor[2][2];
     for (int h = 0; h < 2; ++h) {
-        anchor[h][0] = body.point(breath.point(rig.side[h].pivot));
-        anchor[h][1] = body.point(breath.point(edgeAnchor(rig.side[h])));
+        // the pivot the way the static mesh draws it: the torso's walk pose, then breathing
+        anchor[h][0] = body.point(breath.point(torso.point(rig.side[h].pivot)));
+        anchor[h][1] = body.point(breath.point(torso.point(edgeAnchor(rig.side[h]))));
     }
     if (!live || lastT < 0 || t - lastT > 0.5f || t < lastT) {
         // first sight (or back after a while): hanging quietly at its anchors
         for (int h = 0; h < 2; ++h)
             for (int e = 0; e < 2; ++e) {
                 pos[h][e] = anchor[h][e], vel[h][e] = {};
-                lastAnchor[h][e] = anchor[h][e], lastAnchorVel[h][e] = {};
+                lastAnchor[h][e] = anchor[h][e], lastAnchorVel[h][e] = {}, lastInertia[h][e] = {};
             }
         live = true;
         acc = 0;
         lastT = t;
     }
-    acc += t - lastT;
+    // The handles simulate in the body's co-moving frame: whatever the walk pose does to the
+    // anchors - a patrol's motion, its bob, the lurch of its onset - is applied to them
+    // kinematically (pos rides the anchor's per-frame travel), and the spring only ever feels the
+    // flesh's own displacement from rest. A spring that had to *track* common-mode motion was
+    // forced by the walk's own ~2 Hz bob, right on the free edge's natural frequency, and pumped a
+    // 2 cm input into an 8 cm flap; a walk's onset (a velocity step no second-order system can
+    // follow) threw the whole region 8 cm off the body before it caught up. What the flesh should
+    // feel of the walk is its acceleration, and only that: measured once per frame (not per
+    // substep - a frame that runs two substeps sees the same anchor in both, and the per-substep
+    // read sawtoothed the velocity and pumped a plain walk into a 13 cm convulsion), smoothed 50%
+    // (a walk blending in ramps over a couple of frames; a snapped pose over one) and capped
+    // (the tail's kMaxAccel idiom, tail.cpp): the bob reads as a small jiggle, a teleport is not
+    // a shove.
+    const float dt = std::max(t - lastT, 1e-4f);
+    Vec3 inertia[2][2];
+    for (int h = 0; h < 2; ++h)
+        for (int e = 0; e < 2; ++e) {
+            // ride the anchor: the handles' positions follow the body, rigidly
+            const Vec3 d = anchor[h][e] - lastAnchor[h][e];
+            pos[h][e] += d;
+            // the flesh's own driving signal: the anchors' acceleration, kIn times it, capped and
+            // then smoothed - in that order. Capping the raw force and smoothing what passed keeps
+            // the cap a bound on the shove while a ramping blend-in (the walk's onset spreads its
+            // acceleration over a few frames) reads as one small kick; smoothing first let the cap
+            // flatten the ramp into a plateau and deliver five times the impulse.
+            const Vec3 raw = d * (1.f / dt);
+            Vec3 f = (raw - lastAnchorVel[h][e]) * (kIn / dt);
+            const float fm = length(f);
+            if (fm > kMaxInertia) f = f * (kMaxInertia / fm);
+            inertia[h][e] = lerp(lastInertia[h][e], f, 0.5f);
+            lastInertia[h][e] = inertia[h][e];
+            lastAnchorVel[h][e] = raw;
+            lastAnchor[h][e] = anchor[h][e];
+        }
+    acc += dt;
     lastT = t;
     // a frame's worth of time is a difference of two large floats, so it can land a hair under kStep
     // and cost the chest a whole substep (it would lag the body by a frame); the sliver of debt this
     // leaves in acc is carried and repaid next frame, so the spring does not run fast
     while (acc >= kStep - 1e-4f) {
         acc -= kStep;
-        substep(rig, anchor);
+        substep(rig, anchor, inertia);
     }
 }
 
-void SoftSim::substep(const SoftRig& rig, const Vec3 anchor[2][2]) {
+void SoftSim::substep(const SoftRig& rig, const Vec3 anchor[2][2], const Vec3 inertia[2][2]) {
     for (int h = 0; h < 2; ++h) {
         const SoftRig::Side& s = rig.side[h];
         // looser handles (higher `soft`) are slower, less damped springs that sag more; tuned on the
@@ -159,26 +231,28 @@ void SoftSim::substep(const SoftRig& rig, const Vec3 anchor[2][2]) {
             // back to the static mesh when you walk away, and a bigger resting droop would pop there.
             // The edge sags the most, which is what gives the region a hanging lower contour.
             const float sag = s.soft * 0.02f * (e == 1 ? 2.6f : 1.f);
-            // the anchor's velocity this substep, smoothed 50% (a snap is not a shove); its change is
-            // the anchor's acceleration, which drags the handle along - inertia
-            const Vec3 av = (anchor[h][e] - lastAnchor[h][e]) * (1.f / kStep);
-            const Vec3 avSm = lerp(lastAnchorVel[h][e], av, 0.5f);
             // The edge aims at the pole's *displaced* position, not its own anchor: that coupling is
             // what makes the bottom of the region swing further than the top and go out of phase
             // with the other side, instead of both halves sliding as one rigid patch.
             Vec3 aim = anchor[h][e];
             if (e == 1) aim += (pos[h][0] - anchor[h][0]) * 0.55f;
+            // the anchors' acceleration, per step()'s co-moving ride-along, is all of the walk the
+            // flesh feels: measured once per frame there, smoothed and capped (a snap is not a shove)
             const Vec3 a = (pos[h][e] - aim) * (-k) - vel[h][e] * c + Vec3{0, -9.8f, 0} * sag +
-                           (avSm - lastAnchorVel[h][e]) * (kIn / kStep);
-            lastAnchorVel[h][e] = avSm;
-            lastAnchor[h][e] = anchor[h][e];
+                           inertia[h][e];
             vel[h][e] += a * kStep;
             pos[h][e] += vel[h][e] * kStep;
             // the handle stays within its support radius: the mesh can neither sink into the ribcage
-            // nor fly off
+            // nor fly off. The tether is inelastic - the outward velocity dies with the clamp - or a
+            // hard shove leaves the handle flying at the limit and it bounces there for seconds.
             const Vec3 off = pos[h][e] - anchor[h][e];
             const float m = length(off), lim = s.radius * 0.6f;
-            if (m > lim) pos[h][e] = anchor[h][e] + off * (lim / m);
+            if (m > lim) {
+                pos[h][e] = anchor[h][e] + off * (lim / m);
+                const Vec3 n = off * (1.f / m);
+                const float vn = dot(vel[h][e], n);
+                if (vn > 0) vel[h][e] = vel[h][e] - n * vn;
+            }
         }
     }
 }
@@ -191,13 +265,13 @@ float SoftSim::maxOffset() const {
     return m;
 }
 
-void SoftSim::skin(const SoftRig& rig, const Mat4& body, const Mat4& breath, int which, float fade,
-                   std::vector<Vertex>& verts, std::vector<uint32_t>& idx) const {
+void SoftSim::skin(const SoftRig& rig, const Mat4& body, const Mat4& torso, const Mat4& breath,
+                   int which, float fade, std::vector<Vertex>& verts, std::vector<uint32_t>& idx) const {
     const SoftRig::Skin& sk = rig.skin[which ? 1 : 0];
     Vec3 off[2][2];  // each handle's offset from its anchor, in the body's frame
     for (int h = 0; h < 2; ++h) {
-        off[h][0] = toBody(body, pos[h][0] - body.point(breath.point(rig.side[h].pivot)));
-        off[h][1] = toBody(body, pos[h][1] - body.point(breath.point(edgeAnchor(rig.side[h]))));
+        off[h][0] = toBody(body, pos[h][0] - body.point(breath.point(torso.point(rig.side[h].pivot))));
+        off[h][1] = toBody(body, pos[h][1] - body.point(breath.point(torso.point(edgeAnchor(rig.side[h])))));
     }
     // The region's rest extent, for the crease signal: how far each side reaches from its pivot, so
     // a displacement can be measured against the size of the thing being deformed rather than in
@@ -234,9 +308,11 @@ void SoftSim::skin(const SoftRig& rig, const Mat4& body, const Mat4& breath, int
             shaped = (ax * (par * (0.6f * strain)) + rPerp * (-0.3f * strain));
         }
         // breathing folded in with the pack's own weight (a), exactly as the static mesh's shader
-        // would, so the seam never shows; then the shaped offset, carried by the baked weight
+        // would (torso pose, then breath), so the seam never shows; then the shaped offset, carried
+        // by the baked weight
         disp[i] = (shaped + d) * w * fade;
-        pos[i] = body.point(lerp(rest, breath.point(rest), sk.verts[i].a / 255.f) + disp[i]);
+        pos[i] = body.point(lerp(torso.point(rest), breath.point(torso.point(rest)),
+                                 sk.verts[i].a / 255.f) + disp[i]);
     }
 
     // Normals from the displaced neighbourhood, like the tail's frames: a moving region that keeps
@@ -266,7 +342,7 @@ void SoftSim::skin(const SoftRig& rig, const Mat4& body, const Mat4& breath, int
         // an 11 cm chest is already a visible fold, so the gate is a small fraction of the radius
         const float moved = length(disp[i]);
         const float foldGate = smoothstep(0.f, s.radius * 0.03f, moved);
-        Vec3 n = normalize(body.dir({x.nx / 127.f, x.ny / 127.f, x.nz / 127.f}));
+        Vec3 n = normalize(body.dir(torso.dir({x.nx / 127.f, x.ny / 127.f, x.nz / 127.f})));
         const float l = length(nrm[i]);
         if (l > 1e-6f) n = normalize(lerp(n, nrm[i] * (1.f / l), sk.w[i] * 0.85f * foldGate));
         v.nx = (int8_t)std::lround(clampf(n.x, -1, 1) * 127);

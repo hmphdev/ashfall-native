@@ -7,7 +7,7 @@
 //   height    a shared landform (sea floor, coast, inland rise, mountain ridges, rivers) plus each biome's
 //             own relief, blended by weight; flattened under structures
 //   water     one sea level: the sea, lakes in hollows and river channels all fill up to it
-//   structures villages, walled cities, outposts, ruins, camps and the ember shrines, one candidate per
+//   structures villages, walled cities, outposts, ruins, camps and the old stone shrines, one candidate per
 //             cell of a coarse grid; see structures.h for what gets built
 //   trails    a seeded graph of dirt trails over the settlements: every village, city, outpost, shrine,
 //             ruin and oasis links to its nearest two peers within 700 m (mutual proposals dedup, no
@@ -51,6 +51,12 @@ struct Ground {
     float h = 0;      // final height
     float base = 0;   // the landform's base level here (rock and snow thresholds are measured from it)
     float river = 0;  // 0..1: inside a river channel
+    // The water surface at this spot: sea level out at sea, and the channel's own elevation for a
+    // river. Rivers used to be forced flat to sea level because the world's water was one plane; with
+    // a per-spot surface a river can run at its true height, which is what keeps a channel from
+    // needing a 25 m trench through a hillside to reach a flat sea. `river` is the mask that decides
+    // whether this is the sea or a channel (surfaces blend across the bank).
+    float water = 0;
     BiomeMix mix;
 };
 
@@ -64,7 +70,6 @@ struct Structure {
     float radius = 0;        // the ground is flat within this radius (blending out to 1.35x)
     float base = 0;          // ground height of the flat
     int biome = 0;           // biome at the centre
-    int ember = -1;          // SHRINE: index of the biome whose ember rests here
     bool spawn = false;      // the village where the game starts (Ashfall)
     std::string name;
 };
@@ -113,15 +118,21 @@ public:
     BiomeMix biomes(const Climate& c) const;
     float height(float x, float z) const { return ground(x, z).h; }
     Ground ground(float x, float z) const;
-    // How deep the water is here (<= 0: dry land).
-    float waterDepth(float x, float z) const { return kSeaLevel - height(x, z); }
+    // How deep the water is here (<= 0: dry land). Measured against the spot's own surface, not sea
+    // level: a lake sits at its spill height and a river at its own elevation, and every caller of
+    // this - swimming, spawning, scattering, pathing - means "is there water here", not "is this
+    // ground below the sea".
+    float waterDepth(float x, float z) const {
+        const Ground g = ground(x, z);
+        return g.water - g.h;
+    }
 
     // Every structure whose flattened area reaches within `radius` of (x, z).
     void structuresNear(float x, float z, float radius, std::vector<Structure>& out) const;
     // Where the game starts: just outside the spawn village, facing it.
     Vec3 spawn(float* yaw) const;
     const Structure& spawnVillage() const { return spawnVillage_; }
-    // The ember shrines, one per biome with `ember` set (empty slots have kind NONE).
+    // The old stone shrines, one per shrine biome (empty slots have kind NONE).
     const std::vector<Structure>& shrines() const { return shrines_; }
 
     // Top-down colours for the world map: `size` x `size` pixels (ARGB) centred on (cx, cz).
@@ -187,8 +198,7 @@ private:
     };
 
     float raw(float x, float z, Ground* g) const;  // height before structures flatten it
-    // The two river masks at a spot (0..1): `x` the broad spine, `y` the narrower tributaries.
-    Vec2 riverChannels(float x, float z) const;
+
     // Scores a possible settlement pad from the ground around it, not from the arbitrary cell slot.
     // The score deliberately includes water access: settlements should have a reason to be here.
     float settlementSiteScore(float x, float z, float footprint) const;
@@ -197,6 +207,44 @@ private:
     float noise(int i, float x, float z, float freq) const;
 
     friend int worldSelftest(uint32_t seed);  // the selftest drives the private trail machinery
+
+    // ---- rivers -------------------------------------------------------------------------------
+    // A river is a routed polyline from a spring to the sea, not a noise field. The network is built
+    // by one deterministic flood over a raster of `land` (see RiverNet), memoized on the seed, and
+    // every height query reads it through a per-cell index of its segments - the same shape as the
+    // trail index, because it is the same problem: "how far to the nearest line" on the hot path.
+    struct RiverSeg { float x0 = 0, y0 = 0, x1 = 0, y1 = 0, h0 = 0, h1 = 0, w0 = 0, w1 = 0, s0 = 0, s1 = 0; };
+    struct RiverNet {
+        std::vector<RiverSeg> segs;   // every reach, as segments with their bed height and half width
+        std::vector<float> lake;      // the water level per raster cell, or kNoLake
+        float lakeArea = 0;           // km2, for the diagnostics
+        float x0 = 0, z0 = 0;         // the raster's lower corner
+        float mpp = 0;                // metres per cell
+        int n = 0;                    // cells per side
+    };
+    // What a spot needs to know about the river passing it.
+    struct RiverField {
+        float cut = 0;   // 0..1, 1 on the centreline and 0 at the channel's edge
+        float bed = 0;   // the bed height at the nearest point of the reach
+        float surface = 0;  // the water surface height there
+        bool inLake = false;  // a lake covers this spot: no channel carve, the basin is the water
+        float lake = 0;       // the lake's water level when inLake
+    };
+    // The landform alone: `raw` before any river carves it. The router reads this, so a river is in the
+    // low ground because the low ground was there first. `base` and `mix` are not river terms.
+    float land(float x, float z, float* base, BiomeMix* mix, bool landformOnly = false) const;
+    // The carved height, given the landform height at the same spot.
+    void carve(float x, float z, float landH, float* h, float* river, float* water) const;
+    RiverField riverField(float x, float z) const;
+    std::shared_ptr<const RiverNet> riverNet() const;
+    mutable Memo<int, RiverNet> riverNetMemo_{8};
+    // Per-64 m cell, the reaches whose bank can reach into it - the same index the trail queries use,
+    // and for the same reason: `riverField` sits on the per-height-query path, so it may not scan the
+    // whole network. Buckets are keyed by the river cell grid id (4), after structures (0/1),
+    // trailDistance (2) and the vista grid (3).
+    struct RiverBucket { std::vector<int> seg; };
+    std::shared_ptr<const RiverBucket> riverBucket(int cx, int cz) const;
+    mutable Memo<int64_t, RiverBucket> riverBucketMemo_{4096};
 
     // Trails, in two cached stages. Stage 1: one raw edge, keyed by its endpoint pair - the rim-to-rim
     // centreline with the ground height at every sample. Stage 2: the edges one structure cell owns
@@ -210,6 +258,7 @@ private:
         float half = kTrailHalfWidth;
         std::vector<Vec2> poly;         // rim to rim, ~1.5 m samples (y is world z)
         std::vector<float> h;           // the ground height at each poly point
+        std::vector<float> w;           // the water surface at each poly point (sampled with h)
         TrailBound bound;
     };
     struct TrailCell {

@@ -13,6 +13,8 @@
 #include "ambient.h"
 #include "assets.h"
 #include "audio.h"
+#include "combat.h"
+#include "mind/melee.h"
 #include "renderer.h"
 #include "world.h"
 #include "worldgen.h"
@@ -23,7 +25,6 @@ enum StateFlags : int {
     STATE_NEAR_NPC = 1,
     STATE_READY = 2,             // the ground around you is built and drawn (the loading veil can lift)
     STATE_DIALOGUE_FOCUSED = 4,
-    STATE_NEAR_BEACON = 8,       // within a few steps of the Ashfall fire, where the beacon is lit
     STATE_SWIMMING = 16,
 };
 
@@ -47,7 +48,15 @@ public:
     void addLook(float dx, float dy);  // radians
     void setDialogueOpen(bool open);
     void setSprint(bool on) { sprintWanted_.store(on); }
-    float stamina() const { return staminaOut_.load(); }  // 0..1, for the HUD
+    float stamina() const { return staminaOut_.load(); }  // 0..1, negative while winded
+    void combatAttack() { combatButtons_.fetch_or(1); }
+    void combatDodge() { combatButtons_.fetch_or(2); }
+    void setCombatBlock(bool on) {
+        if (combatBlock_.exchange(on) != on && on) combatButtons_.fetch_or(4);
+    }
+    float combatHealth() const { return combatHealthOut_.load(); }
+    float combatPosture() const { return combatPostureOut_.load(); }
+    int combatStatus() const { return combatStatusOut_.load(); }
     void setQuality(int level);
     // Every graphics option on its own (the app's settings screen); replaces the preset level.
     void setGraphics(const Quality& q);
@@ -97,8 +106,9 @@ public:
     void mount() { mountReq_.store(3); }  // render thread decides mount vs dismount
     // Structures within `radius` of (x, z): "<kind>|<x>|<z>|<name>|<id>" joined with ';'.
     std::string structuresNear(float x, float z, float radius);
-    // The ember shrines "<biome index>|<x>|<z>|<biome title>" and the home fire "home|<x>|<z>|<name>", ';'-joined.
-    std::string landmarks();
+    // The world as the storyteller needs it, all of it engine truth, nothing assumed:
+    // "home|<spawn village>|lands|<BIOME TITLE>;...|places|<structure kind>;...".
+    std::string worldFacts();
     // World map pixels (ARGB), `size` x `size`, centred on (x, z).
     std::vector<uint32_t> mapImage(float x, float z, float metresPerPixel, int size);
 
@@ -107,12 +117,6 @@ public:
     // gives them back to the engine (happy when you come to talk, neutral otherwise). Key "*" sets everyone
     // without a mood of their own.
     void setMood(const std::string& key, int mood);
-
-    // ---- the game: embers and the beacon ----
-    // Embers collected so far (bit i = biome i's ember) and whether the beacon burns. The app owns the
-    // save; the engine picks embers up as you walk into them and reports them back through embers().
-    void setProgress(int embers, bool beacon) { found_.store(embers); beacon_.store(beacon); }
-    int embers() const { return found_.load(); }
 
     // ---- deterministic testing (headless harness) ----
     void setSynchronous(bool on) { sync_ = on; }
@@ -156,7 +160,15 @@ private:
     bool loadAssets();
     bool finishGlInit();  // first frame after the packs are in: audio, renderer, chunk upload
     void update(float dt);
+    void updateSimulation(float dt);
     void updatePlayer(float dt);
+    struct NpcAgent;
+    const World* combatWorld(float x, float z) const;
+    bool combatClear(Vec3 a, Vec3 b) const;
+    void updateCombat(float dt);
+    void resetCombat(bool restoreHealth);
+    void updateCombatSparks(float dt);
+    void playCombatEvent(CombatEvent event);
     void updateMount(float dt);
     void updateNpc(float dt);
     void updateBeasts(float dt);
@@ -257,27 +269,36 @@ private:
     float msCloth_ = 0;             // the garment block inside frameParams (headless perf A/B)
     int clothSimmed_ = 0;           // people whose garments were stepped and skinned
     int clothBudget_ = 0;           // proxy particles stepped so far this frame (cloth.h's budget)
+    // the ceiling clothBudget_ is checked against, by preset: kClothParticleBudget is BALANCED's;
+    // HIGH doubles it (the frame has the headroom), LOW keeps it - the budget bounds a crowded
+    // frame, and LOW is already the distance-starved tier rather than a busier one
+    int clothBudgetMax() const { return quality_ == QUALITY_HIGH ? kClothParticleBudget * 2 : kClothParticleBudget; }
     float phaseMs_[7] = {}, partMs_[7] = {};
     std::atomic<float> rainNow_{0};
     std::atomic<float> clockHours_{8.f};  // world time, hours; advanced by update()
     static constexpr float kDaySeconds = 24.f * 60.f;  // one in-game day of play
     std::atomic<float> poseX_{0}, poseZ_{0}, poseYaw_{0};
 
-    // game state
-    std::atomic<int> found_{0};
-    std::atomic<bool> beacon_{false};
     std::mutex poseMutex_;
     bool posePending_ = false;
     float pendingPose_[3] = {0, 0, 0};
-    float burstT_ = -1;  // seconds since an ember was picked up (-1: none)
-    Vec3 burstAt_;
-    Vec3 beaconPos_;     // the Ashfall fire
 
     // simulation state (GL thread only)
     struct { float x = 0, z = 0, vx = 0, vz = 0, yaw = 0, pitch = -0.02f, bob = 0, roll = 0; } player_;
     float walkPhase_ = 0, time_ = 0;
-    float stamina_ = 1, sprintK_ = 0;  // sprintK_: 0 walking .. 1 full sprint (smoothed)
-    bool winded_ = false;              // ran dry: no sprinting until stamina is back to 35%
+    float sprintK_ = 0;  // 0 walking .. 1 full sprint (smoothed)
+    Combatant playerCombat_;
+    std::atomic<unsigned> combatButtons_{0};
+    std::atomic<bool> combatBlock_{false};
+    std::atomic<float> combatHealthOut_{1.f}, combatPostureOut_{0.f};
+    std::atomic<int> combatStatusOut_{0};
+    std::string duelKey_;
+    float combatAcc_ = 0, combatScan_ = 0, drawSword_ = 0, respawnIn_ = 0, combatKick_ = 0;
+    int hitstopFrames_ = 0;
+    struct CombatSpark { Vec3 pos{}, vel{}; float life = 0, maxLife = 1; uint32_t color = 0; };
+    CombatSpark combatSparks_[64];
+    unsigned combatSparkNext_ = 0;
+    Rng combatRng_{187};
     float swim_ = 0;                   // 0 on foot .. 1 swimming (smoothed)
     bool wasDialogue_ = false, focusSettled_ = false;
     float focusYaw_ = 0, focusPitch_ = 0, focusT_ = 0;
@@ -304,6 +325,11 @@ private:
         Vec3 pos{}, home{}, bgSpot{};
         float yaw = 0.f, maxSpeed = 1.25f, speed = 0.f;
         Vec2 goal{};
+        mind::Mind mind;   // born once from the key (genotype layer is pure; drift is serialised later)
+        mind::MeleeTactics melee;
+        Combatant combat;
+        float recoilAt = -10.f, fellAt = -10.f; // simulation time: hitstop holds both poses
+        bool hostile = false;
         std::vector<Vec2> path;
         size_t pathIndex = 0;
         float walkPhase = 0.f;
@@ -397,7 +423,7 @@ private:
     struct { float rain = 0, target = 0, timer = 30, wet = 0, flash = 0, flashTimer = 10, flashT = 0; } wx_;
     float waterNear_ = 0, waterTimer_ = 0;
     float canopy_ = 0, canopyTimer_ = 0;  // 0 open ground .. 1 under a closed canopy (the leaves' bed)
-    std::vector<PointVertex> points_;
+    std::vector<PointVertex> points_, framePoints_;  // merged only while a melee burst is alive
     Rng rng_{777};
 
     std::chrono::steady_clock::time_point last_{};

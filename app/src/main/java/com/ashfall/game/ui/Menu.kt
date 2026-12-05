@@ -332,6 +332,7 @@ fun AiSettings(config: LlmConfig, router: LlmRouter, onChange: (LlmConfig) -> Un
                         Column {
                             if (p.kind.needsKey) Field("API key", p.apiKey, onTyping, secret = true) { onChange(config.with(p.copy(apiKey = it.trim(), touched = true))) }
                             Field("Model", p.model, onTyping) { onChange(config.with(p.copy(model = it.trim(), touched = true))) }
+                            Field("Fast model (writing help)", p.fastModel, onTyping) { onChange(config.with(p.copy(fastModel = it.trim(), touched = true))) }
                             Field("Base URL", p.baseUrl, onTyping) { onChange(config.with(p.copy(baseUrl = it.trim(), touched = true))) }
                             Spacer(Modifier.height(8.dp))
                             Row(verticalAlignment = Alignment.CenterVertically) {

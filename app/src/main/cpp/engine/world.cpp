@@ -673,7 +673,7 @@ void World::sortCells(MeshBuilder& mb, std::vector<Cell>& cells, float kCell) {
     mb.idx.swap(idx);
 }
 
-void World::makeShrine(BuildContext& c, float x, float z, float rot, int ember) {
+void World::makeShrine(BuildContext& c, float x, float z, float rot) {
     // a little shrine: a stepped plinth, a short column and a stone dish, in a ring of standing stones
     const Material stone = mat(c.L.ruin, 0xe0d8ce), dark = mat(c.L.stone, 0xa09890);
     Rng rng(hash4((uint32_t)std::lround(x * 10), (uint32_t)std::lround(z * 10), 5, 9));
@@ -697,9 +697,8 @@ void World::makeShrine(BuildContext& c, float x, float z, float rot, int ember) 
         addCircle(sx, sz, 0.3f);
     }
     addCircle(x, z, 0.9f);
-    hasEmber = true;
-    emberIndex = ember;
-    emberPos = {x, y0 + 2.05f, z};
+    hasShrine = true;
+    shrinePos = {x, y0 + 2.05f, z};
 }
 
 namespace {
@@ -1222,16 +1221,21 @@ void World::makeTerrain(BuildContext& c) {
 }
 
 void World::makeWater(BuildContext& c) {
-    // the sea level fills everything below it: the sea, lakes in hollows, river channels. One quad per
-    // terrain cell that dips under it (a little beyond the shore: the banks hide the rest).
+    // Water stands at each spot's own surface (Ground::water): sea level out at sea, the channel's
+    // elevation along a river, which is what lets a river run at its true height instead of being
+    // trenched down to a flat plane. One quad per terrain cell whose ground is under its surface (a
+    // little beyond the shore: the banks hide the rest).
     const int step = lod == 0 ? 4 : 8;
     const int n = (int)kChunk / step;
-    std::vector<float> H((n + 1) * (n + 1)), R((n + 1) * (n + 1));
+    std::vector<float> H((n + 1) * (n + 1)), R((n + 1) * (n + 1)), W((n + 1) * (n + 1));
     for (int j = 0; j <= n; ++j)
         for (int i = 0; i <= n; ++i) {
             Ground gr = gen->ground(x0() + i * step, z0() + j * step);
             H[j * (n + 1) + i] = gr.h;
             R[j * (n + 1) + i] = gr.river;
+            // the surface a channel carries, so a river runs at its own height: the sea is sea level,
+            // a river bed is whatever elevation it reached on its way down
+            W[j * (n + 1) + i] = gr.water;
         }
     Geo g;
     std::vector<int> id((n + 1) * (n + 1), -1);
@@ -1239,14 +1243,20 @@ void World::makeWater(BuildContext& c) {
         int k = j * (n + 1) + i;
         if (id[k] >= 0) return (uint32_t)id[k];
         float x = x0() + i * step, z = z0() + j * step;
-        id[k] = (int)g.addVertex({x, kSeaLevel, z}, {0, 1, 0}, {x, z});
-        g.col.push_back({clampf((kSeaLevel - H[k] + 0.5f) / 3.5f, 0.f, 1.f), clampf(R[k] * 0.3f, 0.f, 1.f), 0.f});
+        id[k] = (int)g.addVertex({x, W[k], z}, {0, 1, 0}, {x, z});
+        g.col.push_back({clampf((W[k] - H[k] + 0.5f) / 3.5f, 0.f, 1.f), clampf(R[k] * 0.3f, 0.f, 1.f), 0.f});
         return (uint32_t)id[k];
     };
     for (int j = 0; j < n; ++j)
         for (int i = 0; i < n; ++i) {
-            float lo = std::min({H[j * (n + 1) + i], H[j * (n + 1) + i + 1], H[(j + 1) * (n + 1) + i], H[(j + 1) * (n + 1) + i + 1]});
-            if (lo > kSeaLevel + 0.1f) continue;
+            // a cell holds water if any of its corners' ground is under that corner's surface
+            float wet = 0.f;
+            for (int dj = 0; dj <= 1; ++dj)
+                for (int di = 0; di <= 1; ++di) {
+                    const int q = (j + dj) * (n + 1) + (i + di);
+                    wet = std::max(wet, W[q] - H[q]);
+                }
+            if (wet < 0.02f) continue;
             uint32_t a = vert(i, j), b = vert(i + 1, j), cc = vert(i + 1, j + 1), d = vert(i, j + 1);
             g.tri(a, d, cc);
             g.tri(a, cc, b);

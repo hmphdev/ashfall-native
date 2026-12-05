@@ -2,8 +2,8 @@
 """Stitches the headless soft-chest film (or tail film) into a GIF, or checks the seam pair.
 
   soft_gif.py <dir> <out.gif> [duration_ms] [crop] [--frames N]
-        soft_<n>.ppm (or tail_<n>.ppm) -> GIF; `crop` is a centred square (default: a 400 px chest
-        close-up for soft_*, the whole frame for tail_*). `--frames N` makes the take strict: the
+        soft_<n>.ppm (or tail_<n>.ppm, cloth_<n>.ppm) -> GIF; `crop` is a centred square (default: a 400 px
+        chest close-up for soft_*, the whole frame for tail_* and cloth_*). `--frames N` makes the take strict: the
         glob must find exactly N frames, so stale frames from a longer earlier take in the same
         directory are reported instead of silently stitched; pass the ASH_SOFT frame count.
   soft_gif.py --seam <a.ppm> <b.ppm> [crop=100]
@@ -42,7 +42,10 @@ def make_gif(directory, out, duration, crop=None, expect=None):
         names = sorted(Path(directory).glob("tail_*.ppm"), key=frame_key)
         source = "tail"
     if not names:
-        sys.exit(f"no soft_*.ppm / tail_*.ppm in {directory}")
+        names = sorted(Path(directory).glob("cloth_*.ppm"), key=frame_key)
+        source = "cloth"
+    if not names:
+        sys.exit(f"no soft_*.ppm / tail_*.ppm / cloth_*.ppm in {directory}")
     if expect is not None and len(names) != expect:
         sys.exit(f"expected {expect} {source}_*.ppm, found {len(names)} in {directory} "
                  f"(stale frames from an earlier take?)")

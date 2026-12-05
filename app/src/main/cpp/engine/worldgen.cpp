@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <queue>
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -36,32 +37,13 @@ int64_t cellKey(int grid, int cx, int cz) {
 constexpr float kBigCell = 320.f, kCampCell = 128.f;
 float cellSize(int grid) { return grid == 0 ? kBigCell : kCampCell; }
 
+// Distance from (x, z) to the segment a-b. Defined with the trail index below, used by the river
+// index above it as well.
+float segDist(const Vec2& a, const Vec2& b, float x, float z);
+
 // Stretches 4-octave value noise (which bunches around 0.47) to use most of 0..1.
 float stretch(float v, float k = 2.7f) { return clampf((v - 0.47f) * k + 0.5f, 0.f, 1.f); }
 
-// A ridge field as a 0..1 mask along its crests.
-//
-// Two numbers here are measured, not guessed. Sweeping the threshold over the real field gives:
-//
-//   - ridged fbm does not cluster near 1, it clusters near 0.75, and its 99th percentile is 0.992.
-//     A threshold at 0.985 therefore keeps the top ~1% of the field, which is a thin line.
-//   - the band's width is how far the mask is allowed to fall, in field units. A band of 0.012 at the
-//     spine's frequency measures ~30 m of channel, which is enough to hold a visible sheet of water
-//     with banks beside it, and keeps the land at ~2% channel cover.
-//
-// `top` is the ridge value the mask keeps and `band` how far it falls off over.
-float ridgeField(float x, float z, float freq, float phase, float top, float band) {
-    const float v = fbm((double)x * freq + phase, (double)z * freq - phase * 0.5);
-    const float r = 1.f - std::fabs(v * 2.f - 1.f);   // 0..1, peaked along the ridge lines
-    return clampf((r - top) / band, 0.f, 1.f);
-}
-
-// The river spine field: one channel roughly every 1.4 km, so a 320 m cell sees at most one spine and
-// the tributaries branch off it rather than each spawning their own.
-float riverSpine(float x, float z, float phase) { return ridgeField(x, z, 1.f / 700.f, phase, 0.985f, 0.012f); }
-// A tributary field: more frequent than the spine, so a tributary is thinner and meets the spine at
-// an angle instead of running parallel to it.
-float riverTributary(float x, float z, float phase) { return ridgeField(x, z, 1.f / 230.f, phase + 13.7f, 0.993f, 0.009f); }
 
 std::string makeName(Rng& r, StructureKind k) {
     static const char* a[] = {"Ash", "Bright", "Cold", "Elder", "Fern", "Glen", "Grey", "Hollow", "Iron", "Kings",
@@ -76,7 +58,7 @@ std::string makeName(Rng& r, StructureKind k) {
         case StructureKind::RUINS: return "Ruins of " + n;
         case StructureKind::OASIS: return n + " Oasis";
         case StructureKind::CAMP: return "a traveller's camp";
-        case StructureKind::SHRINE: return "an ember shrine";
+        case StructureKind::SHRINE: return "an old stone shrine";
         default: return n;
     }
 }
@@ -134,11 +116,11 @@ WorldGen::WorldGen(uint32_t seed) : seed_(seed ? seed : 1) {
     spawnCell_ = cellKey(0, at.cx, at.cz);
     spawnVillage_ = rollCell(0, at.cx, at.cz);
 
-    // One ember shrine per ember biome: the nearest empty big cell of that biome at least ~300 m out.
+    // One stone shrine per shrine biome: the nearest empty big cell of that biome at least ~300 m out.
     shrines_.assign(all.size(), Structure{});
     const int scx = (int)std::floor(spawnVillage_.x / kBigCell), scz = (int)std::floor(spawnVillage_.z / kBigCell);
     for (int b = 0; b < (int)all.size(); ++b) {
-        if (!all[b].ember) continue;
+        if (!all[b].shrine) continue;
         bool found = false;
         for (int ring = 1; ring <= 60 && !found; ++ring)
             for (int dz = -ring; dz <= ring && !found; ++dz)
@@ -163,7 +145,6 @@ WorldGen::WorldGen(uint32_t seed) : seed_(seed ? seed : 1) {
                         s.radius = 9.f;
                         s.base = h;
                         s.biome = b;
-                        s.ember = b;
                         s.name = "the shrine of the " + all[b].title;
                         shrines_[b] = s;
                         shrineCells_.push_back(key);
@@ -178,15 +159,421 @@ float WorldGen::noise(int i, float x, float z, float freq) const {
     return fbm((double)x * freq + off_[i][0], (double)z * freq + off_[i][1]);
 }
 
-// The two river fields, as masks: `x` for the broad spine, `y` for the narrower tributaries. The
-// field is ridged rather than a noise zero because a river is a line: the crest of a ridged field is
-// a narrow curve, and where a spine crest meets a tributary crest the two channels join, which is
-// what a network needs and a contour cannot give. Both are already stretched to 0..1 by ridgeField,
-// so this is the pair as it comes.
-Vec2 WorldGen::riverChannels(float x, float z) const {
-    const float spine = riverSpine(x, z, off_[7][0]);
-    const float trib = riverTributary(x, z, off_[7][1]);
-    return {spine, trib};
+// ---- rivers -----------------------------------------------------------------------------------
+//
+// A river here is a routed polyline, not a noise field. The old version was two ridged-noise crests,
+// and its failure was structural rather than tunable: noise has no upstream and no downstream, so a
+// "river" started and ended wherever the crest happened to fade, always held the same flat bed, and
+// could not join another river. From the wide view they were blue squiggles that stop nowhere.
+//
+// The network is built by one deterministic flood over a raster of the landform:
+//   1. rasterise `land` (the uncarved height) with a small disc average, because a river follows
+//      landform and not the ~18 m detail texture;
+//   2. fill its depressions - a priority flood from the sea that raises each hollow to the lowest rim
+//      reaching it - so every cell has a path downhill to the sea;
+//   3. take D8 flow directions on the filled raster and accumulate drainage area downslope;
+//   4. every cell draining more than a threshold is a channel; follow it downhill, and every place
+//      where the flow it carries jumps is a tributary junction.
+// That gives springs (channel heads, high on the land), mouths (channel ends, under the sea), and
+// tributaries that actually join, with a descending bed profile the carve can use.
+//
+// Why a raster at all: this terrain is full of local minima. Measured over the selftest region,
+// steepest descent from an arbitrary point stalls inside a basin 83% of the time, within 36 m of
+// where it started, so per-sample routing cannot reach the sea. Filling the depressions first is what
+// turns "mostly trapped" into a network, and the fill is one priority-queue pass over the raster.
+
+namespace {
+
+// Raster geometry. 40 m x 320 reaches 12.8 km - the whole world the engine loads and well past any
+// horizon - for one flood over 102k cells and one landform sample each, which is the load-time cost
+// this has to stay inside. Coarser loses the small valleys; finer costs more than it buys, because
+// the carve is what puts detail back into the channel.
+constexpr float kRiverMpp = 40.f;
+constexpr int kRiverN = 320;
+
+// Drainage over which a cell counts as a channel. In cells: 120 cells x 576 m2 is ~7 hectares of
+// catchment, which over this terrain gives ~178 km of river across the 12 km raster - a density that
+// reads as a river system rather than as either a desert or a delta.
+constexpr float kRiverChannelAcc = 120.f;
+
+// The channel's shape. Half width is at the top of the bank; the bed sits `riverBedDrop` under the
+// landform, and `kRiverMinDepth` is the shallowest bed the carve will write - the water is one flat
+// plane at sea level (World::makeWater), so a bed above sea level holds nothing.
+constexpr float kRiverHalfWidthMin = 2.6f;   // a spring, or the head of a small brook
+constexpr float kRiverHalfWidthMax = 11.f;   // a river big enough to matter on the map
+constexpr float kRiverMinDepth = 1.05f;
+// How far a channel wanders on flat ground: a basin braids, a gorge does not.
+constexpr float kRiverMeander = 26.f;
+// The shoulder's weight in the landform ladder, unchanged from the landform commit: raising it (an
+// experiment at 1.7) pushes mountain shoulder slopes over kTrailMaxGrade, and the trail wander - nine
+// probes a control point, six iterations - stops converging on hilly ground. The plains got their
+// brows from kReliefFloor instead, which lifts only low-relief country.
+constexpr float kShoulder = 1.15f;
+// The floor of the relief mask: the least relief any patch of country gets, i.e. how much of its
+// biome's hillAmp a plain keeps. The old floor was 0.15, which crushed the plains' 9 m of hills to
+// under 1.4 m: the world had no brows to stand on, 45.6% of eligible plains cells had no crest within
+// 120 m, and vista sites could not be biased to crests because in those regions there were none. 0.40
+// keeps the plains the flattest country there is while giving them swales and brows: measured, 76% of
+// eligible plains cells have a crest within 40 m and the vista crest bias holds at 31% (gate 25%).
+constexpr float kReliefFloor = 0.40f;
+// A hollow has to be worth flooding before it is a lake rather than a swale the fill stepped over.
+constexpr float kLakeMinDepth = 1.6f;
+// What a trail may ford: deeper than this is not a crossing, it is a swim. Just over kRiverMinDepth,
+// because a channel holds at least that much water at its centreline by construction - a bound below
+// it forbids every ford there is, which is what made the builder reject any wet sample (0.05) and
+// squeeze its roads between them instead.
+constexpr float kFordDepth = 1.2f;
+// ...and no longer than this many samples of standing water (~1.5 m each): a river is crossed in a
+// stride or two, a lake is waded for hundreds of metres. 16 covers the widest channel (11 m half
+// width at the mouth) and no lake.
+constexpr int kFordRun = 16;
+// ...and big enough to be walked around rather than stepped over (km2).
+constexpr float kLakeMinArea = 0.045f;
+// Sentinel for "no lake here": the raster stores the water level, and lakes are above the sea.
+constexpr float kNoLake = -1e9f;
+
+// The bed relative to the landform, at one channel cell. A river bed sits a little under the land it
+// runs through, more so as the channel grows: a brook is nearly at its banks, a big river is sunk.
+float riverBedDrop(float acc) { return 1.7f + 3.4f * clampf(acc / 1400.f, 0.f, 1.f); }
+
+float riverHalfWidth(float acc) {
+    return kRiverHalfWidthMin + (kRiverHalfWidthMax - kRiverHalfWidthMin) * clampf(acc / 1400.f, 0.f, 1.f);
+}
+
+}  // namespace
+
+std::shared_ptr<const WorldGen::RiverNet> WorldGen::riverNet() const {
+    return riverNetMemo_.get(0, [&] {
+        RiverNet net;
+        net.x0 = -0.5f * kRiverMpp * (float)kRiverN;
+        net.z0 = net.x0;
+        net.mpp = kRiverMpp;
+        net.n = kRiverN;
+        const int N = kRiverN;
+        const size_t cells = (size_t)N * (size_t)N;
+
+        // 1. The landform, one sample per cell. The detail term is left out entirely (landformOnly),
+        //    so at this spacing there is nothing to alias.
+        std::vector<float> h(cells);
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i) {
+                const float x = net.x0 + ((float)i + .5f) * kRiverMpp;
+                const float z = net.z0 + ((float)j + .5f) * kRiverMpp;
+                h[(size_t)j * N + i] = land(x, z, nullptr, nullptr, true);
+            }
+
+        // 2. Fill the depressions: a priority flood from every cell already under the sea, each
+        //    hollow raised to the lowest rim that reaches it. 1e-4 of slope per step keeps every cell
+        //    strictly above its outfall, so the flow directions below are acyclic.
+        // the land before the fill, so a raised cell can be told apart from one that drained already
+        const std::vector<float> raw0 = h;
+        std::vector<char> seen(cells, 0);
+        {
+            struct Q { float h; int i; };
+            struct Cmp { bool operator()(const Q& a, const Q& b) const { return a.h > b.h; } };
+            std::priority_queue<Q, std::vector<Q>, Cmp> pq;
+            for (size_t i = 0; i < cells; ++i)
+                if (h[i] <= kSeaLevel) { pq.push({h[i], (int)i}); seen[i] = 1; }
+            while (!pq.empty()) {
+                const Q q = pq.top();
+                pq.pop();
+                const int ci = q.i % N, cj = q.i / N;
+                for (int dj = -1; dj <= 1; ++dj)
+                    for (int di = -1; di <= 1; ++di) {
+                        if (!di && !dj) continue;
+                        const int ni = ci + di, nj = cj + dj;
+                        if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue;
+                        const size_t k = (size_t)nj * N + ni;
+                        if (seen[k]) continue;
+                        seen[k] = 1;
+                        if (h[k] <= q.h) h[k] = q.h + 1e-4f;   // raised to the rim it spills over
+                        pq.push({h[k], (int)k});
+                    }
+            }
+        }
+
+        // 2b. The hollows the fill had to raise are not river beds, they are lakes. This is the whole
+        //     reason the first network looked wrong: a fill turns a basin into a flat plateau, and a
+        //     "river" crossing a plateau has no downhill, so it follows the flood's own breadth-first
+        //     sweep order - mile-long diagonals with right-angle corners. Water filling the basin is
+        //     both the honest answer and the one that erases the artifact: the level of a lake is its
+        //     spill height, which is exactly what the fill wrote.
+        net.lake.assign(cells, kNoLake);
+        {
+            // A candidate is a cell the fill had to raise well above the sea. Many of those are tiny
+            // hollows in the mountains - a tarn is fine, but at this raster they read as speckle and
+            // they fragment the terrain, so a candidate has to belong to a basin big enough to be a
+            // lake you would walk around.
+            std::vector<int> label(cells, -1);
+            std::vector<long> area;
+            std::vector<float> level;
+            std::vector<int> stack;
+            for (size_t i = 0; i < cells; ++i) {
+                if (label[i] >= 0) continue;
+                if (!(raw0[i] > kSeaLevel + kLakeMinDepth && h[i] - raw0[i] > kLakeMinDepth)) continue;
+                const int id = (int)area.size();
+                long n = 0;
+                float lv = h[i];
+                stack.clear();
+                stack.push_back((int)i);
+                label[i] = id;
+                while (!stack.empty()) {
+                    const int c = stack.back();
+                    stack.pop_back();
+                    ++n;
+                    lv = std::min(lv, h[c]);   // a basin drains to its lowest point on the rim path
+                    const int ci = c % N, cj = c / N;
+                    for (int dj = -1; dj <= 1; ++dj)
+                        for (int di = -1; di <= 1; ++di) {
+                            const int ni = ci + di, nj = cj + dj;
+                            if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue;
+                            const size_t k2 = (size_t)nj * N + ni;
+                            if (label[k2] >= 0) continue;
+                            if (!(raw0[k2] > kSeaLevel + kLakeMinDepth && h[k2] - raw0[k2] > kLakeMinDepth)) continue;
+                            label[k2] = id;
+                            stack.push_back((int)k2);
+                        }
+                }
+                area.push_back(n);
+                level.push_back(lv);
+            }
+            long lakeCells = 0;
+            const long minCells = (long)(kLakeMinArea * 1e6f / (kRiverMpp * kRiverMpp));
+            for (size_t i = 0; i < cells; ++i) {
+                if (label[i] < 0) continue;
+                if (area[(size_t)label[i]] < minCells) continue;
+                net.lake[i] = level[(size_t)label[i]];
+                ++lakeCells;
+            }
+            net.lakeArea = (float)lakeCells * kRiverMpp * kRiverMpp / 1e6f;   // km2
+        }
+
+        // 3. D8 flow directions on the filled raster.
+        std::vector<int> down(cells, -1);
+        std::vector<int> order;
+        order.reserve(cells);
+        for (int j = 0; j < N; ++j)
+            for (int i = 0; i < N; ++i) {
+                const size_t c = (size_t)j * N + i;
+                order.push_back((int)c);
+                if (h[c] <= kSeaLevel) continue;   // the sea has no outflow
+                float best = h[c];
+                for (int dj = -1; dj <= 1; ++dj)
+                    for (int di = -1; di <= 1; ++di) {
+                        if (!di && !dj) continue;
+                        const int ni = i + di, nj = j + dj;
+                        if (ni < 0 || nj < 0 || ni >= N || nj >= N) continue;
+                        const size_t k = (size_t)nj * N + ni;
+                        if (h[k] < best) { best = h[k]; down[c] = (int)k; }
+                    }
+            }
+        // 4. Drainage area, accumulated in descending height order: every cell's whole catchment has
+        //    been summed before the cell is added to its outfall.
+        std::sort(order.begin(), order.end(), [&](int a, int b) { return h[a] > h[b]; });
+        std::vector<float> acc(cells, 1.f);
+        for (int c : order)
+            if (down[c] >= 0) acc[down[c]] += acc[c];
+
+        // 5. Turn the channel cells into polylines. A channel cell is one draining enough; following
+        //    `down` from a head to the sea walks one river, and a cell that is itself a channel
+        //    flowing into another channel cell is where a tributary joins.
+        //
+        //    The raw D8 path is not usable as it stands. On filled ground the depths are all equal, so
+        //    "steepest descent" is decided by the flood's propagation order, which is a breadth-first
+        //    sweep: the path comes out as mile-straight diagonals with right-angle corners (measured -
+        //    the first render's rivers were obviously hand-drawn zigzags). A real channel meanders at a
+        //    scale set by the land it crosses: braided and wandering across a flat basin, straight
+        //    through a gorge. So the path is smoothed, and then displaced sideways by a noise whose
+        //    amplitude grows as the ground flattens - which is exactly where water wanders.
+        auto xy = [&](int c, float& x, float& z) {
+            x = net.x0 + ((float)(c % N) + .5f) * kRiverMpp;
+            z = net.z0 + ((float)(c / N) + .5f) * kRiverMpp;
+        };
+        std::vector<char> isChannel(cells, 0);
+        for (size_t i = 0; i < cells; ++i)
+            isChannel[i] = (acc[i] >= kRiverChannelAcc && h[i] > kSeaLevel && net.lake[i] == kNoLake) ? 1 : 0;
+
+        // The paths first, as cell chains, so they can be shaped before they become segments. Only a
+        // head cell starts a path - one with no channel cell flowing into it - and a path stops where
+        // it meets a cell an earlier path already claimed. Every step of every reach is a (cell, its
+        // downstream) pair, so one walk per head covers the network exactly once; walking every
+        // channel cell to the sea instead re-emits a trunk once per upstream cell, and a network of
+        // ~4k channel cells produced ~300k segments - which every river bucket build then scanned,
+        // a measured 6 ms per structuresNear and a blown chunk-query budget.
+        std::vector<std::vector<int>> paths;
+        std::vector<char> hasUpstream(cells, 0), claimed(cells, 0);
+        for (size_t i = 0; i < cells; ++i) {
+            if (!isChannel[i]) continue;
+            const int d = down[i];
+            if (d >= 0 && isChannel[(size_t)d]) hasUpstream[(size_t)d] = 1;
+        }
+        for (size_t c0 = 0; c0 < cells; ++c0) {
+            if (!isChannel[c0] || hasUpstream[c0]) continue;
+            std::vector<int> path;
+            path.push_back((int)c0);
+            claimed[c0] = 1;
+            size_t c = c0;
+            for (int step = 0; step < 4096; ++step) {
+                const int d = down[c];
+                if (d < 0 || !isChannel[d]) break;   // the sea, or the edge of the network
+                if (claimed[(size_t)d]) {
+                    // a trunk an earlier path already claimed: emit the joining step only
+                    path.push_back(d);
+                    break;
+                }
+                path.push_back(d);
+                claimed[(size_t)d] = 1;
+                c = (size_t)d;
+            }
+            if (path.size() >= 2) paths.push_back(std::move(path));
+        }
+
+        // Taper: a path that merely flows into another channel is a tributary and ends there, but
+        // its final approach is currently drawn at full width right up to the trunk. Halving the
+        // width over the last few cells is what makes a join read as a join.
+        for (const std::vector<int>& path : paths) {
+            // world-space points along the path, resampled onto a fixed arc-length so the smoothing
+            // and the meander below are in metres rather than in cells
+            std::vector<Vec2> pts;
+            for (int c : path) {
+                float x, z;
+                xy(c, x, z);
+                pts.push_back(Vec2{x, z});
+            }
+            // smooth: three passes of a 3-tap average, ends pinned
+            for (int pass = 0; pass < 3; ++pass) {
+                std::vector<Vec2> sm = pts;
+                for (size_t i = 1; i + 1 < pts.size(); ++i)
+                    sm[i] = Vec2{(pts[i - 1].x + pts[i].x * 2.f + pts[i + 1].x) * 0.25f,
+                                 (pts[i - 1].y + pts[i].y * 2.f + pts[i + 1].y) * 0.25f};
+                pts.swap(sm);
+            }
+            // meander: displace each interior point sideways by noise, more where the ground is flat.
+            // The gradient comes from the raster, so a gorge keeps its channel and a basin gets bends.
+            for (size_t i = 1; i + 1 < pts.size(); ++i) {
+                const int c = path[i];
+                const int ci = c % N, cj = c / N;
+                float slope = 0.f;
+                if (ci > 0 && ci + 1 < N && cj > 0 && cj + 1 < N) {
+                    const float gx = (h[(size_t)cj * N + ci + 1] - h[(size_t)cj * N + ci - 1]) / (2.f * kRiverMpp);
+                    const float gz = (h[(size_t)(cj + 1) * N + ci] - h[(size_t)(cj - 1) * N + ci]) / (2.f * kRiverMpp);
+                    slope = std::sqrt(gx * gx + gz * gz);
+                }
+                const float flat = 1.f - smoothstep(0.02f, 0.12f, slope);   // 1 on flat ground
+                // the tangent, then the normal to displace along
+                const float tx = pts[i + 1].x - pts[i - 1].x, tz = pts[i + 1].y - pts[i - 1].y;
+                const float tl = std::sqrt(tx * tx + tz * tz);
+                if (tl < 1e-3f) continue;
+                const float nx = -tz / tl, nz = tx / tl;
+                const float a = 0.5f * noise(6, pts[i].x, pts[i].y, 1.f / 260.f);
+                const float b = 0.35f * noise(6, pts[i].x + 517.f, pts[i].y - 211.f, 1.f / 90.f);
+                const float off = (a + b - 0.5f) * 2.f * kRiverMeander * flat;
+                pts[i].x += nx * off;
+                pts[i].y += nz * off;
+            }
+            // emit as segments, with the bed and width interpolated along the reach
+            for (size_t i = 0; i + 1 < pts.size(); ++i) {
+                const int ca = path[i], cb = path[i + 1];
+                RiverSeg s;
+                s.x0 = pts[i].x;
+                s.y0 = pts[i].y;
+                s.x1 = pts[i + 1].x;
+                s.y1 = pts[i + 1].y;
+                const float fa = 1.f - 0.5f * smoothstep((float)(pts.size() - 1 - i) / 6.f, 0.f, 1.f);
+                const float fb = 1.f - 0.5f * smoothstep((float)(pts.size() - 2 - i) / 6.f, 0.f, 1.f);
+                s.w0 = riverHalfWidth(acc[ca]) * fa;
+                s.w1 = riverHalfWidth(acc[cb]) * fb;
+                // the bed sits under the land at each end, on the raster's smoothed height rather than
+                // the raw one, so the profile descends with the route
+                s.h0 = h[ca] - riverBedDrop(acc[ca]);
+                s.h1 = h[cb] - riverBedDrop(acc[cb]);
+                // the surface stands kRiverMinDepth over the bed, so the water is drawn where the
+                // land is below it and the channel reads the same at any elevation
+                s.s0 = s.h0 + kRiverMinDepth;
+                s.s1 = s.h1 + kRiverMinDepth;
+                net.segs.push_back(s);
+            }
+        }
+        return net;
+    });
+}
+
+std::shared_ptr<const WorldGen::RiverBucket> WorldGen::riverBucket(int cx, int cz) const {
+    return riverBucketMemo_.get(cellKey(4, cx, cz), [&] {
+        RiverBucket b;
+        const std::shared_ptr<const RiverNet> net = riverNet();
+        if (!net || net->segs.empty()) return b;
+        // every point of a 64 m cell is within half a diagonal of its centre
+        const float wx = (float)cx * kChunk + kChunk * 0.5f;
+        const float wz = (float)cz * kChunk + kChunk * 0.5f;
+        const float reach = kChunk * 0.7072f + kRiverHalfWidthMax;
+        for (size_t i = 0; i < net->segs.size(); ++i) {
+            const RiverSeg& s = net->segs[i];
+            // bounds test against the reach box first: it is a few compares and it rejects almost all
+            const float lo = std::min(s.x0, s.x1) - kRiverHalfWidthMax;
+            const float hi = std::max(s.x0, s.x1) + kRiverHalfWidthMax;
+            if (hi < wx - reach || lo > wx + reach) continue;
+            const float zlo = std::min(s.y0, s.y1) - kRiverHalfWidthMax;
+            const float zhi = std::max(s.y0, s.y1) + kRiverHalfWidthMax;
+            if (zhi < wz - reach || zlo > wz + reach) continue;
+            b.seg.push_back((int)i);
+        }
+        return b;
+    });
+}
+
+WorldGen::RiverField WorldGen::riverField(float x, float z) const {
+    RiverField rf;
+    const std::shared_ptr<const RiverNet> net = riverNet();
+    if (!net || net->segs.empty()) return rf;
+    // Outside the raster there is no network: the sea, or the far side of the world.
+    const float lo = net->x0, hi = net->x0 + net->mpp * (float)net->n;
+    if (x < lo - kRiverHalfWidthMax || x > hi + kRiverHalfWidthMax) return rf;
+    if (z < net->z0 - kRiverHalfWidthMax || z > hi + kRiverHalfWidthMax) return rf;
+
+    // A lake takes precedence over a channel: a basin is water, not a river bed. The level is taken
+    // bilinearly off the raster, so the shoreline follows the ground instead of the 24 m grid (a
+    // nearest-cell lookup steps the water's edge in squares).
+    {
+        const float fx = (x - net->x0) / net->mpp - 0.5f, fz = (z - net->z0) / net->mpp - 0.5f;
+        const int li = (int)std::floor(fx), lj = (int)std::floor(fz);
+        if (li >= 0 && lj >= 0 && li + 1 < net->n && lj + 1 < net->n) {
+            const int n = net->n;
+            const float tx = fx - (float)li, tz = fz - (float)lj;
+            const float l00 = net->lake[(size_t)lj * n + li], l10 = net->lake[(size_t)lj * n + li + 1];
+            const float l01 = net->lake[(size_t)(lj + 1) * n + li], l11 = net->lake[(size_t)(lj + 1) * n + li + 1];
+            // a neighbour outside a lake contributes nothing, so the edge fades instead of stepping
+            const float w00 = (1 - tx) * (1 - tz), w10 = tx * (1 - tz), w01 = (1 - tx) * tz, w11 = tx * tz;
+            float sum = 0, wsum = 0;
+            if (l00 != kNoLake) { sum += l00 * w00; wsum += w00; }
+            if (l10 != kNoLake) { sum += l10 * w10; wsum += w10; }
+            if (l01 != kNoLake) { sum += l01 * w01; wsum += w01; }
+            if (l11 != kNoLake) { sum += l11 * w11; wsum += w11; }
+            if (wsum > 0.35f) { rf.inLake = true; rf.lake = sum / wsum; return rf; }
+        }
+    }
+
+    const int cx = (int)std::floor(x / kChunk), cz = (int)std::floor(z / kChunk);
+    const std::shared_ptr<const RiverBucket> bucket = riverBucket(cx, cz);
+    float best = 1e9f, bed = 0, width = 0, surface = 0;
+    for (int idx : bucket->seg) {
+        const RiverSeg& s = net->segs[(size_t)idx];
+        const float d = segDist(Vec2{s.x0, s.y0}, Vec2{s.x1, s.y1}, x, z);
+        if (d >= best) continue;
+        best = d;
+        const float dx = s.x1 - s.x0, dz = s.y1 - s.y0;
+        const float len2 = dx * dx + dz * dz;
+        const float t = len2 > 1e-6f ? clampf(((x - s.x0) * dx + (z - s.y0) * dz) / len2, 0.f, 1.f) : 0.f;
+        bed = lerpf(s.h0, s.h1, t);
+        width = lerpf(s.w0, s.w1, t);
+        surface = lerpf(s.s0, s.s1, t);
+    }
+    if (best >= width) return rf;
+    // `cut` is 1 on the centreline and 0 at the bank, so the carve follows the channel.
+    rf.cut = 1.f - smoothstep(0.f, 1.f, best / std::max(0.1f, width));
+    rf.bed = bed;
+    rf.surface = surface;
+    return rf;
 }
 
 // How much this spot wants to be settled, from the ground around it: flat, dry, above the water, near
@@ -302,7 +689,13 @@ BiomeMix WorldGen::biomes(const Climate& c) const {
     return m;
 }
 
-float WorldGen::raw(float x, float z, Ground* out) const {
+// The landform: every landform term of the old `raw`, and nothing else. This is the ground the river
+// router sees, because a river has to earn its valley from the land rather than be told where to go:
+// route on the carved height and every river would already be in the channel it just dug.
+//
+// `out` receives `base` (the landform's base level, which rock and snow thresholds measure from) and
+// the biome mix; neither is a river term, so they are settled here once for both callers.
+float WorldGen::land(float x, float z, float* baseOut, BiomeMix* mixOut, bool landformOnly) const {
     const auto& all = ash::biomes();
     const Climate c = climate(x, z);
     const BiomeMix m = biomes(c);
@@ -323,7 +716,7 @@ float WorldGen::raw(float x, float z, Ground* out) const {
     //   detail   ~18 m  the bumps underfoot: only ever detail, never a hill on its own
     // The relief mask still decides which REGIONS are busy; the ladder decides what "busy" looks like.
     const float reliefV = noise(7, x, z, 1.f / 1200.f);
-    const float relief = 0.15f + 1.15f * smoothstep(0.40f, 0.62f, reliefV) * smoothstep(0.40f, 0.62f, reliefV);
+    const float relief = kReliefFloor + (1.f - kReliefFloor) * smoothstep(0.40f, 0.62f, reliefV) * smoothstep(0.40f, 0.62f, reliefV);
 
     // Domain warp: the sample point is pushed by its own slow noise, so the features shear and S-curve
     // instead of sitting in a grid of round blobs. One warp field, two frequencies read through it.
@@ -332,13 +725,12 @@ float WorldGen::raw(float x, float z, Ground* out) const {
     const float qx = x + wx, qz = z + wz;
 
     // each biome's own relief (dunes, hills, bumps), blended by weight
-    float bumpAmp = 0, lift = 0, riverOk = 0, hillAmp = 0;
+    float bumpAmp = 0, lift = 0, hillAmp = 0;
     for (int i = 0; i < m.n; ++i) {
         const Biome& b = all[m.id[i]];
         hillAmp += m.w[i] * b.hillAmp;
         bumpAmp += m.w[i] * b.bumpAmp;
         lift += m.w[i] * b.base;
-        riverOk += m.w[i] * (b.rivers ? 1.f : 0.f);
     }
     // massif: a slow swell at ~300 m, signed, so a region has one broad tilt rather than none
     const float massif = fbm(qx * 0.0033f + 3.f + off_[6][0], qz * 0.0033f + off_[6][1]) - 0.5f;
@@ -349,11 +741,19 @@ float WorldGen::raw(float x, float z, Ground* out) const {
     const float detail = fbm(qx * 0.055f + off_[6][0], qz * 0.055f + off_[6][1]) - 0.5f;
     // hillAmp is per-biome relief in metres and stays the unit of "how hilly is this biome": the massif
     // carries most of it, the shoulder shapes it, the detail only textures it.
-    const float ladder = massif * 1.9f + shoulder * 1.15f + detail * 0.45f;
+    // `landformOnly` is for the river raster: a river follows landform, so the ~18 m detail term is
+    // not only unnecessary there, it is an aliasing hazard at a coarse raster spacing. Dropping it is
+    // both cheaper and more correct than averaging it away.
+    // The shoulder carries an extra share so that even the flat biomes are gently rolling rather than
+    // dead level: a plain wants brows and swales, and with none the world reads as a pancake and there
+    // is nowhere to stand that sees over anything. Measured, with the shoulder at 1.15: 45.6% of
+    // eligible plains cells had no crest at all within 120 m, the median distance to one was 112 m, and
+    // vista sites could not be biased to crests because in those regions there were none to be near.
+    const float ladder = massif * 1.9f + shoulder * kShoulder + (landformOnly ? 0.f : detail * 0.45f);
     // the relief mask, the inland climb and a slope-pity term (where the land is already mountainous
     // the hills do not pile on as hard - angle-of-repose-flavoured) scale the hill term together
     const float slopePity = 1.f - 0.45f * smoothstep(0.52f, 0.74f, c.mount);
-    h += hillAmp * ladder * relief * (0.35f + 0.65f * inland) * slopePity + bumpAmp * detail * 2.f * relief + lift * inland;
+    h += hillAmp * ladder * relief * (0.35f + 0.65f * inland) * slopePity + (landformOnly ? 0.f : bumpAmp * detail * 2.f * relief) + lift * inland;
     // mountains: ridged noise squared into peaks, rising a little before the biome itself turns.
     // Two taps at ~160 m and ~53 m, so the range has a grain instead of being one smooth mass, and
     // both read through the warp so the ridge lines bend like geology rather than like noise.
@@ -365,51 +765,71 @@ float WorldGen::raw(float x, float z, Ground* out) const {
         const float r2 = 1.f - std::fabs(mr2 * 2.f - 1.f);
         h += mk * (r1 * r1 * 62.f + r2 * r2 * 16.f);
     }
-    // rivers: a drainage network over the same landform. The spine is the valley; the tributaries
-    // cut into it and meet it, so where the two fields overlap the deeper one wins. Both are gated the
-    // way they were (inland, wet lands, below the mountains), but they now widen the valley they sit
-    // in instead of only lowering a line: the banks fall away from the water, which is what makes a
-    // channel read as a river and not as a slot cut into a hillside.
-    //
-    // The carve has to answer one question and answer it with the height it writes: can this channel
-    // hold water?  Water stands at sea level, so the bed must be below it and the banks above it, and
-    // both must stay true however the terrain happens to sit.  Writing `bed + rise` unconditionally
-    // puts the bed above sea level on any hill and the channel dries up, which is what the first cut
-    // of this did (measured: bed 20 m above the sea, nothing wet anywhere).
+    if (baseOut) *baseOut = base;
+    if (mixOut) *mixOut = m;
+    return h;
+}
+
+// The rivers: the carved height, given the landform `land` just produced at the same spot.
+//
+// A river is a polyline here, not a noise field. The old version was two ridged-noise crests, and the
+// failure was structural rather than tunable: noise has no upstream and no downstream, so a "river"
+// began and ended wherever the crest happened to fade, always held the same flat bed, and could not
+// join another river. From the wide view they were blue squiggles that start and stop nowhere.
+//
+// What a real river has, and this has:
+//   - a spring: a place high on the land where the channel starts, so walking upstream reaches
+//     something rather than the channel thinning to nothing;
+//   - one direction: the polyline descends from the spring to the sea, so flow is a fact about the
+//     geometry rather than a downstream guess;
+//   - a mouth: it ends where the land is already below sea level, so it reaches the sea it drains to;
+//   - a valley it earned: the route is cut on `land`, the uncarved terrain, so the water is in the low
+//     ground because the low ground was there first.
+//
+// The bed profile descends with the route, but it is still clamped under sea level by up to the
+// carve's depth for the same reason as before: the water surface is one flat plane at sea level (see
+// World::makeWater), so a channel that climbed with its land would hold no water at all. The visible
+// depth therefore varies - inches at the spring, metres toward the mouth - which is a fair reading of
+// a river rather than a flat canal.
+void WorldGen::carve(float x, float z, float landH, float* hOut, float* riverOut, float* waterOut) const {
     float river = 0;
-    // The gate has to reach 1 *before* the river is allowed to run: a partial gate leaves a dip in the
-    // ground that never fills with water, which is the worst of both worlds. inland and riverOk are
-    // already 0..1 smoothsteps, so the mountain term is the only thing that can leave it partial.
-    const float rk = inland * riverOk * (1.f - smoothstep(0.58f, 0.62f, c.mount));
-    if (rk > 0.01f) {
-        const Vec2 ch = riverChannels(x, z);
-        // the tributary eats into the spine's mask where they overlap, so a join is a real fork
-        const float spine = std::max(0.f, ch.x - 0.35f * ch.y);
-        const float cut = std::max(spine, 0.45f * ch.y);  // 1 on the centreline, 0 out on the bank
-        // The carve is a function of the mask itself, so the bank is exactly as wide as the mask is:
-        // the terrain follows the water rather than the water following the terrain. Two things keep
-        // it from flattening the country it runs through, which is the failure the crest test caught:
-        //   - the bank's rise is a fraction of the height it found, not a fixed 6.5 m, so on the
-        //     gentle rolling plains a river is a shallow swale rather than a 6.5 m trench;
-        //   - the carve is scaled by the mask value, so ground the mask barely touches is barely
-        //     touched, and a crest a field's width away from the channel is left alone.
-        const float t = 1.f - clampf(cut, 0.f, 1.f);
-        const float bed = kSeaLevel - 2.4f;              // deep enough to hold a visible sheet of water
+    float h = landH;
+    const RiverField rf = riverField(x, z);
+    float water = rf.inLake ? rf.lake : kSeaLevel;
+    if (rf.cut > 0.f) {
+        // The bank rise is a fraction of the ground it found rather than a fixed 6.5 m, so on the
+        // gentle plains a river is a shallow swale and in the hills it is a gorge; and the carve is
+        // scaled by `cut`, which is 1 on the centreline and 0 at the channel's edge, so ground the
+        // channel barely touches keeps its own relief and a crest a channel's width away survives.
+        const float t = 1.f - clampf(rf.cut, 0.f, 1.f);
+        // The bed is the routed one. It used to be clamped below sea level because the world's water
+        // was a single plane; now each channel carries its own surface (Ground::water), so a river can
+        // run at its true elevation and a hillside keeps its hill instead of being trenched 25 m down
+        // to a flat sea.
+        const float bed = rf.bed;
         const float rise = std::max(1.2f, std::min(6.5f, (h - bed) * 0.55f));
         const float above = rise * (t * t * (3.f - 2.f * t));  // smoothstep: flat at the water, steep at the top
-        // The carve's own weight. `rk` gates the channel out at the dry lands and high in the mountains
-        // and has to reach 1 before the river runs, or a partial gate leaves a dip that never fills.
-        // `cut` is the second half of it: it is 1 on the centreline and 0 at the mask's edge, so
-        // ground the field barely touches keeps its own relief and a crest a field's width off the
-        // channel survives. Without it the whole 30 m band is flattened and the plains lose their
-        // rises (measured: crests fell from 17% of the plains to 9.5%).
-        h = lerpf(h, bed + above, rk * cut);
-        river = cut * rk;
+        h = lerpf(h, bed + above, rf.cut);
+        river = rf.cut;
     }
+    // A channel's surface, blended out across the bank like the carve itself; the sea otherwise.
+    if (river > 0.f) water = lerpf(kSeaLevel, rf.surface, river);
+    if (hOut) *hOut = h;
+    if (riverOut) *riverOut = river;
+    if (waterOut) *waterOut = water;
+}
+
+float WorldGen::raw(float x, float z, Ground* out) const {
+    float base = 0;
+    BiomeMix m;
+    const float landH = land(x, z, &base, &m);
+    float h = landH, river = 0, water = kSeaLevel;
+    carve(x, z, landH, &h, &river, &water);
     if (out) {
         out->h = h;
         out->base = base;
         out->river = river;
+        out->water = water;
         out->mix = m;
     }
     return h;
@@ -431,6 +851,11 @@ Ground WorldGen::ground(float x, float z) const {
                 float k = 1.f - smoothstep(s.radius, s.radius * 1.35f, d);
                 g.h = lerpf(g.h, s.base, k);
                 g.river *= 1.f - k;
+                // the surface goes with the carve it belongs to: a yard flattened over a channel's
+                // edge would otherwise sit under a water height nobody suppressed, and read as a
+                // pond inside the village. Blending it to sea level is right for dry ground (where it
+                // is already sea level, a no-op) and suppresses the phantom.
+                g.water = lerpf(g.water, kSeaLevel, k);
             }
     }
     return g;
@@ -893,8 +1318,14 @@ std::shared_ptr<const std::vector<int64_t>> WorldGen::cappedPartners(int64_t nod
 float WorldGen::trailHazard(float x, float z, float dx, float dz, const std::vector<Structure>& foreign) const {
     float bad = 0;
     const Ground g = ground(x, z);
-    const float depth = kSeaLevel - g.h;
-    if (depth > -0.35f) bad += 6.f + std::min(depth, 12.f) * 3.f + g.river * 4.f;
+    // Depth against the spot's own surface. This used to compare against sea level, which was the
+    // same thing while every river was levelled flat to the sea; a lake at +20 m and a river at +8 m
+    // are water now, and a road has to treat them as such.
+    const float depth = g.water - g.h;
+    // Water is close to a wall for a road: a trail that touches it fails its validity test outright,
+    // so the penalty has to dominate every other term or the wander will happily shave a lake corner.
+    // A lake is worse than a river because a river at least has a narrow crossing.
+    if (depth > -1.5f) bad += 40.f + std::min(depth, 12.f) * 8.f + (1.f - g.river) * 20.f;
     // sustained slope along the road: 11 m of it, which is the climb a walker feels (the ground's
     // 1 m-scale bumpiness is not a hill, and is not worth dodging)
     const float h1 = ground(x + dx * 5.5f, z + dz * 5.5f).h;
@@ -967,6 +1398,9 @@ bool WorldGen::buildRawTrail(const Structure& s, const Structure& t, RawTrail& o
                 if (hz < best - 1e-4f) {
                     best = hz;
                     bestP = cand;
+                    // zero is the floor: no later offset can beat it, and on broken ground the
+                    // nine probes were a measured share of a chunk build's cost
+                    if (hz <= 0.f) break;
                 }
             }
             // keep it within the lateral bound of the chord
@@ -996,12 +1430,38 @@ bool WorldGen::buildRawTrail(const Structure& s, const Structure& t, RawTrail& o
         if (why) *why = "resample";
         return false;
     }
-    // reject the trails that cannot be walked: water, or a grade beyond the limit
-    for (size_t i = 0; i < out.poly.size(); ++i) {
-        if (out.h[i] < kSeaLevel + 0.15f) {
-            if (why) *why = "water";
-            return false;
+    // reject the trails that cannot be walked: water, or a grade beyond the limit.
+    //
+    // "Water" is a comparison against the spot's own surface, not against sea level. It used to be
+    // sea level because every river was levelled flat to the sea, so ground above sea level was dry
+    // ground - but a lake sits at its spill height and a river at its own elevation, and a road that
+    // tests only the sea happily wades a lake at +20 m. Measured before the fix: 23 of 158 edges ran
+    // through standing water at +8 m, 4.5k wet samples against 133 for the rivers they forded.
+    // Water: a road may ford a river but never wade a lake. Testing only the resample points let a
+    // road sneak its 1.5 m samples either side of a channel's wet notch (the test caught it later);
+    // the midpoint of each pair is tested too, by interpolation - the surface and the ground both
+    // vary smoothly between samples, so their difference does as well.
+    {
+        int wetRun = 0;
+        for (size_t i = 0; i < out.poly.size(); ++i) {
+            const float wd = out.w[i] - out.h[i];
+            const float wm = i + 1 < out.poly.size() ? 0.5f * (wd + (out.w[i + 1] - out.h[i + 1])) : wd;
+            const float wet = std::max(wd, wm);
+            if (wet > kFordDepth) {
+                if (why) *why = "water too deep to ford";
+                return false;
+            }
+            if (wet > 0.f) {
+                if (++wetRun > kFordRun) {
+                    if (why) *why = "wading a lake";
+                    return false;
+                }
+            } else {
+                wetRun = 0;
+            }
         }
+    }
+    for (size_t i = 0; i < out.poly.size(); ++i) {
         if (i == 0) continue;
         const float dl = std::hypot(out.poly[i].x - out.poly[i - 1].x, out.poly[i].y - out.poly[i - 1].y);
         if (dl < 1e-4f) {
@@ -1070,9 +1530,14 @@ bool WorldGen::resampleTrail(const std::vector<Vec2>& cp, const Structure& s, co
 
     // the ground height at every sample, and the bounds of the whole run
     out.h.resize(out.poly.size());
+    out.w.resize(out.poly.size());
     out.bound = TrailBound{out.poly[0].x, out.poly[0].x, out.poly[0].y, out.poly[0].y};
     for (size_t i = 0; i < out.poly.size(); ++i) {
-        out.h[i] = ground(out.poly[i].x, out.poly[i].y).h;
+        const Ground g = ground(out.poly[i].x, out.poly[i].y);
+        out.h[i] = g.h;
+        // the surface too, while the sample is being paid for: the validity test needs it and a
+        // second query per sample was a measurable share of the chunk query budget
+        out.w[i] = g.water;
         out.bound.x0 = std::min(out.bound.x0, out.poly[i].x);
         out.bound.x1 = std::max(out.bound.x1, out.poly[i].x);
         out.bound.y0 = std::min(out.bound.y0, out.poly[i].y);
@@ -1347,7 +1812,10 @@ bool vistaFootprint(const WorldGen& gen, float x, float z, float r, const std::v
         const float px = k == 0 ? x : x + std::cos(a) * r;
         const float pz = k == 0 ? z : z + std::sin(a) * r;
         const Ground g = gen.ground(px, pz);
-        if (g.h < kSeaLevel) return false;
+        // Against the spot's own surface, not sea level: a lake at +20 m is still a hole in the
+        // ground you cannot sit a composed meadow moment on. This was the same sea-level blind spot
+        // that let 23 trails wade lakes - measured with it fixed: 65 of 213 sites had a wet footprint.
+        if (g.water - g.h > 0.02f) return false;
         if (g.mix.weight(plains) < 0.6f) return false;
     }
     for (const Structure& st : blockers)
@@ -1751,14 +2219,34 @@ int worldSelftest(uint32_t seed) {
                         return fail("b: far rim");
                     if (e.grade.size() != e.poly.size() - 1) return fail("d: grade length");
                     float len = 0;
+                    // (c) Dry, except for a ford. Water is the spot's own surface now, so "dry" cannot
+                    // be a sea-level test, and a road between two fixed places may legitimately have
+                    // to cross a river - a ford is what a road does at a river. What it may never do
+                    // is wade: a stretch of standing water longer than a few samples is a road through
+                    // a lake, which is what the sea-level test used to allow without noticing.
+                    int wetRun = 0;
                     for (size_t i = 0; i + 1 < e.poly.size(); ++i) {
                         const float dl = distXZ(e.poly[i].x, e.poly[i].y, e.poly[i + 1].x, e.poly[i + 1].y);
                         len += dl;
                         const Vec2 mid{lerpf(e.poly[i].x, e.poly[i + 1].x, 0.5f),
                                        lerpf(e.poly[i].y, e.poly[i + 1].y, 0.5f)};
-                        // (c) dry the whole way
-                        if (gen.waterDepth(e.poly[i].x, e.poly[i].y) > 0.f) return fail("c: water");
-                        if (gen.waterDepth(mid.x, mid.y) > 0.f) return fail("c: water");
+                        // (c) dry, or a ford: a river is crossed in a stride or two at about its own
+                        // depth (kRiverMinDepth by construction), a lake is waded for hundreds of
+                        // metres - the bounds are the builder's own (kFordDepth, kFordRun), on the
+                        // same samples plus the midpoints, so a road that only squeezed its samples
+                        // past a channel cannot pass here
+                        const float wd = std::max(gen.waterDepth(e.poly[i].x, e.poly[i].y),
+                                                  gen.waterDepth(mid.x, mid.y));
+                        if (wd > 0.f) {
+                            if (wd > kFordDepth) {
+                                std::printf("worldtest: edge %lld->%lld wades %.2f m at (%.0f,%.0f)\n",
+                                            (long long)e.a, (long long)e.b, wd, e.poly[i].x, e.poly[i].y);
+                                return fail("c: water too deep to walk");
+                            }
+                            if (++wetRun > kFordRun) return fail("c: wading a lake");
+                        } else {
+                            wetRun = 0;
+                        }
                         // (d) the per-segment metadata matches the real heights
                         const float dh = std::fabs(gen.height(e.poly[i + 1].x, e.poly[i + 1].y) -
                                                    gen.height(e.poly[i].x, e.poly[i].y));
@@ -2253,7 +2741,7 @@ int worldSelftest(uint32_t seed) {
             const float a = (float)k * (PI / 4.f);
             const float px = k == 0 ? s.x : s.x + std::cos(a) * s.radius;
             const float pz = k == 0 ? s.z : s.z + std::sin(a) * s.radius;
-            if (gen.waterDepth(px, pz) > 0.f) ++badFoot;
+            if (gen.waterDepth(px, pz) > 0.02f) ++badFoot;
             if (gen.biomes(px, pz).weight(vistaPlains) < 0.6f) ++badFoot;
         }
         // (d) within 25 m of a trail junction or a crest, and the bonus roll is real: exactly the

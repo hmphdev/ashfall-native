@@ -78,6 +78,12 @@ struct ClothRig {
         float wind = 0;      // how much of the wind field this particle catches
         float clear = 0;     // authored distance from the body hull; <= 0 means the artist put it
                              // against the body, so the hull must not push it (see ClothRig::build)
+        uint8_t slot = RIG_HIPS;  // the walk rig's palette slot this particle rides (cloth chains
+                                  // share their parent's slot: skirt/tabard -> hips, coat/scarf ->
+                                  // torso, hair -> head), so the anchors follow the stride's twist
+                                  // and bob instead of a static body box
+        float headW = 0;     // its verts' mean head weight (the pak wind byte): a ponytail's pinned
+                             // ring rides the head matrix too, the static mesh's own formula
     };
     // One garment (a connected component of the region): a skirt, a scarf, a tabard panel.
     struct Garment {
@@ -118,6 +124,13 @@ struct ClothRig {
     std::vector<int> triStart, triOf;
     std::vector<float> restArea;
     float floorY = 0;   // the packed mesh's feet: the ground plane the hem may not go through
+    float legY = 1e9f;  // the thighs' pivot height: hull rows below it are legs, which the walk
+                        // cycle swings (rigXf[RIG_THIGH_L/R]); their sweep kicks the hem (1e9: none)
+    // the two legs as the sim sees them, in the rest pose: the thigh pivots (a capsule's top), the
+    // knee's height (its joint) and the body's ankle. The substep walks each as two capsules in the
+    // thigh's posed frame, so a stride shoves the hem out of the leg's way like a real leg does.
+    Vec3 legPiv[2] = {{}, {}};
+    float legKneeY = 0, legFootY = 0;
 
     // the body hull the garment drapes over: per row (hullDy metres, from hullY0) and sector around
     // the vertical axis through (axisX, axisZ), how far the body reaches (the tail.cpp builder)
@@ -134,6 +147,8 @@ struct ClothRig {
         uint16_t c[3] = {};
         float w[3] = {};
         float pin = 0;   // 1: kinematic, drawn exactly as the static mesh would (no AO, no ink change)
+        uint8_t slot = RIG_HIPS;  // the walk-rig slot this vertex rides: its pinned target and seam
+                                  // follow the slot's pose, the shader's own formula (shaders.h)
     };
     struct Skin {
         std::vector<Vertex> verts;  // as in the pack (rest pose, character space)
@@ -171,18 +186,25 @@ struct ClothSim {
     // (the film loop prints it to watch a hem swing); 0 when nothing is live
     float maxOff = 0;
 
-    // Advances to time t (seconds) at fixed 60 Hz substeps; body/breath are this frame's pose and
-    // `wind` scales the gust field (the engine passes 1 + weather).
-    void step(const ClothRig& rig, const Mat4& body, const Mat4& breath, float t, float wind);
+    // Advances to time t (seconds) at fixed 60 Hz substeps; body/breath are this frame's pose, and
+    // `rigXf` the 16 walk-rig slot transforms in character space (engine.cpp's evalRig output;
+    // identity at rest, when the rig is off). The anchors and the pinned seam ride their own slot's
+    // pose - the shader's own formula - so the stride's hip twist and leg swing drive the garment
+    // every step, and the stride's leg capsules walk the thigh poses through the hem, so a step
+    // kicks it the way a real leg does. `wind` scales the gust field (1 + weather).
+    void step(const ClothRig& rig, const Mat4& body, const Mat4& head, const Mat4& breath,
+              const Mat4 rigXf[RIG_SLOTS], float t, float wind);
     // Appends the skinned region (world space) of skin `which` (0 full, 1 lod) to verts/idx, with the
     // deformation faded by `fade` (1 live, 0 the authored rest pose: the gate hand-back).
-    void skin(const ClothRig& rig, const Mat4& body, const Mat4& breath, int which, float fade,
-              std::vector<Vertex>& verts, std::vector<uint32_t>& idx) const;
+    void skin(const ClothRig& rig, const Mat4& body, const Mat4& head, const Mat4& breath,
+              const Mat4 rigXf[RIG_SLOTS], int which, float fade, std::vector<Vertex>& verts,
+              std::vector<uint32_t>& idx) const;
 private:
-    void substep(const ClothRig& rig, const Mat4& body, const Mat4& breath, float t, float wind);
+    void substep(const ClothRig& rig, const Mat4& body, const Mat4& head, const Mat4& breath,
+                 const Mat4 rigXf[RIG_SLOTS], float t, float wind);
     void solve(const ClothRig& rig, float h);
     // the rotations, folds and displacement skin() and the film loop read
-    void frames(const ClothRig& rig, const Mat4& inv, const Mat4& breath);
+    void frames(const ClothRig& rig, const Mat4& inv, const Mat4& breath, const Mat4 rigXf[RIG_SLOTS]);
 
     // the solver's scratch, sized once with the rig: A in block-CSR (9 floats per entry of
     // ClothRig::col), b and dv, PCG's four vectors, the external force and frames()' three

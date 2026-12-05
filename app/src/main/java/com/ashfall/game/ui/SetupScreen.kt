@@ -20,20 +20,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,44 +36,36 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.ashfall.game.talk.Campaign
 import com.ashfall.game.talk.CampaignWriter
-import com.ashfall.game.talk.Setup
+import com.ashfall.game.talk.GhostComposer
+import com.ashfall.game.talk.WorldFacts
+import com.ashfall.game.NativeEngine
 import kotlinx.coroutines.launch
 
 /**
- * The starting game, shown whenever there's no campaign: five short questions over the live world,
- * then the story is written and introduced. Every question can be skipped ("Surprise me").
- *
- * One question at a time, big, with a progress row of dots; the suggestions are pills you can tap
- * instead of typing. Nothing else on screen competes with the question.
+ * The starting game, shown whenever there's no campaign: one freeform brief over the live world,
+ * then the story is written and introduced. The brief is optional — an empty box (or Randomize)
+ * gets a fully random world. The examples below teach the form, not the content: tapping one
+ * just fills the box, and everything stays editable.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SetupScreen(writer: CampaignWriter, aiReady: Boolean, onOpenAi: () -> Unit, onTyping: (Boolean) -> Unit,
+fun SetupScreen(writer: CampaignWriter, ghost: GhostComposer?, aiReady: Boolean, onOpenAi: () -> Unit, onTyping: (Boolean) -> Unit,
                 onDone: (Campaign) -> Unit) {
-    val answers = remember { mutableStateMapOf<String, String>() }
-    var step by remember { mutableIntStateOf(0) }
+    var brief by remember { mutableStateOf("") }
     var writing by remember { mutableStateOf<String?>(null) }
     var result by remember { mutableStateOf<Campaign?>(null) }
     val scope = rememberCoroutineScope()
+    val facts = remember { WorldFacts.parse(NativeEngine.worldFacts()) }
 
-    fun answer(text: String) {
-        val q = Setup.questions[step]
-        answers[q.key] = text.trim()
-        if (step < Setup.questions.lastIndex) {
-            step++
-        } else {
-            writing = "Writing your story…"
-            scope.launch {
-                result = writer.write(answers.toMap()) { writing = it }
-                writing = null
-            }
+    fun write(text: String) {
+        writing = "Writing your story…"
+        scope.launch {
+            result = writer.write(text, facts) { writing = it }
+            writing = null
         }
     }
 
@@ -92,11 +78,7 @@ fun SetupScreen(writer: CampaignWriter, aiReady: Boolean, onOpenAi: () -> Unit, 
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 22.dp),
         ) {
-            val stage = when {
-                result != null -> -2
-                writing != null -> -1
-                else -> step
-            }
+            val stage = if (result != null) -2 else if (writing != null) -1 else 0
             AnimatedContent(stage, transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) }, label = "setup") { s ->
                 when {
                     s == -2 -> Intro(result!!) { onDone(result!!) }
@@ -107,7 +89,7 @@ fun SetupScreen(writer: CampaignWriter, aiReady: Boolean, onOpenAi: () -> Unit, 
                             BasicText(writing ?: "", style = Ash.dialogue)
                         }
                     }
-                    else -> Question(s, aiReady, onOpenAi, onTyping, ::answer)
+                    else -> Brief(brief, { brief = it }, ghost, { write(brief) }, { write("") }, aiReady, onOpenAi, onTyping)
                 }
             }
         }
@@ -116,43 +98,56 @@ fun SetupScreen(writer: CampaignWriter, aiReady: Boolean, onOpenAi: () -> Unit, 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Question(index: Int, aiReady: Boolean, onOpenAi: () -> Unit, onTyping: (Boolean) -> Unit, onAnswer: (String) -> Unit) {
-    val q = Setup.questions[index]
-    var text by remember(index) { mutableStateOf("") }
+private fun Brief(text: String, onText: (String) -> Unit, ghost: GhostComposer?, onWrite: () -> Unit, onRandom: () -> Unit,
+                  aiReady: Boolean, onOpenAi: () -> Unit, onTyping: (Boolean) -> Unit) {
     Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BasicText("A new story", style = Ash.section, modifier = Modifier.weight(1f))
-            for (i in Setup.questions.indices) {
-                Box(
-                    Modifier.padding(start = 5.dp).size(6.dp)
-                        .background(if (i <= index) Ash.Accent else Ash.Paper.copy(alpha = 0.2f), CircleShape),
-                )
-            }
-        }
+        BasicText("A new story", style = Ash.section)
         Spacer(Modifier.height(16.dp))
-        BasicText(q.ask, style = Ash.title)
+        BasicText("What do you want?", style = Ash.title)
+        Spacer(Modifier.height(10.dp))
+        BasicText(
+            "Write yourself into it however you like: who you are, what you're after, how it should feel. " +
+                "A line or a page, in your own words — the storyteller builds the world around it. " +
+                "Leave it blank and the world chooses for you.",
+            style = Ash.dialogue.copy(color = Ash.Faint),
+        )
         Spacer(Modifier.height(16.dp))
         Box(
             Modifier.fillMaxWidth().clip(Ash.field)
                 .background(Ash.PanelHigher)
                 .border(1.dp, Ash.Hairline, Ash.field)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .height(96.dp),
         ) {
-            if (text.isEmpty()) BasicText("Type, or pick one below", style = Ash.choice.copy(color = Ash.Faint))
+            if (text.isEmpty()) BasicText(
+                "e.g. A retired soldier looking for the daughter she gave up…",
+                style = Ash.choice.copy(color = Ash.Faint),
+            )
             BasicTextField(
-                text, { text = it }, textStyle = Ash.choice, cursorBrush = SolidColor(Ash.Accent),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                keyboardActions = KeyboardActions(onNext = { onAnswer(text) }),
+                text, {
+                    onText(it)
+                    ghost?.onInput(it)
+                }, textStyle = Ash.choice, cursorBrush = SolidColor(Ash.Accent),
                 modifier = Modifier.fillMaxWidth().onFocusChanged { onTyping(it.isFocused) },
             )
+            // the greyed-out wish the player might be writing; a tap on the grey takes it
+            ghost?.let { GhostOverlay(text, it.ghost, Ash.choice, 6) { onText(it.accept()) } }
         }
         Spacer(Modifier.height(14.dp))
+        BasicText("For instance", style = Ash.chip.copy(color = Ash.Faint))
+        Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            for (s in q.suggestions) Chip(s) { onAnswer(s) }
-            if (text.isNotBlank()) Chip("Next", accent = true) { onAnswer(text) }
+            for (e in EXAMPLES) Chip(e) { onText(e) }
         }
-        if (index == 0 && !aiReady) {
+        Spacer(Modifier.height(20.dp))
+        Row {
+            Spacer(Modifier.weight(1f))
+            if (text.isNotBlank()) Chip("Start over", onClick = { onText(""); ghost?.clear() })
+            Chip("Randomize", onClick = onRandom)
+            Spacer(Modifier.width(7.dp))
+            Chip("Write my story", accent = true, onClick = onWrite)
+        }
+        if (!aiReady) {
             Spacer(Modifier.height(18.dp))
             BasicText(
                 "No AI provider set up: people will use simple offline lines. Set one up ›",
@@ -162,6 +157,16 @@ private fun Question(index: Int, aiReady: Boolean, onOpenAi: () -> Unit, onTypin
         }
     }
 }
+
+/** Short example briefs, varied on purpose: identity, motive, mood, and want — none of them a
+ *  questionnaire. Tapping one only fills the box; the player edits from there. */
+private val EXAMPLES = listOf(
+    "A retired soldier looking for the daughter she gave up",
+    "Something cozy: a quiet village and small troubles",
+    "A fisherwoman who thinks the sea talks back",
+    "Dark and hungry — a winter that never ended",
+    "An outsider chasing a debt across the whole map",
+)
 
 @Composable
 private fun Intro(c: Campaign, onBegin: () -> Unit) {

@@ -45,7 +45,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ashfall.game.Quality
 import com.ashfall.game.Weather
-import com.ashfall.game.game.Quest
 
 /**
  * The first thing you see: the world alive behind a quiet title card.
@@ -58,8 +57,6 @@ import com.ashfall.game.game.Quest
 @Composable
 fun TitleScreen(
     campaignTitle: String?,
-    embers: Int,
-    beacon: Boolean,
     ready: Boolean,
     aiLabel: String,
     quality: Quality,
@@ -117,8 +114,8 @@ fun TitleScreen(
                     )
                     Spacer(Modifier.height(gapAfterHero))
                     BasicText(
-                        if (compact) "Seven embers. One cold beacon. An endless world."
-                        else "Seven embers. One cold beacon.\nAn endless world to cross.",
+                        if (compact) "An endless world. A story of your own."
+                        else "An endless world.\nA story of your own.",
                         style = Ash.tagline.copy(textAlign = TextAlign.Center),
                     )
 
@@ -127,7 +124,7 @@ fun TitleScreen(
                         when {
                             !ready -> PrimaryButton("Preparing the world", "Waking the fire", loading = true, onClick = {})
                             campaignTitle != null -> {
-                                PrimaryButton("Continue", journeyLine(campaignTitle, embers, beacon), onClick = onContinue)
+                                PrimaryButton("Continue", campaignTitle, onClick = onContinue)
                                 Spacer(Modifier.height(9.dp))
                                 GhostButton("New story") { confirmNew = true }
                             }
@@ -180,16 +177,6 @@ fun TitleScreen(
             onNewStory()
         })
     }
-}
-
-private fun journeyLine(title: String, embers: Int, beacon: Boolean): String {
-    val progress = when {
-        beacon -> "the beacon burns"
-        embers >= Quest.TOTAL -> "all seven embers"
-        embers == 0 -> "the first ember waits"
-        else -> "$embers of ${Quest.TOTAL} embers"
-    }
-    return "$title · $progress"
 }
 
 /** A confirmation sheet: centred, scrim behind it, back or a tap outside dismisses it. */

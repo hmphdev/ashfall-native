@@ -37,15 +37,13 @@ ASH_JNI(jfloatArray, pose)(JNIEnv* env, jclass) {
 }
 ASH_JNI(jstring, placeInfo)(JNIEnv* env, jclass) { return str(env, engine()->placeInfo()); }
 ASH_JNI(jstring, structuresNear)(JNIEnv* env, jclass, jfloat x, jfloat z, jfloat r) { return str(env, engine()->structuresNear(x, z, r)); }
-ASH_JNI(jstring, landmarks)(JNIEnv* env, jclass) { return str(env, engine()->landmarks()); }
+ASH_JNI(jstring, worldFacts)(JNIEnv* env, jclass) { return str(env, engine()->worldFacts()); }
 ASH_JNI(jintArray, mapImage)(JNIEnv* env, jclass, jfloat x, jfloat z, jfloat mpp, jint size) {
     auto px = engine()->mapImage(x, z, mpp, size);
     jintArray a = env->NewIntArray((jsize)px.size());
     if (!px.empty()) env->SetIntArrayRegion(a, 0, (jsize)px.size(), (const jint*)px.data());
     return a;
 }
-ASH_JNI(void, setProgress)(JNIEnv*, jclass, jint embers, jboolean beacon) { engine()->setProgress(embers, beacon == JNI_TRUE); }
-ASH_JNI(jint, embers)(JNIEnv*, jclass) { return engine()->embers(); }
 ASH_JNI(void, setMood)(JNIEnv* env, jclass, jstring key, jint mood) {
     const char* k = env->GetStringUTFChars(key, nullptr);
     engine()->setMood(k ? k : "", mood);
@@ -61,6 +59,12 @@ ASH_JNI(void, setMove)(JNIEnv*, jclass, jfloat x, jfloat y) { engine()->setMove(
 ASH_JNI(void, addLook)(JNIEnv*, jclass, jfloat dx, jfloat dy) { engine()->addLook(dx, dy); }
 ASH_JNI(void, setDialogueOpen)(JNIEnv*, jclass, jboolean open) { engine()->setDialogueOpen(open == JNI_TRUE); }
 ASH_JNI(void, setSprint)(JNIEnv*, jclass, jboolean on) { engine()->setSprint(on == JNI_TRUE); }
+ASH_JNI(void, combatAttack)(JNIEnv*, jclass) { engine()->combatAttack(); }
+ASH_JNI(void, combatDodge)(JNIEnv*, jclass) { engine()->combatDodge(); }
+ASH_JNI(void, setCombatBlock)(JNIEnv*, jclass, jboolean on) { engine()->setCombatBlock(on == JNI_TRUE); }
+ASH_JNI(jfloat, combatHealth)(JNIEnv*, jclass) { return engine()->combatHealth(); }
+ASH_JNI(jfloat, combatPosture)(JNIEnv*, jclass) { return engine()->combatPosture(); }
+ASH_JNI(jint, combatStatus)(JNIEnv*, jclass) { return engine()->combatStatus(); }
 ASH_JNI(jfloat, stamina)(JNIEnv*, jclass) { return engine()->stamina(); }
 ASH_JNI(jfloat, worldTime)(JNIEnv*, jclass) { return engine()->worldTime(); }
 ASH_JNI(void, setWorldTime)(JNIEnv*, jclass, jfloat hours) { engine()->setWorldTime(hours); }

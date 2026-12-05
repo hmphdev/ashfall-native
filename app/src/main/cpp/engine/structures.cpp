@@ -1185,7 +1185,7 @@ void oasis(Layout& L) {
 }
 
 void shrine(Layout& L) {
-    L.add(Piece::SHRINE, 0, 0, L.rng.range(0, PI)).a = (float)L.s.ember;
+    L.add(Piece::SHRINE, 0, 0, L.rng.range(0, PI));
     for (int i = 0; i < 2; ++i) {
         float a = L.rng.range(0, PI * 2);
         L.add(Piece::CAIRN, std::cos(a) * 6.f, std::sin(a) * 6.f).a = 1.f;
@@ -1812,7 +1812,7 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
             break;
         }
         case Piece::CAIRN: makeCairn(c, p.x, p.z, p.a > 0 ? p.a : 1.f); break;
-        case Piece::SHRINE: makeShrine(c, p.x, p.z, p.rot, (int)p.a); break;
+        case Piece::SHRINE: makeShrine(c, p.x, p.z, p.rot); break;
         case Piece::WELL: {
             const Material stone = mat(c.L.stone, 0xd8d0c8), wood = mat(c.L.beam, 0x8a7a68), roof = mat(c.L.shingles, 0xd8d0c8);
             Mat4 G = Mat4::translation({p.x, y, p.z}) * Mat4::rotY(p.rot);

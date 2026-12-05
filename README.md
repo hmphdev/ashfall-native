@@ -35,6 +35,17 @@ You need JDK 17+, Android SDK platform 35, NDK `27.2.12479018` and CMake `3.22.1
 
 The APK is written to `app/build/outputs/apk/release/app-release.apk`. It is debug-signed so it installs directly with `adb install`. Use your own key before distributing it.
 
+## Melee
+
+Find mercenaries at ruins. Only one engages at a time; townsfolk are not targets.
+
+- **Touch:** Blade, hold Guard, Dodge. **Keyboard:** J, K, Space. **Gamepad:** X, R1, Y.
+- Hold Guard for a normal block. Press it just before impact to deflect. When the enemy's posture bar turns red, land a follow-up before they recover, for a deathblow.
+- Dodge the red warning. When blades lock, tap Blade faster than the opponent. Attacking and dodging share stamina with sprinting.
+- Mercenaries read your habits during the encounter. Cunning fighters bait your guard; gritty fighters lean on heavy swings; panicked fighters may drop their guard and run.
+
+GitHub Actions runs the native combat tests in `Native combat` and builds the Android APK in `android`.
+
 ## Content: biomes, characters and the asset pipeline
 
 The engine contains no hand-placed art. Everything comes from three pack files plus biome definitions:

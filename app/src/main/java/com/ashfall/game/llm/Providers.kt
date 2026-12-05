@@ -57,6 +57,9 @@ data class ProviderSettings(
     val apiKey: String = "",
     val baseUrl: String = kind.defaultBaseUrl,
     val model: String = kind.defaultModel,
+    /** A small, fast model on the same endpoint used only for ghost-text completion;
+     *  blank = the main model does that too (slower, but works). */
+    val fastModel: String = "",
     val enabled: Boolean = true,
     /** Ollama has no key, so "configured" means its URL or model was changed or it was imported. */
     val touched: Boolean = false,

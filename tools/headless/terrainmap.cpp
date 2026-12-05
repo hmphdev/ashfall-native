@@ -90,6 +90,16 @@ int main(int argc, char** argv) {
             px[k * 3 + 0] = (unsigned char)std::min(255.f, 255.f * r * s);
             px[k * 3 + 1] = (unsigned char)std::min(255.f, 255.f * g * s);
             px[k * 3 + 2] = (unsigned char)std::min(255.f, 255.f * b * s);
+            // water where the ground is under its own surface: the sea, a lake, or a river running at
+            // its own height. Drawn over the shading so springs, joins and mouths read against the land.
+            const ash::Ground gr = gen.ground(cx + (i - size * 0.5f) * mpp, cz + (j - size * 0.5f) * mpp);
+            const float depth = gr.water - gr.h;
+            if (depth > 0.05f) {
+                const float t = std::min(1.f, (depth - 0.05f) / 1.2f);
+                px[k * 3 + 0] = (unsigned char)(px[k * 3 + 0] * (1.f - t) + 30.f * t);
+                px[k * 3 + 1] = (unsigned char)(px[k * 3 + 1] * (1.f - t) + 90.f * t);
+                px[k * 3 + 2] = (unsigned char)(px[k * 3 + 2] * (1.f - t) + 200.f * t);
+            }
         }
     std::fwrite(px.data(), 1, px.size(), f);
     std::fclose(f);

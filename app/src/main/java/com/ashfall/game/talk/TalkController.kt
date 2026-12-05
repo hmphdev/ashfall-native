@@ -27,6 +27,10 @@ class TalkController(
     private val brain = NpcBrain(router)
     val people = PeopleWriter(router, store)
 
+    /** Greyed-out completion for the player's half-typed line. Sees only what's already been said
+     *  aloud — never the GM's lore — so it can't put world truth in the player's mouth. */
+    val ghost = GhostComposer(scope) { draft, hist -> router.complete(draft, hist) }
+
     var campaign: Campaign? by mutableStateOf(store.load())
         private set
 
@@ -125,7 +129,8 @@ class TalkController(
         lastActivity = System.currentTimeMillis()
         nudged = false
         if (offlineHint) { offlineReply(t); return }
-        respond(ctx.copy(rumour = rumour), t)
+        // by now the conversation is open, so you have met — `start()` owns the first-turn truth
+        respond(ctx.copy(rumour = rumour, metBefore = true), t)
     }
 
     fun close() {
@@ -142,6 +147,7 @@ class TalkController(
         thinking = false
         line = ""
         suggestions = emptyList()
+        ghost.clear()
     }
 
     /**
@@ -166,10 +172,10 @@ class TalkController(
             if (!thinking && router.hasProviders() && !offlineHint) {
                 if (raining && !wasRaining) {
                     wasRaining = true
-                    respond(ctx.copy(rumour = rumour), if (ctx.weather.contains("snow")) "(Snow starts falling.)" else "(It starts to rain.)")
+                    respond(ctx.copy(rumour = rumour, metBefore = true), if (ctx.weather.contains("snow")) "(Snow starts falling.)" else "(It starts to rain.)")
                 } else if (!nudged && now - lastActivity > 25_000) {
                     nudged = true
-                    respond(ctx.copy(rumour = rumour), "(The traveller stands there quietly for a while, saying nothing.)")
+                    respond(ctx.copy(rumour = rumour, metBefore = true), "(The traveller stands there quietly for a while, saying nothing.)")
                 }
             }
             if (!raining) wasRaining = false
@@ -205,7 +211,9 @@ class TalkController(
                 val r = brain.reply(p, c, ctx, history, turn) { partial -> line = partial }
                 line = r.line.ifBlank { "…" }
                 suggestions = r.suggestions.ifEmpty { listOf("Tell me more", "Goodbye") }
-                remember(turn, r.line)
+                remember(turn, r.stored.ifBlank { r.line })
+                // completion context: what's on the table right now, nothing deeper
+                ghost.history = listOf(ChatMsg("assistant", line))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -255,10 +263,12 @@ class TalkController(
         val p = persona ?: return
         val lower = t.lowercase()
         line = when {
-            "ember" in lower || "news" in lower || "rumour" in lower || "heard" in lower ->
-                rumour.ifBlank { "No news of embers here, I'm afraid. Ask further along the road." }
+            "news" in lower || "rumour" in lower || "heard" in lower || "gossip" in lower ->
+                rumour.ifBlank { "Nothing much, and what there is, you'd hear it where the carts stop." }
                     .replaceFirstChar { it.uppercase() } + "."
             "who" in lower -> "I'm ${p.name}. ${p.background}".trim()
+            "believe" in lower || "true" in lower || "story" in lower || "tale" in lower ->
+                p.beliefs.ifBlank { p.knows }.replaceFirstChar { it.uppercase() }
             "place" in lower || "where" in lower -> p.knows.replaceFirstChar { it.uppercase() }
             "bye" in lower || "go" in lower -> { close(); return }
             else -> "Hm. I'm not sure what you mean."
@@ -275,6 +285,6 @@ class TalkController(
     }
 
     companion object {
-        val OFFLINE_CHOICES = listOf("Who are you?", "What is this place?", "Heard any news?", "Goodbye")
+        val OFFLINE_CHOICES = listOf("Who are you?", "What is this place?", "Heard any news?", "What do you believe?", "Goodbye")
     }
 }

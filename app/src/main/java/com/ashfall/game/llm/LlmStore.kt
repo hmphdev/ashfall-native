@@ -30,6 +30,7 @@ class LlmStore(context: Context) {
                 put("key", p.apiKey)
                 put("base", p.baseUrl)
                 put("model", p.model)
+                put("fast", p.fastModel)
                 put("on", p.enabled)
                 put("touched", p.touched)
             })
@@ -47,6 +48,7 @@ class LlmStore(context: Context) {
                     apiKey = o.optString("key"),
                     baseUrl = o.optString("base", kind.defaultBaseUrl),
                     model = o.optString("model", kind.defaultModel),
+                    fastModel = o.optString("fast"),
                     enabled = o.optBoolean("on", true),
                     touched = o.optBoolean("touched", false),
                 )

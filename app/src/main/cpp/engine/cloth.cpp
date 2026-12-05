@@ -27,8 +27,11 @@ constexpr float kBendLoose = 14.f;     // swing 1.0 (a scarf): folds into anythi
 constexpr float kDampFrac = 0.035f;    // k_d as a fraction of k
 constexpr float kDrag = 1.2f;          // 1/s of air drag, mass scaled: the cloth pushes air aside
 constexpr float kWindAcc = 2.6f;       // m/s^2 at the gust field's peak, times the particle's coupling
+constexpr float kStrideAir = 5.5f;      // m/s^2 at a full stride's swing, the hem's own billow
 constexpr float kHullMargin = 0.009f;  // m: how far off the body the cloth stands
 constexpr float kFloorClear = 0.014f;  // m above the packed feet: the hem may not go through the ground
+constexpr float kLegRadius = 0.052f;   // m: the thigh capsule's radius (the shin's is x0.78), the leg
+                                       // the stride swings through the hem (substep)
 constexpr float kTight = 0.016f;       // m: a region hugging the body this closely does not simulate
 constexpr int kCoarseMax = 40;         // particles per garment (Cordier: ~100 for 4000 fine verts)
 constexpr int kCoarseUseFine = 40;     // a garment this small is its own proxy
@@ -164,7 +167,8 @@ void baryClosest(Vec3 a, Vec3 b, Vec3 c, Vec3 p, float w[3]) {
 // One garment's proxy, before it is concatenated into the rig.
 struct Proxy {
     std::vector<Vec3> rest;
-    std::vector<float> pin, mass, breathW, wind;
+    std::vector<float> pin, mass, breathW, wind, headW;
+    std::vector<uint8_t> slot;  // per particle: the walk-rig slot its verts ride (the majority)
     std::vector<std::array<int, 3>> tris;
     bool ok = false;
 };
@@ -172,12 +176,14 @@ struct Proxy {
 // Vertex clustering (the coarse level). Pinned and free vertices never share a cluster, so a waist ring
 // stays a ring of kinematic anchors instead of half a cluster drifting off the hips.
 Proxy cluster(const std::vector<Vec3>& pos, const std::vector<float>& pin, const std::vector<float>& mass,
-              const std::vector<float>& breathW, const std::vector<uint32_t>& tri, float windW) {
+              const std::vector<float>& breathW, const std::vector<float>& headW,
+              const std::vector<uint8_t>& slot, const std::vector<uint32_t>& tri, float windW) {
     Proxy out;
     const int n = (int)pos.size();
     if (n < 3) return out;
     if (n <= kCoarseUseFine) {  // small enough to be its own proxy: a scarf, a tabard panel
         out.rest = pos, out.pin = pin, out.mass = mass, out.breathW = breathW;
+        out.slot = slot, out.headW = headW;
         out.wind.assign(n, windW);
         for (size_t t = 0; t + 2 < tri.size(); t += 3)
             out.tris.push_back({(int)tri[t], (int)tri[t + 1], (int)tri[t + 2]});
@@ -217,19 +223,28 @@ Proxy cluster(const std::vector<Vec3>& pos, const std::vector<float>& pin, const
     }
     if (count < 3) return out;
     out.rest.assign(count, {}), out.pin.assign(count, 0), out.mass.assign(count, 0);
-    out.breathW.assign(count, 0), out.wind.assign(count, windW);
+    out.breathW.assign(count, 0), out.wind.assign(count, windW), out.headW.assign(count, 0);
+    out.slot.assign(count, RIG_HIPS);
     std::vector<int> hits(count, 0);
+    std::vector<int> votes((size_t)count * RIG_SLOTS, 0);  // the cluster's majority slot
     for (int i = 0; i < n; ++i) {
         out.rest[id[i]] = out.rest[id[i]] + pos[i];
         out.mass[id[i]] += mass[i];
         out.breathW[id[i]] += breathW[i];
+        out.headW[id[i]] += headW[i];
         out.pin[id[i]] = std::max(out.pin[id[i]], pin[i] > 0.5f ? 1.f : 0.f);
+        ++votes[(size_t)id[i] * RIG_SLOTS + slot[i]];
         ++hits[id[i]];
     }
     for (int c = 0; c < count; ++c) {
         const float inv = 1.f / std::max(hits[c], 1);
         out.rest[c] = out.rest[c] * inv;
         out.breathW[c] *= inv;
+        out.headW[c] *= inv;
+        int best = 0;
+        for (int s = 1; s < RIG_SLOTS; ++s)
+            if (votes[(size_t)c * RIG_SLOTS + s] > votes[(size_t)c * RIG_SLOTS + best]) best = s;
+        out.slot[c] = (uint8_t)best;
         if (out.pin[c] > 0.5f) out.mass[c] = 0;
     }
     // coarse triangles: the fine ones through the cluster map, degenerates dropped, duplicates merged
@@ -372,8 +387,22 @@ std::shared_ptr<const ClothRig> ClothRig::build(const PakMesh& full, const PakRi
     // ---- the body hull the garment drapes over (the tail.cpp builder, minus the loose parts) ----
     constexpr int kSectors = 24;
     const int hips = rig.find("hips"), head = rig.find("head");
+    const int thighL = rig.find("thigh_L"), thighR = rig.find("thigh_R");
     const Vec3 axis = hips >= 0 ? rig.parts[hips].pivot : Vec3{0, 0.9f, 0};
     const float neck = head >= 0 ? rig.parts[head].pivot.y : 1.4f;
+    // where the legs begin: below this the hull is thighs, whose walk-cycle swing the sim carries
+    // (the stride kicks the hem through the thigh frames, substep)
+    r->legY = (thighL >= 0 || thighR >= 0)
+                  ? std::min(thighL >= 0 ? rig.parts[thighL].pivot.y : 1e9f,
+                             thighR >= 0 ? rig.parts[thighR].pivot.y : 1e9f) - 0.04f
+                  : 1e9f;
+    if (thighL >= 0) {
+        r->legPiv[0] = rig.parts[thighL].pivot;
+        r->legPiv[1] = thighR >= 0 ? rig.parts[thighR].pivot : rig.parts[thighL].pivot;
+        const int shinL = rig.find("shin_L");
+        r->legKneeY = shinL >= 0 ? rig.parts[shinL].pivot.y : r->legPiv[0].y - 0.45f;
+        r->legFootY = full.lo.y + 0.05f;
+    }
     r->axisX = axis.x, r->axisZ = axis.z;
     r->hullY0 = full.lo.y;
     r->hullRows = std::max(1, (int)std::ceil((neck - full.lo.y) / r->hullDy));
@@ -417,11 +446,14 @@ std::shared_ptr<const ClothRig> ClothRig::build(const PakMesh& full, const PakRi
         const Piece& pc = pieces[g];
         const int n = (int)pc.verts.size();
         std::vector<Vec3> pos(n);
-        std::vector<float> mass(n, 0.f), breathW(n, 0.f);
+        std::vector<float> mass(n, 0.f), breathW(n, 0.f), headW(n, 0.f);
+        std::vector<uint8_t> slotIn(n);
         for (int i = 0; i < n; ++i) {
             const Vertex& x = full.verts[pc.verts[i]];
             pos[i] = {x.px, x.py, x.pz};
             breathW[i] = x.a / 255.f;
+            headW[i] = x.wind / 255.f;
+            slotIn[i] = rigPartSlot(rig.parts[rig.vertexPart[pc.verts[i]]].name);
         }
         // lumped mass from the fine surface: a third of each triangle's area times the fabric's density
         for (size_t t = 0; t + 2 < pc.tri.size(); t += 3) {
@@ -476,7 +508,7 @@ std::shared_ptr<const ClothRig> ClothRig::build(const PakMesh& full, const PakRi
 
         std::vector<uint32_t> ltri(pc.tri.size());
         for (size_t t = 0; t < pc.tri.size(); ++t) ltri[t] = (uint32_t)pc.local[pc.tri[t]];
-        const Proxy px = cluster(pos, pin, mass, breathW, ltri, 0.45f + swing);
+        const Proxy px = cluster(pos, pin, mass, breathW, headW, slotIn, ltri, 0.45f + swing);
         if (!px.ok) { ++r->garmentsSkipped; continue; }
 
         Local& L = locals[g];
@@ -490,6 +522,8 @@ std::shared_ptr<const ClothRig> ClothRig::build(const PakMesh& full, const PakRi
             p.pin = px.pin[i];
             p.breathW = clampf(px.breathW[i], 0.f, 1.f);
             p.wind = px.wind[i];
+            p.slot = px.slot[i];
+            p.headW = clampf(px.headW[i], 0.f, 1.f);
             p.invMass = (px.pin[i] > 0.5f || px.mass[i] <= 1e-7f) ? 0.f : 1.f / px.mass[i];
             r->part.push_back(p);
         }
@@ -699,6 +733,7 @@ std::shared_ptr<const ClothRig> ClothRig::build(const PakMesh& full, const PakRi
                     out.verts.push_back(m.verts[v]);
                     Fine f;
                     const int part = rg.vertexPart[v];
+                    f.slot = rigPartSlot(rg.parts[part].name);
                     // a body vertex is an anchor; so is a chain root's first ring where the root is the
                     // only attachment (the same rule the proxy was built with, applied to this mesh)
                     f.pin = cl[part] ? 0.f : 1.f;
@@ -775,7 +810,22 @@ float ClothRig::hullAt(Vec3 q) const {
 
 // ---- the sim -------------------------------------------------------------------------------------
 
-void ClothSim::step(const ClothRig& rig, const Mat4& body, const Mat4& breath, float t, float wind) {
+// The pinned target: where the static mesh draws this particle this frame - the shader's own
+// formula (shaders.h FIXED_SKIN 1), slot pose first, then breathing, then the head-weight blend.
+// The body-only formula the sim used to use ignored the walk rig entirely, and a straight walk is a
+// constant-velocity frame - constant velocity excites nothing, so a skirt hung dead while its owner
+// strolled and only turns and stops moved it. With the hips' stride twist (and the legs' swing, via
+// the hull) in the anchors, every step pumps the garment.
+Vec3 pinnedTarget(const ClothRig& rig, int i, const Mat4& body, const Mat4& head, const Mat4& breath,
+                  const Mat4 rigXf[RIG_SLOTS]) {
+    const Particle& pp = rig.part[i];
+    const Vec3 posed = rigXf[pp.slot].point(pp.rest);
+    const Vec3 b = lerp(posed, breath.point(posed), pp.breathW);
+    return pp.headW > 0.003f ? lerp(body.point(b), head.point(b), pp.headW) : body.point(b);
+}
+
+void ClothSim::step(const ClothRig& rig, const Mat4& body, const Mat4& head, const Mat4& breath,
+                    const Mat4 rigXf[RIG_SLOTS], float t, float wind) {
     const int n = (int)rig.part.size();
     if ((int)x.size() != n) {
         x.assign(n, {}), v.assign(n, {});
@@ -791,12 +841,11 @@ void ClothSim::step(const ClothRig& rig, const Mat4& body, const Mat4& breath, f
     if (!live || lastT < 0 || t - lastT > 0.5f || t < lastT) {
         // first sight, or back after a while: hanging as authored, at rest (no warm-up drape to pop in)
         for (int i = 0; i < n; ++i) {
-            const Particle& pp = rig.part[i];
-            x[i] = body.point(lerp(pp.rest, breath.point(pp.rest), pp.breathW));
+            x[i] = pinnedTarget(rig, i, body, head, breath, rigXf);
             v[i] = {};
         }
         live = true, acc = 0, lastT = t;
-        frames(rig, inv, breath);
+        frames(rig, inv, breath, rigXf);
         return;
     }
     // A frame's worth of time arrives as the difference of two large floats, so it can land a few tens
@@ -808,35 +857,58 @@ void ClothSim::step(const ClothRig& rig, const Mat4& body, const Mat4& breath, f
     int steps = 0;
     while (acc >= kStep - 1e-4f && steps < kMaxSubsteps) {
         acc -= kStep;
-        substep(rig, body, breath, t, wind);
+        substep(rig, body, head, breath, rigXf, t, wind);
         ++steps;
     }
-    frames(rig, inv, breath);
+    frames(rig, inv, breath, rigXf);
 }
 
-void ClothSim::substep(const ClothRig& rig, const Mat4& body, const Mat4& breath, float t, float wind) {
+void ClothSim::substep(const ClothRig& rig, const Mat4& body, const Mat4& head, const Mat4& breath,
+                       const Mat4 rigXf[RIG_SLOTS], float t, float wind) {
     const float h = kStep;
     const int n = (int)rig.part.size();
     const Mat4 inv = rigidInverse(body);
+    // the slot poses and their inverses, once per substep: every particle lives in its own slot's
+    // unposed frame (the hull and the rest shape are authored there), and the legs swing within it
+    Mat4 slotInv[RIG_SLOTS];
+    for (int s = 0; s < RIG_SLOTS; ++s) slotInv[s] = rigidInverse(rigXf[s]);
+    // the legs in each slot's frame: evalRig composes the thigh with the hips, so the slot's own pose
+    // must be taken back out to get the thigh's swing relative to the frame the particle unposes to
+    Mat4 legL[RIG_SLOTS], legR[RIG_SLOTS];
+    for (int s = 0; s < RIG_SLOTS; ++s) {
+        legL[s] = slotInv[s] * rigXf[RIG_THIGH_L];
+        legR[s] = slotInv[s] * rigXf[RIG_THIGH_R];
+    }
+    // no leg swing (idle, or the rig off): the thigh equals the hips and the leg test is the static one
+    const bool legs = std::memcmp(rigXf[RIG_THIGH_L].m, rigXf[RIG_HIPS].m, sizeof(Mat4)) != 0 ||
+                      std::memcmp(rigXf[RIG_THIGH_R].m, rigXf[RIG_HIPS].m, sizeof(Mat4)) != 0;
     // the anchors first: they are where the body carries their rest position this substep, and they move
     // at the speed that took them there - a walk, a turn or a hop arrives through the conditions
     for (int i = 0; i < n; ++i) {
         const Particle& pp = rig.part[i];
         if (pp.invMass > 0) continue;
-        const Vec3 tgt = body.point(lerp(pp.rest, breath.point(pp.rest), pp.breathW));
+        const Vec3 tgt = pinnedTarget(rig, i, body, head, breath, rigXf);
         Vec3 nv = (tgt - x[i]) * (1.f / h);
         const float sp = length(nv);
         if (sp > kMaxSpeed) nv = nv * (kMaxSpeed / sp);
         v[i] = nv;
         x[i] = tgt;
     }
-    // external forces: gravity, the shared wind field, and the air the cloth pushes aside
+    // external forces: gravity, the shared wind field, and the air the cloth pushes aside.
+    // The stride's own air rides along: a leg swinging through shoves the hem ahead of it, and on
+    // a stroll that billow at cadence is most of a garment's walk - the authored flare floats the
+    // panels off the legs (at a stroll nothing touches), so the shove arrives as air. The thigh
+    // itself is the drive: identity when idle or unrigged, so this vanishes on a still character.
+    const Vec3 fwd = normalize(Vec3{body.m[8], body.m[9], body.m[10]});
+    const float stride = rigXf[RIG_THIGH_L].m[9];  // the swing's sine: zero until a leg swings
     for (int i = 0; i < n; ++i) {
         const Particle& pp = rig.part[i];
         if (pp.invMass <= 0) { fext_[i] = {}; continue; }
         const float m = 1.f / pp.invMass;
         Vec3 a{0, -9.8f, 0};
         a = a + windAt(x[i], t, wind * pp.wind);
+        const float depth = clampf((rig.legY - pp.rest.y) / 0.45f, 0.f, 1.f);  // the hem, not the waist
+        a = a + fwd * (kStrideAir * stride * depth * pp.wind);
         a = a - v[i] * kDrag;
         fext_[i] = a * m;
     }
@@ -855,38 +927,69 @@ void ClothSim::substep(const ClothRig& rig, const Mat4& body, const Mat4& breath
 
         Vec3 q = inv.point(x[i]);
         bool hit = false;
-        const float R = pp.clear > kHullMargin ? rig.hullAt(q) + kHullMargin : -1.f;
+        const uint8_t s = pp.slot;
+        Vec3 qL = slotInv[s].point(q);  // the particle in its own slot's unposed frame
+        const float R = pp.clear > kHullMargin ? rig.hullAt(qL) + kHullMargin : -1.f;
         if (R > 0) {
-            const float dx = q.x - rig.axisX, dz = q.z - rig.axisZ;
+            const float dx = qL.x - rig.axisX, dz = qL.z - rig.axisZ;
             const float d = std::hypot(dx, dz);
             if (d < R) {
                 // most of the way out, so a hem resting on a leg does not buzz
                 const float out = d + (R - d) * 0.7f;
                 if (d < 1e-4f) {
-                    q.z = rig.axisZ - out;  // dead centre: out the back
+                    qL.z = rig.axisZ - out;  // dead centre: out the back
                 } else {
-                    q.x = rig.axisX + dx / d * out;
-                    q.z = rig.axisZ + dz / d * out;
+                    qL.x = rig.axisX + dx / d * out;
+                    qL.z = rig.axisZ + dz / d * out;
                 }
                 hit = true;
             }
         }
-        if (pp.rest.y > rig.floorY + kFloorClear && q.y < rig.floorY + kFloorClear)
-            q.y = rig.floorY + kFloorClear, hit = true;
+        // the stride's thighs, swinging in this slot's frame: a walking leg kicks the hem, the
+        // collision that makes a skirt read as cloth on a straight walk and not a latched cone
+        if (legs && qL.y < rig.legY) {
+            for (int side = 0; side < 2; ++side) {
+                const Mat4& leg = side == 0 ? legL[s] : legR[s];
+                // the thigh's pose about its own pivot: two capsules (thigh to knee, knee to ankle)
+                const Vec3 a = leg.point(rig.legPiv[side]);
+                const Vec3 b = leg.point({rig.legPiv[side].x, rig.legKneeY, rig.legPiv[side].z});
+                const Vec3 c = leg.point({rig.legPiv[side].x, rig.legFootY, rig.legPiv[side].z});
+                const Vec3* seg[2][2] = {{&a, &b}, {&b, &c}};
+                for (int segi = 0; segi < 2; ++segi) {
+                    const Vec3 A = *seg[segi][0], B = *seg[segi][1];
+                    const float kLeg = segi == 0 ? kLegRadius : kLegRadius * 0.78f;
+                    Vec3 ab = B - A;
+                    const float ll = length(ab);
+                    if (ll < 1e-5f) continue;
+                    ab = ab * (1.f / ll);
+                    const float tt = clampf(dot(qL - A, ab), 0.f, ll);
+                    const Vec3 cp = A + ab * tt;
+                    const float dd = length(qL - cp);
+                    if (dd < kLeg && dd > 1e-6f) {
+                        const float out = dd + (kLeg - dd) * 0.7f;
+                        qL = qL + (qL - cp) * ((out - dd) / dd);
+                        hit = true;
+                    }
+                }
+            }
+        }
+        if (pp.rest.y > rig.floorY + kFloorClear && qL.y < rig.floorY + kFloorClear)
+            qL.y = rig.floorY + kFloorClear, hit = true;
         if (!hit) continue;
-        x[i] = body.point(q);
-        // the contact is not velocity: drop the inward part and rub a little along the surface
-        Vec3 lv = inv.dir(v[i]);
-        const float dx = q.x - rig.axisX, dz = q.z - rig.axisZ;
-        const float d = std::hypot(dx, dz);
+        // the contact is not velocity: drop the inward part and rub a little along the surface,
+        // all in the same unposed frame the correction was measured in
+        Vec3 lv = slotInv[s].dir(inv.dir(v[i]));
+        const float ddx = qL.x - rig.axisX, ddz = qL.z - rig.axisZ;
+        const float d = std::hypot(ddx, ddz);
         if (d > 1e-5f) {
-            const Vec3 radial{dx / d, 0, dz / d};
+            const Vec3 radial{ddx / d, 0, ddz / d};
             const float in = dot(lv, radial);
             if (in < 0) lv = lv - radial * in;
         }
-        if (q.y <= rig.floorY + kFloorClear + 1e-5f && lv.y < 0) lv.y = 0;
+        if (qL.y <= rig.floorY + kFloorClear + 1e-5f && lv.y < 0) lv.y = 0;
         lv = lv * 0.86f;  // friction against the legs
-        v[i] = body.dir(lv);
+        x[i] = body.point(rigXf[s].point(qL));
+        v[i] = body.dir(rigXf[s].dir(lv));
     }
 }
 
@@ -1041,14 +1144,18 @@ void ClothSim::solve(const ClothRig& rig, float h) {
     }
 }
 
-void ClothSim::frames(const ClothRig& rig, const Mat4& inv, const Mat4& breath) {
+void ClothSim::frames(const ClothRig& rig, const Mat4& inv, const Mat4& breath,
+                      const Mat4 rigXf[RIG_SLOTS]) {
     const int n = (int)rig.part.size();
     if (n == 0) return;
     if ((int)qc_.size() != n) qc_.assign(n, {}), nrm_.assign(n, {}), area_.assign(n, 0.f);
-    // the proxy in character space: the fold signal is a ratio of areas and the rotation goes from the
-    // rest normal to the deformed one, so both are the same in either frame - character space is where
-    // skin() wants them
-    for (int i = 0; i < n; ++i) qc_[i] = inv.point(x[i]), nrm_[i] = {}, area_[i] = 0.f;
+    // the proxy in its own slot's unposed frame: the fold signal is a ratio of areas and the rotation
+    // goes from the rest normal to the deformed one, so both are the same in either frame - the
+    // unposed frame is where the hull, the rest shape and skin()'s static target all live
+    for (int i = 0; i < n; ++i) {
+        qc_[i] = rigidInverse(rigXf[rig.part[i].slot]).point(inv.point(x[i]));
+        nrm_[i] = {}, area_[i] = 0.f;
+    }
     for (const Tri& t : rig.tris) {
         const Vec3 A = qc_[t.p[0]], B = qc_[t.p[1]], C = qc_[t.p[2]];
         const Vec3 cr = cross(B - A, C - A);
@@ -1077,10 +1184,10 @@ void ClothSim::frames(const ClothRig& rig, const Mat4& inv, const Mat4& breath) 
     maxOff = off;
 }
 
-void ClothSim::skin(const ClothRig& rig, const Mat4& body, const Mat4& breath, int which, float fade,
-                    std::vector<Vertex>& verts, std::vector<uint32_t>& idx) const {
+void ClothSim::skin(const ClothRig& rig, const Mat4& body, const Mat4& head, const Mat4& breath,
+                    const Mat4 rigXf[RIG_SLOTS], int which, float fade, std::vector<Vertex>& verts,
+                    std::vector<uint32_t>& idx) const {
     const ClothRig::Skin& sk = rig.skin[which ? 1 : 0];
-    const Mat4 inv = rigidInverse(body);
     const int n = (int)rig.part.size();
     const uint32_t base = (uint32_t)verts.size();
     for (size_t i = 0; i < sk.verts.size(); ++i) {
@@ -1088,7 +1195,13 @@ void ClothSim::skin(const ClothRig& rig, const Mat4& body, const Mat4& breath, i
         const Fine& f = sk.fine[i];
         const Vec3 rest{out.px, out.py, out.pz};
         const Vec3 nrm{out.nx / 127.f, out.ny / 127.f, out.nz / 127.f};
-        const Vec3 stat = lerp(rest, breath.point(rest), out.a / 255.f);
+        const float headW = out.wind / 255.f;  // the pak's head weight, read before it is zeroed
+        const Mat4& S = rigXf[f.slot];
+        // the static mesh's own position for this vertex, the shader's formula exactly (shaders.h
+        // FIXED_SKIN 1): slot pose, then breathing, then (below) the head-weight blend. It is posed
+        // once and unposed again so the sim blend happens in the one frame the transfer lives in.
+        const Vec3 posed = S.point(rest);
+        const Vec3 stat = rigidInverse(S).point(lerp(posed, breath.point(posed), out.a / 255.f));
         const float w = fade * (1.f - f.pin);
         Vec3 y = stat, nn = nrm;
         float ao = 1.f;
@@ -1098,7 +1211,7 @@ void ClothSim::skin(const ClothRig& rig, const Mat4& body, const Mat4& breath, i
             for (int k = 0; k < 3; ++k) {
                 if (f.w[k] <= 0) continue;
                 const int c = f.c[k];
-                const Vec3 q = inv.point(x[c]);
+                const Vec3 q = qc_[c];
                 const Vec3 d = rest - rig.part[c].rest;
                 ty = ty + (q + rot[c].apply(d)) * f.w[k];
                 tn = tn + rot[c].apply(nrm) * f.w[k];
@@ -1112,8 +1225,13 @@ void ClothSim::skin(const ClothRig& rig, const Mat4& body, const Mat4& breath, i
                 ao = lerpf(1.f, ta * s, w);
             }
         }
-        const Vec3 p = body.point(y);
-        const Vec3 nw = normalize(body.dir(nn));
+        // the head blend is the static formula's, so it only applies where the vertex is drawn at
+        // its static position - pinned, or handed back at the gate. The sim's own position already
+        // inherited the head's motion through its pinned ring.
+        const float hm = headW * (1.f - w);
+        const Vec3 yc = S.point(y);
+        const Vec3 p = hm > 0.003f ? lerp(body.point(yc), head.point(yc), hm) : body.point(yc);
+        const Vec3 nw = normalize(body.dir(S.dir(nn)));
         out.px = p.x, out.py = p.y, out.pz = p.z;
         out.nx = (int8_t)std::lround(clampf(nw.x, -1, 1) * 127);
         out.ny = (int8_t)std::lround(clampf(nw.y, -1, 1) * 127);

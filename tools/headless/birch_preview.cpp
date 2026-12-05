@@ -1,0 +1,141 @@
+// Asset stage using Ashfall's native Renderer, with the stock Plains noon atmosphere.
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "biome.h"
+#include "renderer.h"
+
+using namespace ash;
+
+namespace {
+constexpr int W = 1600, H = 1000;
+
+int fail(const char* message) {
+    std::fprintf(stderr, "birch_preview: %s\n", message);
+    return 1;
+}
+
+bool capture(Renderer& renderer, FrameParams& frame, const std::string& path,
+             Vec3 eye, Vec3 target, float fov, int debug = 0) {
+    const Vec3 forward = normalize(target - eye);
+    frame.camPos = eye;
+    frame.camRight = normalize(cross(forward, {0, 1, 0}));
+    frame.camUp = cross(frame.camRight, forward);
+    frame.view = lookAt(eye, target, {0, 1, 0});
+    frame.proj = perspective(fov * PI / 180.f, (float)W / H, 0.1f, 280.f);
+    frame.debug = debug;
+    renderer.render(frame);
+    std::vector<uint8_t> rgba((size_t)W * H * 4), row(W * 3);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+    const auto error = glGetError();
+    if (error != GL_NO_ERROR) {
+        std::fprintf(stderr, "birch_preview: GL error 0x%x\n", error);
+        return false;
+    }
+    FILE* file = std::fopen(path.c_str(), "wb");
+    if (!file) return false;
+    std::fprintf(file, "P6\n%d %d\n255\n", W, H);
+    for (int y = H - 1; y >= 0; --y) {
+        for (int x = 0; x < W; ++x)
+            for (int c = 0; c < 3; ++c) row[x * 3 + c] = rgba[(y * W + x) * 4 + c];
+        std::fwrite(row.data(), 1, row.size(), file);
+    }
+    const bool ok = !std::ferror(file);
+    return std::fclose(file) == 0 && ok;
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc != 5) return fail("usage: birch_preview <stock assets> <pack directory> <pack stem> <out directory>");
+    const std::string stem = argv[3], out = argv[4];
+    TexturePak textures;
+    MeshPak pack;
+    std::vector<SkyData> sky(1);
+    const Biome& plains = biomes().at(biomeIndex("plains"));
+    AssetSource::setDirectory(argv[1]);
+    if (!textures.load("textures.pak") || !sky[0].load("sky_" + plains.sky + ".sky"))
+        return fail("stock textures or sky missing");
+    AssetSource::setDirectory(argv[2]);
+    if (!pack.load(stem + ".pak", textures)) return fail("tree pack missing");
+
+    World stage;
+    struct Tree { const char* variant; float x; };
+    for (const auto& tree : {Tree{"fork", 4.85f}, Tree{"spire", -0.4f}, Tree{"clump", -4.30f}}) {
+        const auto* mesh = pack.find(stem + "_" + tree.variant);
+        if (!mesh || mesh->idx.empty() || mesh->cutout) return fail("expected an opaque birch mesh");
+        appendMesh(stage.opaque, *mesh, Mat4::translation({tree.x, 0, 0}) * Mat4::rotY(PI));
+    }
+    const int grass = textures.find(plains.groundA);
+    if (grass < 0) return fail("stock terrain layer missing");
+    for (int& layer : stage.terrainLayers) layer = grass;
+    for (float& tile : stage.terrainTile) tile = plains.tileA;
+    Geo ground;
+    auto corner = [&](float x, float z) { ground.addVertex({x, 0, z}, {0, 1, 0}, {x, z}); };
+    corner(-220, -220); corner(-220, 220); corner(220, 220); corner(220, -220);
+    ground.tri(0, 1, 2); ground.tri(0, 2, 3);
+    Material turf;
+    turf.layer = grass;
+    turf.metalness = 1.f;  // terrain stores the first splat weight in this byte
+    turf.roughness = 0.f;
+    ground.col.assign(4, plains.tintA);
+    stage.terrain.add(ground, Mat4::identity(), turf);
+    stage.lo = {-220, -1, -220}; stage.hi = {220, 12, 220};
+    World::sortCells(stage.opaque, stage.opaqueCells, World::kCell);
+    World::sortCells(stage.terrain, stage.terrainCells, World::kCell);
+
+    // EGL_PLATFORM=surfaceless selects the software CI runner's display.
+    EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (!eglInitialize(display, nullptr, nullptr) || !eglBindAPI(EGL_OPENGL_ES_API)) return fail("EGL init failed");
+    const EGLint configAttr[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+        EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
+        EGL_DEPTH_SIZE, 24, EGL_STENCIL_SIZE, 8, EGL_NONE};
+    EGLint count = 0;
+    EGLConfig config;
+    if (!eglChooseConfig(display, configAttr, &config, 1, &count) || !count) return fail("no EGL config");
+    const EGLint surfaceAttr[] = {EGL_WIDTH, W, EGL_HEIGHT, H, EGL_NONE};
+    const EGLint contextAttr[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    EGLSurface surface = eglCreatePbufferSurface(display, config, surfaceAttr);
+    EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, contextAttr);
+    if (!eglMakeCurrent(display, surface, surface, context)) return fail("EGL context failed");
+
+    Renderer renderer;
+    Quality quality;
+    quality.anisotropy = 1.f;  // llvmpipe aniso mis-samples the constant UVs on vertex-colored assets
+    if (!renderer.init(textures, quality)) return fail("renderer init failed");
+    renderer.setSkies(sky);
+    renderer.resize(W, H);
+    renderer.addChunk(stage);
+
+    FrameParams frame{};
+    Atmosphere& a = frame.atmos;
+    a.skyScaleA = a.skyScaleB = plains.skyScale;
+    a.skyLiftA = a.skyLiftB = plains.skySunLiftDeg * PI / 180.f;
+    a.skySat = plains.skySat;
+    a.sunAzimuth = kSunAzimuth;
+    a.sunElevation = plains.sunElevationDeg * PI / 180.f;
+    a.sunColor = plains.sunColor * plains.sunIntensity;
+    a.ambientSky = plains.ambientSky;
+    a.ambientGround = plains.ambientGround;
+    a.groundBounce = plains.groundBounce;
+    a.fogTint = plains.fogTint;
+    a.exposure = plains.exposure;
+    a.grade = plains.grade;
+    a.toon = plains.toon;
+    frame.time = 2.5f;
+    const Vec3 eye{-2.1f, 4.6f, -18.3f}, target{0.55f, 4.5f, 0};
+    const Vec3 closeEye{7.6f, 4.15f, -8.0f}, closeTarget{4.85f, 4.5f, 0};
+    const bool ok = capture(renderer, frame, out + "/birch_native.ppm", eye, target, 38.f)
+        && capture(renderer, frame, out + "/birch_native_detail.ppm", closeEye, closeTarget, 39.f)
+        && capture(renderer, frame, out + "/birch_native_unlit.ppm", eye, target, 38.f, DBG_FLAT_SHADING);
+    renderer.clearChunks();
+    eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroyContext(display, context);
+    eglDestroySurface(display, surface);
+    eglTerminate(display);
+    return ok ? 0 : fail("capture failed");
+}

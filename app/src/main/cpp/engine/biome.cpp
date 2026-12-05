@@ -45,7 +45,7 @@ std::vector<Biome> makeBiomes() {
     p.rockHi = 8.f;
     p.rainChance = 0.35f;
     p.fireflies = true;
-    p.ember = true;
+    p.shrine = true;
     // Counts below are thinned where a vista site now guarantees the family outright (placeSiteCores)
     // and where the site affinity in the table after the list thickens it: the meadow keeps its fill,
     // the instances just move onto the compositions. Together they leave the expected total per chunk
@@ -169,7 +169,7 @@ std::vector<Biome> makeBiomes() {
     d.waterShallow = {0.25f, 0.66f, 0.58f};
     d.waterDeep = {0.04f, 0.26f, 0.32f};
     d.rivers = false;
-    d.ember = true;
+    d.shrine = true;
     const Vec3 sandLo{0.85f, 0.62f, 0.45f}, sandHi{1.0f, 0.78f, 0.58f};
     d.scatter = {
         {"cactus_", 45, 8, 65, 0.8f, 1.25f, 0.5f, 1.5f, 0, 0.5f, {0.9f, 0.95f, 0.9f}, W},
@@ -213,7 +213,7 @@ std::vector<Biome> makeBiomes() {
     m.waterShallow = {0.26f, 0.60f, 0.66f};
     m.waterDeep = {0.03f, 0.16f, 0.30f};
     m.rainChance = 0.4f;
-    m.ember = true;
+    m.shrine = true;
     m.scatter = {
         {"pine_", 70, 14, 60, 0.8f, 1.2f, 0.05f, 2.2f, 0.05f, 0.45f, {0.9f, 0.9f, 0.9f}, {1.05f, 1.05f, 1.0f}},
         {"fir_", 40, 14, 60, 0.9f, 1.2f, 0.05f, 2.2f, 0.05f, 0.45f},
@@ -256,7 +256,7 @@ std::vector<Biome> makeBiomes() {
     s.bumpAmp = 0.7f;
     s.snow = true;
     s.rainChance = 0.55f;
-    s.ember = true;
+    s.shrine = true;
     s.scatter = {
         {"snowpine_", 90, 13, 60, 0.8f, 1.2f, 0.05f, 2.2f, 0.05f, 0.42f},
         {"rock_set_", 30, 8, 60, 0.6f, 1.5f, 0.6f, 1.0f, 0, 0.5f, {0.72f, 0.75f, 0.82f}, {0.9f, 0.92f, 1.0f}, 0.15f, 0, false, true},
@@ -273,7 +273,7 @@ std::vector<Biome> makeBiomes() {
     sf.temp = 0.04f; sf.moist = 0.5f;
     sf.mapColor = {0.86f, 0.9f, 0.95f};
     sf.hillAmp = 4.f;
-    sf.ember = false;
+    sf.shrine = false;
     sf.rivers = true;
     out.push_back(sf);
 
@@ -305,7 +305,7 @@ std::vector<Biome> makeBiomes() {
     f.hillAmp = 4.f;
     f.bumpAmp = 0.6f;
     f.rainChance = 0.45f;
-    f.ember = true;
+    f.shrine = true;
     f.scatter = {
         {"mk_oak_", 22, 9, 55, 0.9f, 1.3f, 0.06f, 2.0f, 0, 0.5f, {0.88f, 0.92f, 0.85f}, {1.05f, 1.05f, 1.0f}},  // MegaKit oak; unclustered, so count stays low (6265 tris each)
         {"pine_", 70, 12, 60, 0.85f, 1.25f, 0.05f, 2.2f, 0, 0.5f, {0.88f, 0.9f, 0.88f}, {1.05f, 1.05f, 1.0f}},
@@ -352,7 +352,7 @@ std::vector<Biome> makeBiomes() {
     r.rockLo = 10.f;
     r.rockHi = 14.f;
     r.rainChance = 0.5f;
-    r.ember = true;
+    r.shrine = true;
     r.scatter = {
         {"redwood_", 40, 12, 70, 0.85f, 1.25f, 0.25f, 4.0f, 0, 0.5f, {0.92f, 0.9f, 0.88f}, {1.05f, 1.02f, 1.0f}, 0, 0.4f},
         {"region_wind_oak_", 9, 18, 68, 0.88f, 1.25f, 0.62f, 3.0f, 0.05f, 0.5f},
@@ -398,7 +398,7 @@ std::vector<Biome> makeBiomes() {
     e.rivers = false;
     e.ashFall = true;
     e.emberDrift = true;
-    e.ember = true;
+    e.shrine = true;
     e.scatter = {
         {"deadtree_", 60, 9, 60, 0.8f, 1.4f, 0.05f, 2.0f, 0.05f, 0.4f, {0.75f, 0.72f, 0.7f}, {1.0f, 0.95f, 0.9f}},
         {"region_ledge_", 10, 10, 60, 0.8f, 1.55f, 0.65f, 2.8f, 0.03f, 0.52f, {0.92f, 0.88f, 0.84f}, {1.05f, 1.0f, 0.96f}, 0.10f, 0, false, true},

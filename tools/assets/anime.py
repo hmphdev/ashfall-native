@@ -459,14 +459,16 @@ class _Out:
         return lname
 
     def emit(self, P, N, UV, I, lname, img, color, head_w, outline, face=False, preview=None, body_w=None,
-             part=None, fit=False):
+             part=None, fit=False, claim=False):
         """color: hex string or per-vertex (n, 3) sRGB array. preview: an already-coloured image for
         the preview renderer (the engine gets the neutral layer + vertex colour instead). part: rig part
         per vertex (default: the part of the nearest body vertex). fit: seat this prim on the body
-        (cloth_fit) - the base clothes, which otherwise float at their modelled stand-off."""
+        (cloth_fit) - the base clothes, which otherwise float at their modelled stand-off. claim:
+        re-point this prim's chest verts at the soft handles (the body's own skin; garments take the
+        bust morph but stay on their part - cloth rides no tissue sim, see soft_chest)."""
         self.layer(lname, img)
         if self.soft is not None:  # chest size morph + part re-pointing, before any part defaults
-            part = self.soft_chest(P, part)
+            part = self.soft_chest(P, part, claim)
         if fit:  # after the morph, so the cloth seats on the bust it follows
             part = self.cloth_fit(P, part, tri=np.asarray(I).reshape(-1, 3), n=N)
         # wind every triangle to face along its normals: back-face culling and the inverted-hull
@@ -492,13 +494,17 @@ class _Out:
                                C=col if preview is None else np.ones_like(col), outline=outline, face=face,
                                part=part))
 
-    def soft_chest(self, P, part):
+    def soft_chest(self, P, part, claim=False):
         """The bust morph, run on every emitted prim while self.soft is set. Only verts on the torso
         part within a side's support radius morph: the body's chest and the garments that default to
-        the torso part. Hair, head, caps and the limbs keep their parts and never morph. Claimed verts
-        go to the NEARER side's handle — P is morphed in place, so preview items and the body reference
-        the callers keep are truthful — and their rig part becomes that side's soft part. `part`
-        (None / scalar / array) comes back as a per-vertex array when a side claims any vert.
+        the torso part. Hair, head, caps and the limbs keep their parts and never morph. With `claim`
+        (the body's own skin) the claimed verts' rig part also becomes that side's soft handle, so the
+        engine's soft sim moves them; garments take the morph alone. Cloth must not ride a tissue sim:
+        its weights fall off from a pivot behind the skin, so it lags the body it wraps, the sim's
+        squash term stretches it like rubber, and the label boundary (a neckline) tears under motion -
+        the engine's seam fade (soft.cpp) makes the skin's own hand-back clean, but cloth reads best
+        as the bust-shaped shell it was fitted to. `part` (None / scalar / array) comes back as a
+        per-vertex array when a side claims any vert.
         The bulge is a teardrop, not a ball: it projects along the breast's axis (out of the chest
         wall, a little to the side and down), the upper pole melts into the collarbone instead of
         puffing towards it, and the sternum keeps a valley between the sides."""
@@ -530,7 +536,8 @@ class _Out:
             axis = np.array([np.sign(pv[0]) * 0.26, -0.16, 1.0])
             axis /= np.linalg.norm(axis)
             P[m] += axis[None, :] * (amt * (0.8 * rad))[:, None] + (pm - pv) * (amt * 0.25)[:, None]
-            part[m] = idx
+            if claim:
+                part[m] = idx
         return part
 
     # How much air the base clothes keep over the skin, per hugging part group: the torso and the
@@ -920,14 +927,14 @@ class Generator:
         out.body_tree = cKDTree(body_P)
 
         def emit(P, N, UV, I, img, key, head_w, outline, smooth_face=False, color="#ffffff", body_w=None, part=None,
-                 fit=False):
+                 fit=False, claim=False):
             if isinstance(key, int):
                 lname, limg, color = target(key, img)
                 out.emit(P, N, UV, I, lname, limg, color, head_w, outline, smooth_face, preview=img, body_w=body_w,
-                         part=part, fit=fit)
+                         part=part, fit=fit, claim=claim)
             else:
                 out.emit(P, N, UV, I, key, img, color, head_w, outline, smooth_face, body_w=body_w, part=part,
-                         fit=fit)
+                         fit=fit, claim=claim)
 
         # Texture sharing: tinted pieces use one neutral (greyscale) base layer shared by every character
         # and take their colour from the vertices; only faces, irises and blood-damaged pieces are unique.
@@ -985,7 +992,8 @@ class Generator:
                 tri = idx.reshape(-1, 3)
                 idx = tri[~hidden[tri].all(1)].reshape(-1)
             emit(P, N, uv, idx, img, pr["tex"], pr["head_w"], not pr["mat"].startswith(NO_OUTLINE), face,
-                 body_w=pr["body_w"], part=pr["part"], fit=pr["mat"].startswith(("Tops", "Bottoms")))
+                 body_w=pr["body_w"], part=pr["part"], fit=pr["mat"].startswith(("Tops", "Bottoms")),
+                 claim=pr["mat"].startswith("Body"))
             ref.append((P, pr["body_w"], pr["part"]))
         _set_body_ref(out, ref)
 

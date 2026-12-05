@@ -5,8 +5,14 @@ object NativeEngine {
     const val FLAG_NEAR_NPC = 1
     const val FLAG_READY = 2
     const val FLAG_DIALOGUE_FOCUSED = 4
-    const val FLAG_NEAR_BEACON = 8
     const val FLAG_SWIMMING = 16
+
+    const val COMBAT_NONE = 0
+    const val COMBAT_DUEL = 1
+    const val COMBAT_LOCK = 2
+    const val COMBAT_DOWNED = 3
+    const val COMBAT_PERILOUS = 4
+    const val COMBAT_DEATHBLOW = 5
 
     init {
         System.loadLibrary("ashfall")
@@ -35,16 +41,11 @@ object NativeEngine {
     @JvmStatic external fun placeInfo(): String
     /** Structures near (x, z): "<kind>|<x>|<z>|<name>|<id>" joined with ';'. */
     @JvmStatic external fun structuresNear(x: Float, z: Float, radius: Float): String
-    /** Ember shrines "<biome>|<x>|<z>|<biome title>" and "home|<x>|<z>|<name>", joined with ';'. */
-    @JvmStatic external fun landmarks(): String
+    /** The world as the storyteller needs it, straight from the engine:
+     *  "home|<spawn village>|lands|<BIOME TITLE>;...|places|<structure kind>;...". */
+    @JvmStatic external fun worldFacts(): String
     /** World map pixels (ARGB) centred on (x, z). Slow-ish: call off the main thread. */
     @JvmStatic external fun mapImage(x: Float, z: Float, metresPerPixel: Float, size: Int): IntArray
-
-    // ---- the game
-    /** Embers found (bit per biome) and whether the beacon burns: the save tells the engine. */
-    @JvmStatic external fun setProgress(embers: Int, beacon: Boolean)
-    /** Embers found, including any just picked up. */
-    @JvmStatic external fun embers(): Int
 
     // ---- input and state (any thread)
     @JvmStatic external fun setMove(x: Float, y: Float)
@@ -52,6 +53,13 @@ object NativeEngine {
     @JvmStatic external fun setDialogueOpen(open: Boolean)
     /** Run while held (only pushing forwards, with stamina left). */
     @JvmStatic external fun setSprint(on: Boolean)
+    @JvmStatic external fun combatAttack()
+    @JvmStatic external fun combatDodge()
+    @JvmStatic external fun setCombatBlock(on: Boolean)
+    /** Player health and posture, each 0..1. */
+    @JvmStatic external fun combatHealth(): Float
+    @JvmStatic external fun combatPosture(): Float
+    @JvmStatic external fun combatStatus(): Int
 
     /** World time in hours since midnight, 0..24 (one in-game day per 24 real minutes). */
     @JvmStatic external fun worldTime(): Float

@@ -1,0 +1,24 @@
+name: Native combat
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  combat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build and run combat tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic \
+            -iquote app/src/main/cpp/engine \
+            tools/headless/combat_test.cpp app/src/main/cpp/engine/combat.cpp \
+            -o "$RUNNER_TEMP/combat_test"
+          "$RUNNER_TEMP/combat_test"

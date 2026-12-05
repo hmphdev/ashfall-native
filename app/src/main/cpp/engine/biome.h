@@ -96,7 +96,7 @@ struct Biome {
 
     // particles and life
     bool fireflies = false, ashFall = false, emberDrift = false;
-    bool ember = false;  // one of the seven embers rests in a shrine somewhere in this biome
+    bool shrine = false;  // one of the old stone shrines stands somewhere in this biome
 };
 
 const std::vector<Biome>& biomes();

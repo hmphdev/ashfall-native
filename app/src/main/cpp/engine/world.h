@@ -159,10 +159,9 @@ struct World {
     };
     std::vector<Person> people;
 
-    // an ember shrine in this chunk (at most one)
-    bool hasEmber = false;
-    int emberIndex = -1;  // the biome whose ember it is
-    Vec3 emberPos;
+    // a stone shrine in this chunk (at most one); what it is, this world, is for the lore to say
+    bool hasShrine = false;
+    Vec3 shrinePos;
 
     enum ChunkDetail : int { CHUNK_FULL = 0, CHUNK_FAR = 1, CHUNK_MID = 2 };
     void build(const WorldGen& g, int cx, int cz, int detail, const TexturePak& tex, const MeshPak& meshes);
@@ -201,7 +200,7 @@ struct World {
     void makeWoodpile(BuildContext& c, float x, float z, float rot);
     void makeRuinWall(BuildContext& c, Vec3 a, Vec3 b, float height, float thick, float seed);
     void makeCairn(BuildContext& c, float x, float z, float scale);
-    void makeShrine(BuildContext& c, float x, float z, float rot, int ember);
+    void makeShrine(BuildContext& c, float x, float z, float rot);
     void addCharacter(BuildContext& c, const char* mesh, float x, float z, float yaw);
     void buildPiece(BuildContext& c, const Piece& p, const Structure& s);
     // Picks a character model for a role (prefers models made for it), stable for a given seed.

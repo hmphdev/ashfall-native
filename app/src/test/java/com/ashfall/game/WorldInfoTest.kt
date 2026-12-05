@@ -1,13 +1,16 @@
 package com.ashfall.game
 
 import com.ashfall.game.game.Compass
-import com.ashfall.game.game.Landmarks
 import com.ashfall.game.game.Place
-import com.ashfall.game.game.Quest
 import com.ashfall.game.game.SaveState
 import com.ashfall.game.game.Site
+import com.ashfall.game.game.Spine
+import com.ashfall.game.talk.Campaign
+import com.ashfall.game.talk.PersonInfo
+import com.ashfall.game.talk.PlayerInfo
+import com.ashfall.game.talk.WorldFacts
+import com.ashfall.game.talk.WorldLore
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -40,24 +43,38 @@ class WorldInfoTest {
         val sites = Site.parseList("village|10.0|-20.5|Oakford|42;city|1|2|Greyhold Keep|7;bad")
         assertEquals(2, sites.size)
         assertEquals(-20.5f, sites[0].z)
-        val lm = Landmarks.parse("0|100|200|PLAINS;1|-50|30|DESERT;home|5|6|Ashfall")
-        assertEquals(2, lm.shrines.size)
-        assertEquals("Ashfall", lm.home?.title)
+        val f = WorldFacts.parse("home|Ashfall|lands|PLAINS;FOREST;DESERT|places|village;city;ruins")
+        assertEquals("Ashfall", f.home)
+        assertEquals(listOf("PLAINS", "FOREST", "DESERT"), f.lands)
+        assertEquals(listOf("village", "city", "ruins"), f.places)
     }
 
     @Test
-    fun rumoursPointAtTheNearestUnknownEmber() {
-        val lm = Landmarks.parse("0|1000|0|PLAINS;1|0|-300|DESERT;2|0|5000|MOUNTAINS;home|0|0|Ashfall")
-        assertEquals(1, Quest.nextRumour(lm, found = 0, revealed = 0, x = 0f, z = 0f)?.biome)
-        // already heard of the desert one: the next is the plains
-        assertEquals(0, Quest.nextRumour(lm, found = 0, revealed = 0b10, x = 0f, z = 0f)?.biome)
-        assertNull(Quest.nextRumour(lm, found = 0b111, revealed = 0, x = 0f, z = 0f))
-        assertTrue(Quest.rumourText(lm.shrines[1], 0f, 0f).contains("north"))
+    fun loreThreadsArePerPlaceAndStable() {
+        val lore = WorldLore(cultures = listOf(
+            WorldLore.Culture("the settled", listOf("PLAINS"), "debts", "fields",
+                listOf(WorldLore.Account("The Age of Roads", "we cut them", "pride")),
+                listOf("a stranger asks after maps", "the shrine-keeper's light burns late")),
+        ))
+        val c = Campaign("T", "p", "tone", PlayerInfo("A", "b", "c", "d"), PersonInfo("K", "x", "y"),
+            spine = "You came looking for answers.", lore = lore)
+        // the spine stands in as the objective when there is one, else the premise, else a nudge
+        assertEquals("You came looking for answers.", Spine.objective(c))
+        assertEquals("p", Spine.objective(c.copy(spine = "")))
+        assertTrue(Spine.objective(null).contains("Talk to people"))
+        // a thread from the local culture's gossip, the same one each visit to the same place
+        val a = Spine.thread(c, "PLAINS", "Oakford")
+        val b = Spine.thread(c, "PLAINS", "Oakford")
+        assertEquals(a, b)
+        assertTrue(a == "a stranger asks after maps" || a == "the shrine-keeper's light burns late")
+        // no lore written yet: no thread, and no crash
+        val bare = Campaign("T", "p", "tone", PlayerInfo("A", "b", "c", "d"), PersonInfo("K", "x", "y"))
+        assertEquals("", Spine.thread(bare, "PLAINS", "Oakford"))
     }
 
     @Test
     fun saveRoundTripsAndCollectsSites() {
-        var s = SaveState(seed = 77, x = 1f, z = 2f, yaw = 0.5f, embers = 5, revealed = 7, beacon = false, clock = 13.5f)
+        var s = SaveState(seed = 77, x = 1f, z = 2f, yaw = 0.5f, clock = 13.5f)
         s = s.withSites(listOf(Site("village", 1f, 2f, "Oakford", "42"), Site("camp", 0f, 0f, "a camp", "9")))
         s = s.withSites(listOf(Site("village", 1f, 2f, "Oakford", "42")))
         assertEquals(1, s.sites.size)  // camps aren't kept, nothing twice
@@ -66,6 +83,5 @@ class WorldInfoTest {
         // saves written before the clock existed still load, at the default morning
         assertEquals(8f, SaveState.decode("{\"seed\":1}").clock, 1e-4f)
         assertTrue(!SaveState(seed = 3).hasPose)
-        assertEquals("Find the remaining embers. Ask around.", Quest.objective(0b1, false, 0b1))
     }
 }
