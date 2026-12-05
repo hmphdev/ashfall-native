@@ -98,10 +98,7 @@ jobs:
       - name: Blender authoring scene (armature + baked action for GUI scrubbing)
         run: |
           # Blender's bundled python needs numpy (combat_clips.npz) and rig.py
-          BPY=$(blender -b --python-expr "import sys; print(sys.executable)" 2>/dev/null | grep -oE '/[^ ]*python3[0-9.]*' | head -1)
-          echo "blender python: $BPY"
-          "$BPY" -m ensurepip --upgrade >/dev/null 2>&1 || true
-          "$BPY" -m pip install --quiet numpy
+          blender -b --python-expr "import subprocess,sys; subprocess.run([sys.executable,'-m','pip','install','--quiet','--break-system-packages','numpy'])" >/dev/null
           blender -b --factory-startup --python-exit-code 1 -P tools/assets/blender_combat.py -- --blend out/combat_light.blend
       - name: Publish combat previews to the rolling release
         if: github.event_name == 'push'

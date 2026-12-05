@@ -25,8 +25,9 @@ struct Shape { float keys[TailSim::kKeys], freq, zeta, puff, wagAmp, wagSpeed, s
 // wagTip: how much the wag's amplitude is biased to the tip third - 0 sweeps the whole tail in lockstep
 // (the metronome that read as dead), 1 leaves the base poised and moves the tip, like a real cat
 const Shape kShapes[4] = {
-    // neutral: out of the back, drooping under its own weight, the tip lifting into a J
-    {{-12, -42, -62, -52, -18}, 8, 0.4f, 1.0f, 7, 1.5f, 24, 16, 20, 4, 9, 0.08f, 0, 0.75f},
+    // neutral: carried out of the back and level, the tip lifting into a soft upcurl (the plush
+    // brush tail of the reference - a heavy droop read as stringy and fought the sculpted rest)
+    {{2, -4, 0, 10, 26}, 8, 0.4f, 1.0f, 7, 1.5f, 24, 16, 20, 4, 5, 0.08f, 0, 0.75f},
     // happy: carried up, the tip hooked over (a question mark)
     {{30, 72, 98, 124, 150}, 11, 0.55f, 1.05f, 9, 2.2f, 12, 14, 20, 3.5f, 3, 0.12f, 0, 0.55f},
     // angry: puffed, arched up off the back and the tip hooked down, lashing side to side

@@ -223,8 +223,10 @@ def tail(out, r, fur, tip, lname, limg):
     back = band[:, 2].min()
     n = 43  # 42 ring gaps: a joint every 5 rings is 8 bones over the first 40
     s = np.linspace(0, 1, n)
-    # heading: straight back and a touch down, sweeping up to near vertical over the length
-    ang = np.radians(-8 + 112 * s ** 1.4)
+    # heading: out of the back and level, lifting into a soft upcurl by the tip (the plush brush of the
+    # reference), matching the engine's neutral shape (tail.cpp kShapes[0]) so the sim holds the tail
+    # near the pose it was sculpted in
+    ang = np.radians(-4 + 38 * s ** 1.3)
     step = L / (n - 1)
     pts = [np.array([0.0, y0, back + 0.022])]  # the root ring 2 cm inside the body
     for k in range(1, n):
@@ -232,12 +234,13 @@ def tail(out, r, fur, tip, lname, limg):
         pts.append(pts[-1] + step * np.array([0.0, math.sin(a), -math.cos(a)]))
     pts = np.array(pts)
     pts[:, 0] += 0.035 * np.sin(np.pi * s) * s * r.get("tail_sway", 1.0)  # a lazy S to one side
-    # pinched where it leaves the back, thickest just past the root and tapering to half by the tip, with a
-    # brush near the end that comes to a point. Housecat-thin (3 cm) reads as stringy at 2-5 m: the volume
-    # starts at 4.5 cm and the brush swells to nearly double, so the silhouette holds at gameplay distance.
-    rad = 0.045 * (1 - 0.42 * s) * (0.68 + 0.32 * np.clip(s / 0.15, 0, 1) ** 0.7)
-    brush = np.exp(-((s - 0.84) / 0.13) ** 2)
-    rad = rad * (1 + 0.55 * brush) * np.clip((1 - s) / 0.12, 0, 1) ** 0.6
+    # plush, like the reference (Raphtalia): thick the whole way and swelling into a rounded brush —
+    # not a housecat rope tapering to a whisker, which reads as stringy at 2-5 m. Pinched where it
+    # leaves the back, near-constant ~5 cm along the body, the brush swelling to ~7.5 cm so the
+    # silhouette holds at gameplay distance, coming to a soft point.
+    rad = 0.050 * (0.78 + 0.22 * np.clip(s / 0.15, 0, 1) ** 0.7)
+    brush = np.exp(-((s - 0.82) / 0.15) ** 2)
+    rad = rad * (1 + 0.5 * brush) * np.clip((1 - s) / 0.10, 0, 1) ** 0.45
     rad[-1] = 0.003  # closed tip
     segs = 16
     P, N, UV, I = tube(pts, list(rad), segs)
@@ -249,7 +252,9 @@ def tail(out, r, fur, tip, lname, limg):
     t = lk - np.floor(lk)
     th = np.tile(np.arange(segs + 1) / segs * 2 * math.pi, n)
     clump = 0.5 + 0.5 * np.cos(5 * th + (np.floor(lk) * 2.3)[ring])
-    fluff = (0.05 + 0.30 * clump ** 3) * (t ** 1.5)[ring]
+    # plush rather than spiky: the shingles are a soft nap (low, round lobes) — the reference tail is a
+    # smooth brush, the locks break the silhouette only a little
+    fluff = (0.04 + 0.20 * clump ** 3) * (t ** 1.5)[ring]
     fluff *= (np.clip(s / 0.12, 0, 1) * np.clip((1 - s) / 0.08, 0, 1))[ring]  # smooth root, closed tip
     P = P + N * (rad[ring] * fluff)[:, None]
     # normals from the surface, so the shingles catch the light (the seam column shares its twin's)
@@ -277,7 +282,7 @@ def tail(out, r, fur, tip, lname, limg):
     # the toon band to black and the locks vanish. Widen the range as the fur darkens instead.
     lum = float(np.dot(fur, [0.2126, 0.7152, 0.0722]))
     lo, hi = (0.90, 1.32) if lum > 0.5 else (0.72, 1.62)
-    col = np.clip(col[ring] * (lo + (hi - lo) * (fluff / 0.35))[:, None], 0, 1)
+    col = np.clip(col[ring] * (lo + (hi - lo) * (fluff / 0.24))[:, None], 0, 1)
     # rig: an 8-bone chain, tail_0 from the root, a joint every eighth of the length (the engine resamples it
     # into a finer rope; the bones are what other tools and the static pose see)
     joints = list(range(0, 40, 5))
