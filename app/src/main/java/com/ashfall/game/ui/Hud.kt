@@ -190,8 +190,8 @@ fun LoadingVeil(visible: Boolean, subtitle: String = "BUILDING THE VILLAGE") {
 data class CompassMark(val bearing: Float, val color: Color, val big: Boolean = false, val label: String = "")
 
 /**
- * The compass along the top: cardinal letters and ticks scroll as you turn; marks for the places
- * you've found. Shows ±100° around where you face.
+ * The compass along the top: cardinal letters and ticks scroll as you turn; marks for the embers you've
+ * heard about, home, and the places you know. Shows ±100° around where you face.
  */
 @Composable
 fun CompassStrip(yawNow: () -> Float, marks: List<CompassMark>, modifier: Modifier = Modifier) {
@@ -255,10 +255,20 @@ fun CompassStrip(yawNow: () -> Float, marks: List<CompassMark>, modifier: Modifi
     }
 }
 
-/** The current goal, small, under the menu button: the spine, a sentence of situation. */
+/** The current goal, small, under the menu button. */
 @Composable
-fun ObjectiveLine(text: String, modifier: Modifier = Modifier) {
+fun ObjectiveLine(embers: Int, total: Int, text: String, modifier: Modifier = Modifier) {
     Column(modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            for (i in 0 until total) {
+                Box(
+                    Modifier.padding(end = 4.dp).size(7.dp).background(
+                        if (i < embers) Ash.Ember else Ash.Paper.copy(alpha = 0.18f), CircleShape,
+                    ),
+                )
+            }
+        }
+        Spacer(Modifier.height(6.dp))
         BasicText(
             text,
             style = Ash.chip.copy(
@@ -272,7 +282,7 @@ fun ObjectiveLine(text: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** A big line in the middle of the screen for a moment (a notice worth savouring). */
+/** A big line in the middle of the screen for a moment (an ember found, the beacon lit). */
 @Composable
 fun Toast(title: String?, subtitle: String?) {
     val last = remember { arrayOfNulls<String>(2) }
