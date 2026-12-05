@@ -7,12 +7,23 @@ on:
       - "tools/assets/**"
       - "app/src/main/assets/**"
       - "tools/verify_rig.py"
+      - "tools/headless/combat_test.cpp"
+      - "app/src/main/cpp/engine/combat.h"
+      - "app/src/main/cpp/engine/combat.cpp"
+      - "app/src/main/cpp/engine/combat_clips.h"
+      - "app/src/main/cpp/engine/engine.cpp"
       - ".github/workflows/assets.yml"
   pull_request:
     paths:
       - "tools/assets/**"
       - "app/src/main/assets/**"
       - "tools/verify_rig.py"
+      - "tools/headless/combat_test.cpp"
+      - "app/src/main/cpp/engine/combat.h"
+      - "app/src/main/cpp/engine/combat.cpp"
+      - "app/src/main/cpp/engine/combat_clips.h"
+      - "app/src/main/cpp/engine/engine.cpp"
+      - ".github/workflows/assets.yml"
 
 jobs:
   preview:
@@ -53,6 +64,50 @@ jobs:
             gh release create "$tag" --title "CI ${GITHUB_REF_NAME}" \
               --notes "Automatic build of ${GITHUB_SHA}."
           gh release upload "$tag" out/*.png --clobber
+
+  combat-anim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: write  # publish previews to the rolling per-branch release
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y blender libegl1 libgl1-mesa-dri libopengl0
+          python -m pip install --upgrade pip
+          pip install numpy scipy Pillow trimesh moderngl glcontext pymeshlab
+      - name: Rebake clips and fail if the committed header is stale
+        run: |
+          python tools/assets/combat_anim.py
+          git diff --exit-code -- app/src/main/cpp/engine/combat_clips.h ||
+            { echo "::error::combat_clips.h is stale — run tools/assets/combat_anim.py and commit the result"; git diff -- app/src/main/cpp/engine/combat_clips.h | head -40; exit 1; }
+      - name: Toon filmstrip of the light clip
+        run: |
+          mkdir -p out
+          python tools/assets/preview_combat.py out/combat_light.png mara tobin
+      - name: Blender authoring scene (armature + baked action for GUI scrubbing)
+        run: |
+          blender -b --factory-startup --python-exit-code 1 -P tools/assets/blender_combat.py -- --blend out/combat_light.blend
+      - name: Publish combat previews to the rolling release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="ci-${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" --title "CI ${GITHUB_REF_NAME}" \
+              --notes "Automatic build of ${GITHUB_SHA}."
+          gh release upload "$tag" out/combat_light.png out/combat_light.blend --clobber
 
   headless:
     runs-on: ubuntu-latest

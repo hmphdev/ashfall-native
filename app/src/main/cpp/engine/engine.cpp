@@ -2985,6 +2985,24 @@ void Engine::updateParticles(float dt) {
 }
 
 FrameParams Engine::frameParams() {
+    // Re-orthonormalized matrix lerp for rig slot blending (clip playback crossfades whole-body
+    // rotations; frames within a few ticks never leave the small-angle regime).
+    static auto orthoBlend = [](const Mat4& a, const Mat4& b, float t) {
+        Mat4 r;
+        for (int i = 0; i < 16; ++i) r.m[i] = a.m[i] + (b.m[i] - a.m[i]) * t;
+        for (int pass = 0; pass < 2; ++pass)
+            for (int c = 0; c < 3; ++c) {
+                Vec3 col{r.m[c * 4], r.m[c * 4 + 1], r.m[c * 4 + 2]};
+                for (int p = 0; p < c; ++p) {
+                    Vec3 prev{r.m[p * 4], r.m[p * 4 + 1], r.m[p * 4 + 2]};
+                    col = col - prev * dot(col, prev);
+                }
+                const float len = length(col);
+                if (len > 1e-6f) col = col * (1.f / len);
+                r.m[c * 4] = col.x; r.m[c * 4 + 1] = col.y; r.m[c * 4 + 2] = col.z;
+            }
+        return r;
+    };
     FrameParams f;
     float aspect = (float)width_ / height_;
     float fov = (aspect < 0.9f ? 84.f : (aspect > 1.7f ? 62.f : 70.f)) + 5.f * sprintK_;
@@ -3305,7 +3323,10 @@ FrameParams Engine::frameParams() {
                 }
                 h.z = lerpf(h.z, target, 1 - std::exp(-2.5f * pdt));
             }
-            const float bodyYaw = p.yaw + (dueling ? 0.f : h.z);
+            // a playing clip is authored in swing space: face the committed cut, not the drift yaw
+            const float bodyYaw = dueling && clipPhase >= 0
+                                      ? lerpAngle(p.yaw, combatFacing(agIt->second.combat), clipW)
+                                      : p.yaw + (dueling ? 0.f : h.z);
             float local = std::atan2(dx, dz) - bodyYaw;
             local = std::atan2(std::sin(local), std::cos(local));
             bool looking = d < 10.f && std::fabs(local) < 1.6f;
@@ -3337,14 +3358,41 @@ FrameParams Engine::frameParams() {
             o.index = (int)i;
             const DuelPose fight = dueling ? duelPose(agIt->second.combat) : DuelPose{};
             float pelvisY = walkLift, roll = walkRoll;
+            // Baked attack clip (tools/assets/combat_anim.py): while a clipped strike plays, the
+            // rig locs, the root lunge and the blade all come from the bake; the procedural
+            // DuelPose keeps running underneath for the blend in and out.
+            CombatClipFrame clip;
+            int clipPhase = -1;
+            float clipW = 0.f;
+            if (dueling) {
+                const auto& cb = agIt->second.combat;
+                clipPhase = cb.current_state == CombatState::WindingUp ? 0
+                          : cb.current_state == CombatState::Active    ? 1
+                          : cb.current_state == CombatState::Recovery  ? 2 : -1;
+                if (clipPhase >= 0 && combatClipFrame(cb.strike, clipPhase, cb.frame, clip)) {
+                    const auto& spec = attackFrames(cb.strike);
+                    clipW = clipPhase == 0 ? smoothstep(0.f, 3.f, float(cb.frame))
+                          : clipPhase == 1 ? 1.f
+                                           : smoothstep(0.f, 3.f, float(spec.recovery - 1 - cb.frame));
+                } else {
+                    clipPhase = -1;
+                }
+            }
             if (dueling) {
                 const float age = t - agIt->second.recoilAt;
                 const float recoil = smoothstep(0.f, .045f, age) * (1.f - smoothstep(.045f, .24f, age));
-                lean += .085f * fight.weight - .15f * recoil;
-                roll += .045f * fight.twist + .08f * recoil;
-                pelvisY -= .012f + .055f * fight.crouch;
+                const float procW = 1.f - clipW;
+                lean += procW * .085f * fight.weight - .15f * recoil;
+                roll += procW * .045f * fight.twist + .08f * recoil;
+                pelvisY -= procW * (.012f + .055f * fight.crouch);
+                if (clipPhase >= 0) {
+                    pelvisY += clip.root.y;
+                    lean += clip.root.z * .38f;
+                    roll -= clip.root.x * .55f;
+                }
             }
             o.body = Mat4::translation(p.pos + Vec3{0, pelvisY, 0}) * Mat4::rotY(bodyYaw) *
+                     (clipPhase >= 0 ? Mat4::translation(clip.root) : Mat4::identity()) *
                      Mat4::rotX(lean) * Mat4::rotZ(roll) * idleSway(t, p.phase);
             o.head = o.body * Mat4::translation({0, p.headPivotY, 0}) * Mat4::rotY(h.x) *
                      Mat4::rotX(h.y + nod) * Mat4::rotZ(tilt) * Mat4::translation({0, -p.headPivotY, 0});
@@ -3420,6 +3468,12 @@ FrameParams Engine::frameParams() {
                     loc[RIG_FOREARM_L] = Mat4::rotX(-.95f + .34f * fight.weight);
                 }
                 if (dueling) weapon_arm::aim(*mRig, o.body, loc, f.enemyBlade);
+                if (dueling && clipPhase >= 0) {
+                    // The bake owns the body while it plays. Blending over the aim-solved pose
+                    // (not the raw walk cycle) keeps the sword hand tracking the blade through
+                    // both hand-offs: windup entry and the recovery return.
+                    for (int s = 0; s < RIG_SLOTS; ++s) loc[s] = orthoBlend(loc[s], clip.loc[s], clipW);
+                }
                 evalRig(*mRig, loc, o.rig);
                 o.rigOn = true;
             }

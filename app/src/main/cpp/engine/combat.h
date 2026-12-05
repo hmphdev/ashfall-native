@@ -46,6 +46,24 @@ struct CombatEvent {
     int hitstop = 0;
 };
 
+// Baked attack clip frame (tools/assets/combat_anim.py). loc[] follows assets.h RigSlot order
+// (15 humanoid slots; slot 16/extra untouched), each a pure world rotation in character space
+// under evalRig's contract; root is the hips offset in character space (applied through the
+// body matrix); blade is the sword capsule in fighter space (x mirrored), ready for
+// swordPose's [right|up|fw] basis — hitboxes, enemy render and the first-person viewmodel all
+// follow the baked cut.
+struct CombatClipFrame {
+    Mat4 loc[16];
+    Vec3 root{};
+    Vec3 bladeBase{}, bladeTip{};
+};
+// phase: 0 windup, 1 active, 2 recovery. False when the strike has no baked clip or the
+// frame is out of range.
+bool combatClipFrame(Strike strike, int phase, int frame, CombatClipFrame& out);
+// The body/blade facing the state machine commits to (attackYaw while swinging). Also the
+// body yaw a playing clip should render under, so the rig and the blade agree.
+float combatFacing(const Combatant& fighter);
+
 // At most one opponent per duel; movement and obstacle checks are owned by the engine. Call advance
 // once per fighter then resolve for the pair. `reachable` is the engine's wall/terrain gate.
 void advanceCombat(Combatant& fighter, const CombatInput& input);

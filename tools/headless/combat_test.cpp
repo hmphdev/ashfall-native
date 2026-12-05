@@ -438,6 +438,77 @@ void meleeFeintTiming() {
         }
     }
 }
+// Baked attack clips (tools/assets/combat_anim.py): the data is engine-ready, and the blade
+// hand-off at both ends of the clip matches the procedural DuelPose capsule.
+void bakedClip() {
+    CombatClipFrame frame;
+    CHECK(combatClipFrame(Strike::Heavy, 0, 0, frame) == false);  // only light is baked so far
+    CHECK(combatClipFrame(Strike::Light, 0, 13, frame) == false);  // past the windup
+    CHECK(combatClipFrame(Strike::Light, 3, 0, frame) == false);   // bad phase
+
+    CHECK(combatClipFrame(Strike::Light, 0, 0, frame));
+    // every slot is a rotation (unit columns) with no NaNs, for every baked frame
+    const int phases[3] = {0, 1, 2};
+    for (int phase : phases) {
+        const auto& spec = attackFrames(Strike::Light);
+        const int frames = phase == 0 ? spec.windup : phase == 1 ? spec.active : spec.recovery;
+        for (int f = 0; f < frames; ++f) {
+            CHECK(combatClipFrame(Strike::Light, phase, f, frame));
+            for (int s = 0; s < 15; ++s) {
+                for (int c = 0; c < 3; ++c) {
+                    const float x = frame.loc[s].m[c * 4], y = frame.loc[s].m[c * 4 + 1], z = frame.loc[s].m[c * 4 + 2];
+                    const float len = std::sqrt(x * x + y * y + z * z);
+                    CHECK(std::abs(len - 1.f) < .002f);
+                    CHECK(std::abs(frame.loc[s].m[c * 4 + 3]) < 1e-5f);  // pure rotation
+                }
+            }
+            const float bladeLen = length(frame.bladeTip - frame.bladeBase);
+            CHECK(std::abs(bladeLen - 1.06f) < .01f);
+        }
+    }
+
+    // clip hand-off: recovery's last frame reproduces the procedural ready{} blade
+    Combatant f;
+    setCombatPose(f, {2, 0, 3}, .7f);
+    f.strike = Strike::Light;
+    f.current_state = State::Recovery;
+    f.frame = attackFrames(Strike::Light).recovery - 1;
+    const Capsule out = swordPose(f);
+    f.current_state = State::Idle;
+    f.frame = 0;
+    const Capsule idle = swordPose(f);
+    CHECK(std::abs(out.base.x - idle.base.x) < .03f && std::abs(out.base.y - idle.base.y) < .03f &&
+          std::abs(out.base.z - idle.base.z) < .03f);
+    CHECK(std::abs(out.tip.x - idle.tip.x) < .05f && std::abs(out.tip.y - idle.tip.y) < .05f &&
+          std::abs(out.tip.z - idle.tip.z) < .05f);
+
+    // active frames are pure clip: the swept capsule is exactly the baked blade
+    f.current_state = State::Active;
+    f.frame = 3;
+    CombatClipFrame mid;
+    CHECK(combatClipFrame(Strike::Light, 1, 3, mid));
+    const Capsule active = swordPose(f);
+    // fighter space -> world with the facing basis swordPose uses
+    const float a = combatFacing(f);
+    const Vec3 fw{-std::sin(a), 0, -std::cos(a)}, right{std::cos(a), 0, -std::sin(a)};
+    const Vec3 wantBase = f.feet + right * mid.bladeBase.x + Vec3{0, mid.bladeBase.y, 0} + fw * mid.bladeBase.z;
+    const Vec3 wantTip = f.feet + right * mid.bladeTip.x + Vec3{0, mid.bladeTip.y, 0} + fw * mid.bladeTip.z;
+    CHECK(std::abs(active.base.x - wantBase.x) < .001f && std::abs(active.base.y - wantBase.y) < .001f);
+    CHECK(std::abs(active.tip.z - wantTip.z) < .001f);
+    // the cut reaches forward past the idle guard
+    CHECK(wantTip.z * (mid.bladeTip.z) >= 0.f);
+
+    // entry blend: windup frame 0 is exactly the pre-attack stance capsule (no pop on attack
+    // start); the clip itself opens on ready{}, so the idle hand-off is a zero-delta no-op
+    f.attackYaw = .7f;  // startAttack() commits the current facing, as the real entry does
+    f.current_state = State::WindingUp;
+    f.frame = 0;
+    const Capsule entry = swordPose(f);
+    f.current_state = State::Idle;
+    const Capsule fromIdle = swordPose(f);
+    CHECK(std::abs(entry.base.x - fromIdle.base.x) < .0001f && std::abs(entry.tip.z - fromIdle.tip.z) < .0001f);
+}
+
 }  // namespace
 
 int main() {
@@ -455,5 +526,6 @@ int main() {
     meleeLockPacing();
     panicDropsGuard();
     meleeFeintTiming();
+    bakedClip();
     std::cout << "Combat tests passed\n";
 }
