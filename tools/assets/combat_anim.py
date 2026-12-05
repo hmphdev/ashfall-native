@@ -8,11 +8,11 @@ data composes for every character: evalRig applies each slot about its own pivot
 clips are pivot-independent; only the blade needs a reference skeleton (pivots averaged
 from rig.json).
 
-Authoring model: body joints take euler keys (degrees); the right arm is IK-solved from
-authored wrist + blade-direction keys (same law-of-cosines + pole construction as
-weapon_arm::aim), so the cut itself is authored as the blade's path. Frame 0 and the last
-recovery frame reproduce the shipped procedural ready pose, so entering and leaving a
-clip does not pop.
+Authoring model: body joints take euler keys (degrees); both arms are IK-solved — the right
+from authored tip + blade-direction keys (the grip is derived as tip - dir*GRIP_TO_TIP; same
+law-of-cosines + pole construction as weapon_arm::aim), the left from a seat on the handle
+below the right grip, sliding on for the strike and releasing for the guard return. So the
+cut is authored as the blade's path and it reads as a two-handed, body-driven strike.
 
 Outputs (run anywhere; no bpy needed):
   app/src/main/cpp/engine/combat_clips.h   generated checked-in data
@@ -128,8 +128,10 @@ FRAMES = WINDUP + ACTIVE + RECOVERY
 ACTIVE_AT, RECOVERY_AT = WINDUP, WINDUP + ACTIVE
 
 # blade constants: the solved hand is weapon_arm's palm frame — locals are expressed in the
-# REST palm frame (frame(down, z), down = forearm direction), so the palm centre rides the
-# rest palm's +X and the blade its +Y; aim()'s inverseRotation(restPalm) cancels these.
+# REST palm frame (frame(down, z), down = forearm direction), whose axes are fingers (+X),
+# palm normal (+Y) and the thumb line (+Z); the fist maps fingers -> palmDir, palm normal ->
+# cross(palmDir, dir) and the thumb line -> -dir, so the palm centre rides rest +X and the
+# blade -rest +Z; aim()'s inverseRotation(restPalm) cancels these.
 BLADE_LEN = 1.06
 GRIP_TO_BASE = .086  # drawSword's grip centre sits .086 below the guard along the blade
 _PALM_LEN = .075
@@ -139,6 +141,8 @@ _PALM_LEN = .075
 READY_GUARD = np.array([-.31, 1.09, .30])
 READY_DIR = np.array([-np.sin(.56) * np.cos(.96), np.sin(.96), np.cos(.56) * np.cos(.96)])
 READY_GRIP = READY_GUARD - READY_DIR * GRIP_TO_BASE
+GRIP_TO_TIP = GRIP_TO_BASE + BLADE_LEN
+READY_TIP = READY_GRIP + READY_DIR * GRIP_TO_TIP
 
 def norm(v):
     v = np.asarray(v, float)
@@ -148,95 +152,117 @@ def norm(v):
 _DOWN = norm(PIVOT["hand_R"] - PIVOT["forearm_R"])
 _REST_PALM = frame(_DOWN, [0, 0, 1])
 GRIP_LOCAL = _REST_PALM[:, 0] * _PALM_LEN
-DIR_LOCAL = _REST_PALM[:, 1]
+DIR_LOCAL = -_REST_PALM[:, 2]
 
-# grip-centre keys (character space) and blade-direction keys; eased between, dirs renormalised.
-# Timeline: 0..12 windup (coil, blade high over the right shoulder), 13..19 active (the cut),
-# 20..36 recovery (follow-through low, return to ready). The blade must be still at every
-# state hand-off (the rig test enforces < 1cm across windup/active/recovery boundaries), so
-# the chamber holds through f13 and the follow-through settles before f20; the whip itself is
-# a 5-tick burst inside Active.
-GRIP_KEYS = [
-    (0, READY_GRIP), (4, [-.30, 1.06, .12]), (8, [-.33, 1.22, -.02]),
-    (12, [-.32, 1.30, -.10]), (13, [-.32, 1.30, -.10]),
-    (14, [-.31, 1.28, -.02]), (15, [-.18, 1.14, .36]), (16, [-.06, 1.12, .50]),
-    (17, [.00, 1.05, .48]), (18, [.03, .94, .46]),
-    (19, [.04, .90, .44]), (20, [.04, .90, .44]),
-    (22, [.12, .88, .40]), (26, [.16, .90, .32]), (31, [-.10, .97, .27]),
-    (36, READY_GRIP),
+# grip-centre keys derived from the authored tip arc (character space); dirs renormalised.
+# A two-handed kesa-giri diagonal: chamber high over the right shoulder (hands pulled in so
+# the left arm can seat on the handle), hold for the state hand-off, then a frame-by-frame
+# whip down the diagonal — ease-in, peak speed at the contact crossing, hard damped brake —
+# wrapping up-left through the follow-through before settling back to ready. Frame 0 and the
+# last recovery frame reproduce the shipped procedural ready pose, so entering and leaving a
+# clip does not pop.
+TIP_KEYS = [
+    (0, READY_TIP),
+    (2, [-.62, 2.05, .50]), (4, [-.60, 2.18, .10]),
+    (8, [-.50, 2.26, -.25]), (11, [-.50, 2.28, -.40]),
+    (12, [-.50, 2.30, -.44]), (13, [-.50, 2.30, -.44]),
+    (14, [-.55, 2.42, -.05]), (15, [-.34, 1.87, .74]), (16, [-.06, 1.30, 1.26]),
+    (17, [.06, .85, 1.40]), (18, [.22, .60, 1.48]),
+    (19, [.46, .44, 1.46]), (20, [.46, .44, 1.46]),
+    (22, [.40, .85, 1.30]), (23, [.30, 1.08, 1.22]), (26, [.52, 1.05, 1.30]),
+    (30, [-.30, 1.75, .95]), (36, READY_TIP),
 ]
 DIR_KEYS = [
-    (0, READY_DIR), (4, [-.35, .72, .60]), (8, [-.28, .90, -.05]),
-    (12, [-.15, .92, -.36]), (13, [-.15, .92, -.36]),
-    (14, [-.16, .82, .10]), (15, [-.10, .42, .90]), (16, [-.03, .12, .99]),
-    (17, [.08, -.12, .99]), (18, [.22, -.28, .93]),
-    (19, [.30, -.32, .89]), (20, [.30, -.32, .89]),
-    (22, [.42, -.08, .90]), (26, [.44, .15, .88]), (31, [-.06, .60, .79]),
+    (0, READY_DIR), (2, [-.32, .80, .50]), (4, [-.29, .86, .24]),
+    (8, [-.26, .92, -.12]), (11, [-.24, .94, -.25]),
+    (12, [-.24, .94, -.27]), (13, [-.24, .94, -.27]),
+    (14, [-.24, .92, -.10]), (15, [-.15, .70, .60]), (16, [-.02, .18, .98]),
+    (17, [.10, -.10, .99]), (18, [.22, -.25, .94]),
+    (19, [.30, -.34, .89]), (20, [.30, -.34, .89]),
+    (22, [.35, -.05, .94]), (23, [.30, .10, .95]), (26, [.44, .15, .88]), (30, [-.10, .60, .79]),
     (36, READY_DIR),
 ]
+GRIP_KEYS = [(f, np.array(tip) - norm(d) * GRIP_TO_TIP)
+             for (f, tip), (_, d) in zip(TIP_KEYS, DIR_KEYS)]
 ROOT_KEYS = [
-    (0, [0, 0, 0]), (8, [0, -.02, -.04]), (12, [0, -.04, -.07]),
-    (16, [-.05, -.07, .19]), (19, [-.05, -.08, .21]), (24, [-.01, -.04, .07]),
-    (31, [0, 0, 0]), (36, [0, 0, 0]),
+    (0, [0, 0, 0]), (2, [0, -.01, -.02]), (8, [0, -.03, -.06]),
+    (12, [-.02, -.04, -.09]), (13, [-.02, -.04, -.09]), (14, [0, -.06, .02]),
+    (16, [.03, -.09, .24]), (19, [.03, -.10, .30]), (20, [.03, -.10, .30]),
+    (24, [.01, -.05, .12]), (31, [0, 0, 0]), (36, [0, 0, 0]),
 ]
-# per key-pair easing: linear whip through the strike, smooth everywhere else
-LINEAR_SPANS = {(14, 16), (16, 18)}
+# per key-pair easing: the whip is authored frame-by-frame (linear spacing through the strike
+# so the authored speed profile survives the bake); everything else smoothsteps
+STRIKE_SPANS = {(13, 14), (14, 15), (15, 16), (16, 17), (17, 18), (18, 19)}
 
 BODY_KEYS = {
-    "hips":   {"y": [(0, 0), (12, -14), (16, 14), (19, 10), (28, 2), (36, 0)]},
-    "torso":  {"y": [(0, 0), (8, 6), (12, 22), (16, -24), (19, -18), (27, -6), (36, 0)],
-               "x": [(0, 0), (12, 4), (16, 11), (20, 8), (30, 2), (36, 0)]},
-    "head":   {"y": [(0, 0), (12, 9), (16, -7), (26, -2), (36, 0)]},
-    "upperarm_L": {"x": [(0, -26), (12, -68), (16, -30), (26, -38), (36, -26)],
-                   "z": [(0, 7), (12, 20), (16, 10), (36, 7)]},
-    "forearm_L":  {"x": [(0, -54), (12, -84), (16, -58), (26, -60), (36, -54)]},
-    # legs: start and end in the shipped duel-idle bend (thigh_R -18, thigh_L -2, shin 15.5, foot -5.5)
-    "thigh_R": {"x": [(0, -18), (12, -4), (16, 22), (20, 24), (28, 8), (36, -18)]},
-    "thigh_L": {"x": [(0, -2), (12, -14), (16, -26), (24, -18), (36, -2)]},
-    "shin_R":  {"x": [(0, 15.5), (12, 8), (16, 26), (20, 28), (30, 10), (36, 15.5)]},
-    "shin_L":  {"x": [(0, 15.5), (12, 24), (16, 32), (24, 20), (36, 15.5)]},
-    "foot_R":  {"x": [(0, -5.5), (16, -14), (24, -8), (36, -5.5)]},
-    "foot_L":  {"x": [(0, -5.5), (12, -10), (16, -16), (24, -10), (36, -5.5)]},
+    # staggered kinetic chain: hips uncoil first (f15-17), torso whips through f17-20, the
+    # head counter-rotates to keep the eyes on the target
+    "hips":   {"y": [(0, 0), (6, -6), (12, -18), (15, -20), (17, 12), (20, 17), (24, 10), (30, 3), (36, 0)]},
+    "torso":  {"y": [(0, 0), (8, 8), (12, 26), (15, 22), (17, -28), (20, -34), (24, -18), (30, -4), (36, 0)],
+               "x": [(0, 0), (12, 6), (16, 16), (20, 12), (30, 3), (36, 0)]},
+    "head":   {"y": [(0, 0), (12, 12), (16, 5), (20, -2), (26, -4), (36, 0)]},
+    "upperarm_L": {"x": [(0, -26), (8, -58), (16, -34), (26, -40), (36, -26)],
+                   "z": [(0, 7), (8, 16), (16, 8), (36, 7)]},
+    "forearm_L":  {"x": [(0, -54), (8, -86), (16, -62), (26, -62), (36, -54)]},
+    # legs: start and end in the shipped duel-idle bend (thigh_R -18, thigh_L -2, shin 15.5, foot -5.5);
+    # the root takes a ~30cm step into the cut, so the legs load back then drive through
+    "thigh_R": {"x": [(0, -18), (8, -10), (12, -6), (16, 26), (20, 28), (28, 10), (36, -18)]},
+    "thigh_L": {"x": [(0, -2), (12, -16), (16, -30), (24, -20), (36, -2)]},
+    "shin_R":  {"x": [(0, 15.5), (12, 8), (16, 28), (20, 30), (30, 12), (36, 15.5)]},
+    "shin_L":  {"x": [(0, 15.5), (12, 26), (16, 36), (24, 22), (36, 15.5)]},
+    "foot_R":  {"x": [(0, -5.5), (16, -16), (24, -8), (36, -5.5)]},
+    "foot_L":  {"x": [(0, -5.5), (12, -12), (16, -18), (24, -10), (36, -5.5)]},
 }
 
-def track_value(keys, f):
-    """Piecewise-eased scalar track."""
+# two-hand grip: seat of the left hand on the handle, elbow-lift poles per arm, and the
+# slide-on / release windows
+LEFT_GRIP_OFF = .16
+POLE_R = (-1, -.55, -.22)
+POLE_L = (.4, -.55, .8)
+
+def grip_weight(f):
+    """0 = free left hand, 1 = gripping the handle (f8-11 slides on, f26-30 lets go)."""
+    return smooth((f - 8) / 3) * (1 - smooth((f - 26) / 4))
+
+def track_value(keys, f, spans=()):
+    """Piecewise-eased scalar track; pairs in `spans` interpolate linearly."""
     if f <= keys[0][0]:
         return keys[0][1]
     for (f0, v0), (f1, v1) in zip(keys, keys[1:]):
         if f <= f1:
             t = 0.0 if f1 == f0 else (f - f0) / (f1 - f0)
-            if (f0, f1) not in LINEAR_SPANS:
+            if (f0, f1) not in spans:
                 t = smooth(t)
             return v0 + (v1 - v0) * t
     return keys[-1][1]
 
-def vec_track(keys, f):
-    return np.array([track_value([(a, float(b[i])) for a, b in keys], f) for i in range(3)])
+def vec_track(keys, f, spans=()):
+    return np.array([track_value([(a, float(b[i])) for a, b in keys], f, spans) for i in range(3)])
 
 def body_rotation(part, f):
     axes = BODY_KEYS.get(part, {})
     return rxyz([track_value(axes.get(k, [(0, 0)]), f) for k in "xyz"])
 
 # ---------------------------------------------------------------- right-arm IK (weapon_arm.h in numpy)
-def aim_arm(S, E, W, grip_target, blade_dir):
-    """Torso-space rotations (upper, fore, hand) placing the grip centre at `grip_target` —
+def aim_arm(S, E, W, grip_target, blade_dir, pole=(-1, -.55, -.22), palm_sign=1):
+    """Torso-space rotations (upper, fore, hand) placing the palm centre at `grip_target` —
     WHICH IS SHOULDER-RELATIVE, exactly like weapon_arm::aim's `target` (blade.base −
-    parent.point(S) pulled through inv.dir) — with the blade along `blade_dir`. S/E/W are used
-    only for their differences (limb lengths, rest frames, rest palm)."""
+    parent.point(S) pulled through inv.dir) — with the blade along `blade_dir`. palm_sign=-1
+    wraps a second (left) hand around the handle from the far side; `pole` is the elbow-lift
+    hint. S/E/W are used only for their differences (limb lengths, rest frames, rest palm)."""
     a = np.linalg.norm(E - S)
     b = np.linalg.norm(W - E)
     palm_len = .075
     base_dir = norm(blade_dir)
     grip = np.asarray(grip_target, float)
-    # palmDir: as close to forward (+Z) as the grip plane allows (aim projects the swing vector)
-    palm_dir = norm(np.cross(norm(np.cross(base_dir, [0, 0, 1])), base_dir))
+    # palmDir: as close to (+/-)forward as the grip plane allows (aim projects the swing vector)
+    palm_dir = palm_sign * norm(np.cross(norm(np.cross(base_dir, [0, 0, 1])), base_dir))
     want_wrist = grip - palm_dir * palm_len
     reach_vec = want_wrist
     d = np.linalg.norm(reach_vec)
     aim_dir = reach_vec / max(d, 1e-6)
     down = norm(W - E)
-    bend = frame(aim_dir, [-1, -.55, -.22])
+    bend = frame(aim_dir, pole)
     dd = min(max(d, abs(a - b)), a + b)
     along = (dd * dd + (a - b) * (a + b)) / (2 * dd)
     height = np.sqrt(max(0.0, a * a - along * along))
@@ -247,7 +273,8 @@ def aim_arm(S, E, W, grip_target, blade_dir):
     U = frame(upper, hinge) @ inv_rot(frame(E - S, np.cross(E - S, [0, 0, 1])))
     F = frame(fore, hinge) @ inv_rot(frame(W - E, np.cross(W - E, [0, 0, 1])))
     rest_palm = frame(down, [0, 0, 1])
-    H = frame(palm_dir, base_dir) @ inv_rot(rest_palm)
+    # closed fist: fingers wrap across the blade, grip plane across the palm, thumb to the tip
+    H = frame(palm_dir, norm(np.cross(palm_dir, base_dir))) @ inv_rot(rest_palm)
     return U, F, H
 
 # ---------------------------------------------------------------- forward kinematics
@@ -278,38 +305,65 @@ def parent_world_of(n, R_w, p_w):
 
 def sample(f):
     """Full-timeline frame f -> (R_local per slot, root, blade base/tip char space, diagnostics)."""
-    # body joints (identity for the solved right chain)
+    # body joints (identity for the solved arm chains)
     R_local = {n: np.eye(3) for n in SLOTS}
+    authored = {n: body_rotation(n, f) for n in BODY_KEYS}
     for n in BODY_KEYS:
-        R_local[n] = body_rotation(n, f)
+        R_local[n] = authored[n]
     root = vec_track(ROOT_KEYS, f)
 
-    # first pass FK for the torso chain (parents of the arm)
+    # first pass FK for the torso chain (parent of both arms)
     R_w, p_w = fk(R_local, root)
     Rt, pt = R_w["torso"], p_w["torso"]
     inv_t = inv_rot(Rt)
     # weapon_arm::aim's exact frame mixing: pivots stay RAW (parent-frame constants), only the
     # targets are pulled into torso space via the inverse torso rotation
+    t_t = pt - Rt @ PIVOT["torso"]  # translation part of the accumulated torso xf
+    grip_world = vec_track(GRIP_KEYS, f, STRIKE_SPANS)
+    dir_world = norm(vec_track(DIR_KEYS, f, STRIKE_SPANS))
+
+    # right arm: palm centre on the authored grip, blade along the authored dir
     S, E, W = PIVOT["upperarm_R"], PIVOT["forearm_R"], PIVOT["hand_R"]
-    t_t = p_w["torso"] - Rt @ PIVOT["torso"]  # translation part of the accumulated torso xf
-    shoulder_world = Rt @ S + t_t             # parent.point(S)
-    grip_t = inv_t @ (vec_track(GRIP_KEYS, f) - shoulder_world)
-    dir_t = inv_t @ norm(vec_track(DIR_KEYS, f))
-    U_l, F_l, H_l = aim_arm(S, E, W, grip_t, dir_t)
+    shoulder_world = Rt @ S + t_t
+    palm_R_world = norm(np.cross(norm(np.cross(dir_world, [0, 0, 1])), dir_world))
+    wrist_R_world = grip_world - palm_R_world * _PALM_LEN
+    reach_R = max(0.0, np.linalg.norm(wrist_R_world - shoulder_world)
+                  - (np.linalg.norm(E - S) + np.linalg.norm(W - E)))
+    U_r, F_r, H_r = aim_arm(S, E, W, inv_t @ (grip_world - shoulder_world), inv_t @ dir_world, pole=POLE_R)
     # locals compose parent-first: forearm local rides under the upper arm, hand under the
     # forearm (weapon_arm stores inv(U)*F and inv(F)*palm for exactly this composition)
-    R_local["upperarm_R"] = U_l
-    R_local["forearm_R"] = inv_rot(U_l) @ F_l
-    R_local["hand_R"] = inv_rot(F_l) @ H_l
+    R_local["upperarm_R"] = U_r
+    R_local["forearm_R"] = inv_rot(U_r) @ F_r
+    R_local["hand_R"] = inv_rot(F_r) @ H_r
 
-    # final FK with the solved arm; blade = hand palm frame (DIR_LOCAL rides the palm's +Y)
+    # left arm joins the handle for the cut: IK to the seat below the right grip, palm wrapped
+    # from the far side (palm_sign -1), blended over the slide-on / release windows
+    reach_deficit = 0.0
+    w = grip_weight(f)
+    if w > 0:
+        SL, EL, WL = PIVOT["upperarm_L"], PIVOT["forearm_L"], PIVOT["hand_L"]
+        seat_world = grip_world - dir_world * LEFT_GRIP_OFF
+        shoulder_L_world = Rt @ SL + t_t
+        palm_L_world = -norm(np.cross(norm(np.cross(dir_world, [0, 0, 1])), dir_world))
+        wrist_L_world = seat_world - palm_L_world * _PALM_LEN
+        arm_len = np.linalg.norm(EL - SL) + np.linalg.norm(WL - EL)
+        reach_deficit = max(0.0, np.linalg.norm(wrist_L_world - shoulder_L_world) - arm_len)
+        UL, FL, HL = aim_arm(SL, EL, WL, inv_t @ (seat_world - shoulder_L_world), inv_t @ dir_world,
+                             pole=POLE_L, palm_sign=-1)
+        # store proper locals (right-arm pattern): each frame rides under its parent
+        L_UL, L_FL, L_HL = UL, inv_rot(UL) @ FL, inv_rot(FL) @ HL
+        R_local["upperarm_L"] = R_of(slerp(quat_of(authored["upperarm_L"]), quat_of(L_UL), w))
+        R_local["forearm_L"] = R_of(slerp(quat_of(authored["forearm_L"]), quat_of(L_FL), w))
+        R_local["hand_L"] = R_of(slerp(quat_of(R_local["hand_L"]), quat_of(L_HL), w))
+
+    # final FK with both solved arms; blade = hand palm frame (DIR_LOCAL rides the thumb line)
     R_w, p_w = fk(R_local, root)
     hand_R, hand_p = R_w["hand_R"], p_w["hand_R"]
     grip = hand_p + hand_R @ GRIP_LOCAL
     base = grip + norm(hand_R @ DIR_LOCAL) * GRIP_TO_BASE
     tip = base + norm(hand_R @ DIR_LOCAL) * BLADE_LEN
 
-    diag = dict(wrist=hand_p, base=base, tip=tip)
+    diag = dict(wrist=hand_p, base=base, tip=tip, leftReach=reach_deficit, rightReach=reach_R)
     return R_local, root, base, tip, diag
 
 def quat_from_two(a, b):
@@ -404,14 +458,21 @@ def write_npz(frames, path):
 
 def report(frames):
     print("\n-- blade diagnostics (character space) --")
-    print(" f  state     tip                       |tip|  tipY   speed")
+    print(" f  state     tip                       |tip|  tipY   speed  Rgap   Lgap   elbow_L")
     prev = None
     for f in range(FRAMES):
-        _, _, base, tip, _ = frames[f]
+        R_local, root, base, tip, diag = frames[f]
+        R_w, p_w = fk(R_local, root)
+        eL = p_w["forearm_L"]
         state = "windup" if f < ACTIVE_AT else ("active" if f < RECOVERY_AT else "recovery")
         sp = np.linalg.norm(tip - prev) if prev is not None else 0
+        prevTip, prevElbow = tip, p_w["forearm_L"]
+        sp_e = np.linalg.norm(eL - prevElbow) if prevElbow is not None else 0
         prev = tip
-        print(f"{f:2d}  {state:8s} ({tip[0]:6.2f},{tip[1]:5.2f},{tip[2]:5.2f})  {np.linalg.norm(tip):5.2f}  {tip[1]:5.2f}  {sp:5.2f}")
+        print(f"{f:2d}  {state:8s} ({tip[0]:6.2f},{tip[1]:5.2f},{tip[2]:5.2f})  {np.linalg.norm(tip):5.2f}  {tip[1]:5.2f}  {sp:5.2f}  {diag['rightReach']:.3f}  {diag['leftReach']:.3f}   ({eL[0]:5.2f},{eL[1]:5.2f},{eL[2]:5.2f}) {sp_e:.2f}")
+    for a, b in ((ACTIVE_AT - 1, ACTIVE_AT), (RECOVERY_AT - 1, RECOVERY_AT)):
+        d = np.linalg.norm(frames[b][3] - frames[a][3])
+        print(f"boundary f{a}->f{b}: tip delta {d:.4f}")
     # handoff checks: frame 0 and last frame vs ready{} blade (fighter space)
     for f, label in ((0, "entry"), (FRAMES - 1, "exit")):
         _, _, base, tip, _ = frames[f]

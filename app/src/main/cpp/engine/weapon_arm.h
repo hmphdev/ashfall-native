@@ -47,8 +47,9 @@ inline void aim(const PakRig& rig, const Mat4& body, Mat4 loc[RIG_SLOTS], Capsul
     const Vec3 target = inv.dir((blade.base - parent.point(S)) - span * .086f);
     const Vec3 axis = normalize(inv.dir(span));
 
-    // The rigid hand extends past its wrist. Put the palm across the hilt, thumb
-    // towards the tip, using the 7.5 cm grip offset from preview_weapons.py.
+    // The rigid hand extends past its wrist. Close the fist around the hilt: fingers wrap
+    // across the blade (the wrist stays behind the grip), the handle runs the thumb-pinky
+    // line, thumb towards the tip, using the 7.5 cm grip offset from preview_weapons.py.
     constexpr float palmLength = .075f;
     const Vec3 down = normalize(W - E);
     const Mat4 restPalm = frame(down, {0, 0, 1});
@@ -57,7 +58,10 @@ inline void aim(const PakRig& rig, const Mat4& body, Mat4 loc[RIG_SLOTS], Capsul
     // flip the wrist as a thrust passes through alignment with the forearm.
     const Vec3 swung = Mat4::alignY(axis).dir({0, 0, 1});
     const Vec3 palmDir = normalize(swung - axis * dot(swung, axis));
-    const Mat4 palm = frame(palmDir, axis) * inverseRotation(restPalm);
+    // Rest-palm axes (weapon_arm conjugation): X = fingers, Y = palm normal, Z = thumb line.
+    // The fist maps fingers -> palmDir (across the blade), palm normal -> cross(palmDir,
+    // axis) (the grip plane), thumb line -> -axis: frame(palmDir, cross(palmDir, axis)).
+    const Mat4 palm = frame(palmDir, cross(palmDir, axis)) * inverseRotation(restPalm);
     const Vec3 wantWrist = target - palmDir * palmLength;
 
     // Law of cosines. The negative-X (right) elbow bends out and slightly down.
