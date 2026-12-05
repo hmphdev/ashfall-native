@@ -146,7 +146,7 @@ class CampaignStore(context: Context) {
         fun decodePerson(o: JSONObject) = PersonInfo(
             o.optString("name"), o.optString("personality"), o.optString("background"), o.optString("knows"), o.optString("greeting"),
             o.optString("want"), o.optString("voice"), o.optString("beliefs"), o.optString("gossip"), o.optString("secret"),
-            o.optJSONArray("sample")?.mapNotNull { it as? String }.orEmpty(), o.optString("never"),
+            o.optJSONArray("sample").strings(), o.optString("never"),
         )
 
         fun encode(c: Campaign): String = JSONObject().apply {

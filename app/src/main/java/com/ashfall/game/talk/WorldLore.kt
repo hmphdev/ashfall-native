@@ -3,6 +3,10 @@ package com.ashfall.game.talk
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** The array's String children as a list; a null array reads as empty (org.json has no Kotlin helpers). */
+fun JSONArray?.strings(): List<String> =
+    if (this == null) emptyList() else (0 until length()).mapNotNull { i -> opt(i) as? String }
+
 /**
  * The deep lore of ONE world, written once at its making by the lore passes (LoreWriter) and kept
  * by the GM — never handed out whole. The shape follows what makes lore feel real rather than
@@ -140,20 +144,20 @@ data class WorldLore(
                 cultures = o.optJSONArray("cultures").map { c ->
                     Culture(
                         name = c.optString("name"),
-                        lands = c.optJSONArray("lands")?.mapNotNull { it as? String }.orEmpty(),
+                        lands = c.optJSONArray("lands").strings(),
                         values = c.optString("values"),
                         living = c.optString("living"),
                         accounts = c.optJSONArray("accounts").map { acc ->
                             Account(acc.optString("event"), acc.optString("claim"), acc.optString("skew"))
                         },
-                        gossip = c.optJSONArray("gossip")?.mapNotNull { it as? String }.orEmpty(),
+                        gossip = c.optJSONArray("gossip").strings(),
                     )
                 },
                 figures = o.optJSONArray("figures").map { f ->
                     Figure(f.optString("name"), f.optBoolean("alive", false), f.optString("note"))
                 },
                 present = Present(present?.optString("everyone").orEmpty(), present?.optString("conflict").orEmpty(),
-                    present?.optJSONArray("tension")?.mapNotNull { it as? String }.orEmpty()),
+                    present?.optJSONArray("tension").strings()),
                 secrets = o.optJSONArray("secrets").map { s ->
                     Secret(s.optString("what"), s.optString("who"), s.optString("price"))
                 },
@@ -165,8 +169,5 @@ data class WorldLore(
             if (this == null) return emptyList()
             return (0 until length()).mapNotNull { i -> optJSONObject(i)?.let(f) }
         }
-
-        private fun JSONArray(strings: List<String>): JSONArray = org.json.JSONArray().apply { strings.forEach { put(it) } }
-        private fun <T> JSONArray(objs: List<JSONObject>): JSONArray = org.json.JSONArray().apply { objs.forEach { put(it) } }
     }
 }

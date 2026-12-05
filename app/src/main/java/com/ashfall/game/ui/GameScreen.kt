@@ -58,6 +58,7 @@ import com.ashfall.game.llm.LlmRouter
 import com.ashfall.game.llm.LlmStore
 import com.ashfall.game.talk.CampaignStore
 import com.ashfall.game.talk.CampaignWriter
+import com.ashfall.game.talk.GhostComposer
 import com.ashfall.game.talk.LiveContext
 import com.ashfall.game.game.Compass
 import com.ashfall.game.game.Place
