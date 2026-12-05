@@ -350,6 +350,26 @@ void meleeLockPacing() {
     CHECK(duel.a.current_state == State::BladeLock && duel.b.current_state == State::BladeLock);
 }
 
+void panicDropsGuard() {
+    Duel duel;
+    setCombatPose(duel.a, {}, 0.f);
+    mind::Mind npc{};
+    npc.g.nerves = .95f;
+    npc.g.grit = .05f;
+    mind::MeleeTactics tactics;
+    Rng rng(123);
+    duel.a.health = .17f;
+    duel.a.posture = .85f;
+    duel.a.stamina = .25f;
+    advanceCombat(duel.a, guard());
+    tactics.guardHold = 17;
+    const auto intent = mind::meleeThink(npc, tactics, duel.a, duel.b, rng);
+    CHECK(tactics.fleeing && !intent.input.block && !intent.input.attack);
+    CHECK(dot(intent.movement, duel.b.feet - duel.a.feet) < 0.f);
+    advanceCombat(duel.a, intent.input);
+    CHECK(duel.a.current_state == State::Idle);
+}
+
 void meleeFeintTiming() {
     for (int scenario = 0; scenario < 3; ++scenario) {
         const bool late = scenario == 1;
@@ -394,6 +414,7 @@ int main() {
     dodgeWindow();
     wallGate();
     meleeLockPacing();
+    panicDropsGuard();
     meleeFeintTiming();
     std::cout << "Combat tests passed\n";
 }

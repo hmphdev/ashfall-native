@@ -159,6 +159,11 @@ inline MeleeIntent meleeThink(Mind& mind, MeleeTactics& t, const ash::Combatant&
     }
     t.locking = false;
     if (!t.planWait) replan(mind, t, self, player, distance, rng);
+    if (t.fleeing) {
+        t.feintAt = t.guardHold = 0;
+        out.movement = -toward;  // give up the guard and get away as soon as the current move allows
+        return out;
+    }
 
     const Vec3 side = Vec3{-toward.z, 0.f, toward.x} * static_cast<float>(t.orbit);
     const bool canAct = self.current_state == S::Idle || self.current_state == S::Blocking;
@@ -185,8 +190,7 @@ inline MeleeIntent meleeThink(Mind& mind, MeleeTactics& t, const ash::Combatant&
         t.emergency = !t.emergencyWait && rng.next() < (t.panic ? .28f : .14f);
     } else if (t.sawTell && t.tellAge < 60) ++t.tellAge;
 
-    if (t.fleeing) out.movement = -toward;
-    else if (level && distance < 2.25f && (self.winded || self.stamina < .25f || t.panic))
+    if (level && distance < 2.25f && (self.winded || self.stamina < .25f || t.panic))
         out.movement = side * .65f - toward * .65f;
     else if (!level || distance > 1.38f - .25f * t.pressure) out.movement = toward;
     else if (distance < .72f - .30f * t.pressure) out.movement = -toward;
@@ -217,7 +221,7 @@ inline MeleeIntent meleeThink(Mind& mind, MeleeTactics& t, const ash::Combatant&
         const int lead = winding ? attackFrames(player.strike).windup - player.frame : -player.frame;
         if (t.tellAge >= t.tellDelay) {
             if (t.defense == D::Dodge && canDodge && lead <= 3 && lead >= -2) {
-                dodge(out, t.fleeing ? -toward : side);
+                dodge(out, side);
                 t.answered = true;
                 return out;
             }
@@ -237,7 +241,7 @@ inline MeleeIntent meleeThink(Mind& mind, MeleeTactics& t, const ash::Combatant&
         }
     }
     out.input.block = t.guardHold > 0;
-    if (!canAct || out.input.block || t.fleeing || self.winded || t.attackWait || !level || distance > 1.58f) return out;
+    if (!canAct || out.input.block || self.winded || t.attackWait || !level || distance > 1.58f) return out;
     // Once the tell has registered, don't always challenge it. Gritty brawlers still trade.
     if (t.sawTell && dangerRange && t.tellAge >= t.tellDelay && t.pressure < .48f && t.defense != D::Ignore) return out;
     const Vec3 facing{-std::sin(self.yaw), 0.f, -std::cos(self.yaw)};

@@ -485,7 +485,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             BarkSubtitle(talk.bark, Modifier.align(Alignment.BottomCenter).padding(bottom = barkBottom))
 
             if (showCombatHud) CombatHud(
-                combatStatus, { combatHealth.floatValue }, { combatPosture.floatValue },
+                combatStatus, { combatHealth.floatValue }, { combatPosture.floatValue }, { stamina },
                 Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp),
             )
             if (showCombatButtons) CombatButtons(
