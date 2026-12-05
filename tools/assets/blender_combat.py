@@ -2,46 +2,88 @@
 """Blender authoring scene for the baked combat clips — runs INSIDE Blender, in CI only
 (BLENDER_CI_RENDERING.md: never run Blender locally). Builds an armature whose bones sit at
 the rig pivots (tools/assets/rig.py contract), keys the baked clip frame by frame as
-quaternion pose keys (linear, 60 fps, exact replay of combat_clips.npz), and parents a blade
-object to the baked capsule so the swing can be scrubbed in the Blender GUI.
+quaternion pose keys (linear, 60 fps, exact replay of combat_clips.txt), and keys a blade
+object onto the baked capsule so the swing can be scrubbed in the Blender GUI.
+
+Pure stdlib: Blender's bundled python has no numpy/pip. Data comes from the plain-text twin
+combat_clips.txt that tools/assets/combat_anim.py writes next to the npz.
 
     blender -b --factory-startup --python-exit-code 1 -P tools/assets/blender_combat.py -- \
         --blend out/combat_light.blend
 """
 import argparse
+import json
 import os
 import sys
 
-import numpy as np
 import bpy
 from mathutils import Matrix, Vector
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, HERE)
-import rig  # noqa: E402
 
-# engine/character space (+Z forward, +X left, +Y up) -> blender (+Y forward, -X sword side
-# right, +Z up): swap y and z. Rotations conjugate by the same permutation (a reflection flips
-# the rotation sense, which the conjugation below performs automatically).
+# character space (+Z forward, +X left, +Y up) -> blender (+Y forward, -X right, +Z up):
+# swap y and z. Rotations conjugate by the same permutation (a reflection flips the rotation
+# sense, which the conjugation performs automatically).
 P = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
+
+# (name, parent) — mirrors rig.PARTS' humanoid 15; inlined so Blender needs no numpy via rig.py
+PARTS = [("hips", None), ("torso", "hips"), ("head", "torso"),
+         ("upperarm_L", "torso"), ("forearm_L", "upperarm_L"), ("hand_L", "forearm_L"),
+         ("upperarm_R", "torso"), ("forearm_R", "upperarm_R"), ("hand_R", "forearm_R"),
+         ("thigh_L", "hips"), ("shin_L", "thigh_L"), ("foot_L", "shin_L"),
+         ("thigh_R", "hips"), ("shin_R", "thigh_R"), ("foot_R", "shin_R")]
 
 
 def to_bl(v):
     return Vector((v[0], v[2], v[1]))
 
 
+def load_clips(path):
+    """-> frames: [{name: (R 3x3 rows, character space), root, base, tip}]"""
+    frames = []
+    cur = {}
+    with open(path) as fh:
+        for line in fh:
+            t = line.split()
+            if not t:
+                continue
+            if t[0] == "N":
+                pass  # frame count implied by the B lines
+            elif t[0] == "R":
+                cur = {"root": [float(x) for x in t[1:4]]}
+            elif t[0] == "S":
+                v = [float(x) for x in t[2:11]]
+                cur[t[1]] = (v[0:3], v[3:6], v[6:9])  # three ROWS (mathutils takes rows)
+            elif t[0] == "B":
+                cur["base"], cur["tip"] = [float(x) for x in t[1:4]], [float(x) for x in t[4:7]]
+                frames.append(cur)
+                cur = {}
+    return frames
+
+
+def avg_pivots():
+    with open(os.path.join(ROOT, "app/src/main/assets/rig.json")) as fh:
+        data = json.load(fh)
+    names = [n for n, _ in PARTS]
+    acc = {n: [] for n in names}
+    for entry in data.values():
+        d = {p["name"]: p["pivot"] for p in entry["parts"]}
+        if all(n in d for n in names):
+            for n in names:
+                acc[n].append([float(x) for x in d[n]])
+    return {n: Vector([sum(c[i] for c in v) / len(v) for i in range(3)]) for n, v in acc.items()}
+
+
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
     ap.add_argument("--blend", default="combat_light.blend")
+    ap.add_argument("--clips", default=os.path.join(HERE, "combat_clips.txt"))
     args = ap.parse_args(argv)
 
-    data = np.load(os.path.join(HERE, "combat_clips.npz"))
-    R, root, base, tip = data["R"], data["root"], data["base"], data["tip"]
-    slots = [str(s) for s in data["slots"]]
-    frames = len(R)
-    pivots = {name: Vector(pv) for name, pv in zip(slots, data["pivots"])}
+    frames = load_clips(args.clips)
+    pivots = avg_pivots()
 
     # ---------------------------------------------------------------- armature
     arm_data = bpy.data.armatures.new("combat_rig")
@@ -50,9 +92,7 @@ def main():
     bpy.context.view_layer.objects.active = arm_obj
     bpy.ops.object.mode_set(mode="EDIT")
     bones = {}
-    for name, parent, _ in rig.PARTS:
-        if name not in pivots:
-            continue
+    for name, parent in PARTS:
         b = arm_data.edit_bones.new(name)
         head = to_bl(pivots[name])
         b.head = head
@@ -64,25 +104,24 @@ def main():
     bpy.ops.object.mode_set(mode="OBJECT")
 
     # ---------------------------------------------------------------- pose keys
-    scene = bpy.context.scene
-    scene.render.fps = 60
-    for fi in range(frames):
-        for si, name in enumerate(slots):
-            if name not in bones:
+    for fi, frame in enumerate(frames):
+        for name, _ in PARTS:
+            if name not in frame:
                 continue
             pb = arm_obj.pose.bones[name]
             pv = to_bl(pivots[name])
-            r = Matrix(R[fi, si].tolist()).to_4x4()  # character space
-            r_bl = P @ r @ P                          # blender space (conjugated)
+            r = Matrix((frame[name][0], frame[name][1], frame[name][2])).to_4x4()
+            r_bl = P @ r @ P  # blender space (conjugated)
             pb.matrix = Matrix.Translation(pv) @ r_bl @ Matrix.Translation(-pv)
             pb.keyframe_insert("rotation_quaternion", frame=fi + 1)
             pb.keyframe_insert("location", frame=fi + 1)
         bpy.context.view_layer.update()
 
     # ---------------------------------------------------------------- blade
+    import math
     mesh = bpy.data.meshes.new("blade")
     L, r = 1.06, .035
-    ring = [(np.cos(a) * r, np.sin(a) * r, 0) for a in np.linspace(0, 2 * np.pi, 9)][:8]
+    ring = [(math.cos(2 * math.pi * i / 8) * r, math.sin(2 * math.pi * i / 8) * r) for i in range(8)]
     verts = [(-0.086, 0, 0)] + [(x, y, 0) for x, y in ring] + \
             [(-0.086, L, 0)] + [(x, y, L) for x, y in ring]
     faces = [[0, 1 + i, 1 + (i + 1) % 8] for i in range(8)]
@@ -92,16 +131,13 @@ def main():
     blade = bpy.data.objects.new("blade", mesh)
     bpy.context.collection.objects.link(blade)
 
-    def align_z(d):
-        d = d.normalized()
-        q = Vector((0, 0, 1)).rotation_difference(d)
-        return q.to_matrix().to_4x4()
-
-    for fi in range(frames):
-        b = to_bl(base[fi])
-        t = to_bl(tip[fi])
+    for fi, frame in enumerate(frames):
+        b = to_bl(frame["base"])
+        t = to_bl(frame["tip"])
         d = t - b
-        blade.matrix_world = Matrix.Translation(b) @ align_z(d) @ Matrix.Diagonal((1, 1, max(d.length, 1e-5), 1))
+        q = Vector((0, 0, 1)).rotation_difference(d.normalized() if d.length > 1e-5 else Vector((0, 0, 1)))
+        blade.matrix_world = Matrix.Translation(b) @ q.to_matrix().to_4x4() @ \
+            Matrix.Diagonal((1, 1, max(d.length, 1e-5), 1))
         blade.keyframe_insert("location", frame=fi + 1)
         blade.keyframe_insert("rotation_quaternion", frame=fi + 1)
         blade.keyframe_insert("scale", frame=fi + 1)

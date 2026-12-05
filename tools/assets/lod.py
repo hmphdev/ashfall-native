@@ -72,6 +72,10 @@ def _body(mesh):
 # extra LOD budget for surfaces that fall apart when collapsed: Seed-san's hair is spiky cards and its
 # tunic several thin shells, while smooth skin (mostly under the clothes anyway) gives little back
 WEIGHT = {"seed_hair": 3.5, "seed_skin": 0.7}
+# layers never decimated in LOD1: the tail's fur is the character's signature silhouette, and its shingled
+# tufts are exactly the thin seam-heavy geometry quadric collapse smooths back into a pipe (LOD2, beyond
+# the 18 m static-tail distance, still decimates - there the detail is sub-pixel anyway)
+KEEP_FULL = {"fur"}
 
 
 def _weight(lname):
@@ -81,11 +85,13 @@ def _weight(lname):
 def shared(body, name, share, full, vp):
     """One decimation ratio for every part above KEEP triangles, lowered until the whole mesh fits
     share * full (quadric collapse stops short of the target on small, seam-heavy parts, so the first
-    guess can miss)."""
+    guess can miss). Parts on a KEEP_FULL layer are left intact and their triangles come out of the
+    budget, so the rest loses nothing extra."""
     tris = np.array([len(i) // 3 for _, i in body.parts], float)
-    want = share * full
+    intact = np.array([body.layers[v["layer"][0]] in KEEP_FULL for v, _ in body.parts])
+    want = share * full - tris[intact].sum()
     keep, floor = KEEP, 4
-    big = tris > keep
+    big = (tris > keep) & ~intact
     # budget per part ~ sqrt(triangles): the big smooth surfaces (hair, skin) take most of the cut, thin
     # garment shells (a skirt, shorts) keep enough to stay closed over what is under them
     root = np.sqrt(np.maximum(tris, 1)) * np.array([_weight(body.layers[v["layer"][0]]) for v, _ in body.parts])

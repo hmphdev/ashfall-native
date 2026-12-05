@@ -389,6 +389,18 @@ def write_npz(frames, path):
                         slots=np.array(SLOTS), pivots=np.array([PIVOT[n] for n in SLOTS]),
                         segments=np.array([WINDUP, ACTIVE_AT, RECOVERY_AT, FRAMES]))
     print(f"wrote {path}")
+    # plain-text twin for numpy-free consumers (Blender's bundled python has no numpy)
+    txt = os.path.splitext(path)[0] + ".txt"
+    with open(txt, "w") as fh:
+        fh.write(f"N {FRAMES}\n")
+        for f in range(FRAMES):
+            R_local, root, base, tip, _ = frames[f]
+            fh.write(f"R {root[0]:.6f} {root[1]:.6f} {root[2]:.6f}\n")
+            for n in SLOTS:
+                Rm = R_local[n]
+                fh.write("S " + n + " " + " ".join(f"{Rm[r][c]:.6f}" for r in range(3) for c in range(3)) + "\n")
+            fh.write("B " + " ".join(f"{v:.6f}" for v in (*base, *tip)) + "\n")
+    print(f"wrote {txt}")
 
 def report(frames):
     print("\n-- blade diagnostics (character space) --")
