@@ -3324,6 +3324,26 @@ FrameParams Engine::frameParams() {
                 h.z = lerpf(h.z, target, 1 - std::exp(-2.5f * pdt));
             }
             // a playing clip is authored in swing space: face the committed cut, not the drift yaw
+            // Baked attack clip (tools/assets/combat_anim.py): while a clipped strike plays, the
+            // rig locs, the root lunge and the blade all come from the bake; the procedural
+            // DuelPose keeps running underneath for the blend in and out.
+            CombatClipFrame clip;
+            int clipPhase = -1;
+            float clipW = 0.f;
+            if (dueling) {
+                const auto& cb = agIt->second.combat;
+                clipPhase = cb.current_state == CombatState::WindingUp ? 0
+                          : cb.current_state == CombatState::Active    ? 1
+                          : cb.current_state == CombatState::Recovery  ? 2 : -1;
+                if (clipPhase >= 0 && combatClipFrame(cb.strike, clipPhase, cb.frame, clip)) {
+                    const auto& spec = attackFrames(cb.strike);
+                    clipW = clipPhase == 0 ? smoothstep(0.f, 3.f, float(cb.frame))
+                          : clipPhase == 1 ? 1.f
+                                           : smoothstep(0.f, 3.f, float(spec.recovery - 1 - cb.frame));
+                } else {
+                    clipPhase = -1;
+                }
+            }
             const float bodyYaw = dueling && clipPhase >= 0
                                       ? lerpAngle(p.yaw, combatFacing(agIt->second.combat), clipW)
                                       : p.yaw + (dueling ? 0.f : h.z);
@@ -3358,26 +3378,6 @@ FrameParams Engine::frameParams() {
             o.index = (int)i;
             const DuelPose fight = dueling ? duelPose(agIt->second.combat) : DuelPose{};
             float pelvisY = walkLift, roll = walkRoll;
-            // Baked attack clip (tools/assets/combat_anim.py): while a clipped strike plays, the
-            // rig locs, the root lunge and the blade all come from the bake; the procedural
-            // DuelPose keeps running underneath for the blend in and out.
-            CombatClipFrame clip;
-            int clipPhase = -1;
-            float clipW = 0.f;
-            if (dueling) {
-                const auto& cb = agIt->second.combat;
-                clipPhase = cb.current_state == CombatState::WindingUp ? 0
-                          : cb.current_state == CombatState::Active    ? 1
-                          : cb.current_state == CombatState::Recovery  ? 2 : -1;
-                if (clipPhase >= 0 && combatClipFrame(cb.strike, clipPhase, cb.frame, clip)) {
-                    const auto& spec = attackFrames(cb.strike);
-                    clipW = clipPhase == 0 ? smoothstep(0.f, 3.f, float(cb.frame))
-                          : clipPhase == 1 ? 1.f
-                                           : smoothstep(0.f, 3.f, float(spec.recovery - 1 - cb.frame));
-                } else {
-                    clipPhase = -1;
-                }
-            }
             if (dueling) {
                 const float age = t - agIt->second.recoilAt;
                 const float recoil = smoothstep(0.f, .045f, age) * (1.f - smoothstep(.045f, .24f, age));

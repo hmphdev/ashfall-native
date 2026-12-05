@@ -74,13 +74,16 @@ def main():
     keyframes = [0, 4, 8, 12, 14, 15, 16, 17, 18, 19, 22, 26, 31, frames - 1]
 
     gen = Generator()
+    built = {}
+    for n in names:  # build each character once; pose_items copies per frame
+        built[n] = gen.build(n, RECIPES[n])
     rows = []
     labels = []
     for f in keyframes:
         state = "windup" if f < seg[1] else ("active" if f < seg[2] else "recovery")
         chars = []
         for n in names:
-            mesh, layers, items = gen.build(n, RECIPES[n])
+            mesh, layers, items = built[n]
             rg = mesh.rig
             name_to_idx = {nm: i for i, (nm, _) in enumerate(rg["parts"])}
             local = {}
@@ -99,7 +102,7 @@ def main():
     for r, (row, label) in enumerate(zip(rows, labels)):
         p = f"{HERE}/_tmp_row.png"
         eye = (1.7, 1.15, 3.4) if r % 2 == 0 else (-1.9, 1.25, 3.2)
-        render(row[0], p, tile_w * len(names), tile_h, cam_eye=eye, cam_tgt=(0, 1.0, .15), fov=34)
+        render(row, p, tile_w * len(names), tile_h, cam_eye=eye, cam_tgt=(0, 1.0, .15), fov=34)
         im = Image.open(p)
         sheet.paste(im, (0, r * tile_h))
         dr = ImageDraw.Draw(sheet)
