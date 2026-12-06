@@ -93,14 +93,19 @@ fun StatsChip(fps: Int, quality: String, hint: String, hintVisible: Boolean, not
 }
 
 @Composable
-fun CombatHud(status: Int, health: () -> Float, posture: () -> Float, stamina: () -> Float, modifier: Modifier = Modifier) {
+fun CombatHud(status: Int, swordEquip: Int, health: () -> Float, posture: () -> Float,
+              stamina: () -> Float, modifier: Modifier = Modifier) {
     if (status == NativeEngine.COMBAT_NONE) return
     val prompt = when (status) {
-        NativeEngine.COMBAT_DUEL -> "Hold GUARD to block"
+        NativeEngine.COMBAT_DUEL -> if (swordEquip == NativeEngine.SWORD_DRAWN) "Hold GUARD to block"
+            else if (swordEquip == NativeEngine.SWORD_SHEATHED) "Tap DRAW to ready your blade"
+            else null
         NativeEngine.COMBAT_LOCK -> "Blade lock — tap BLADE fast"
         NativeEngine.COMBAT_DOWNED -> "Downed — respawning…"
         NativeEngine.COMBAT_PERILOUS -> "Perilous attack — DODGE now"
-        NativeEngine.COMBAT_DEATHBLOW -> "Deathblow — tap BLADE"
+        NativeEngine.COMBAT_DEATHBLOW -> if (swordEquip == NativeEngine.SWORD_DRAWN) "Deathblow — tap BLADE"
+            else if (swordEquip == NativeEngine.SWORD_SHEATHED) "Tap DRAW to ready your blade"
+            else null
         else -> null
     }
     Column(

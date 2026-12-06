@@ -61,6 +61,8 @@ ASH_JNI(void, setDialogueOpen)(JNIEnv*, jclass, jboolean open) { engine()->setDi
 ASH_JNI(void, setSprint)(JNIEnv*, jclass, jboolean on) { engine()->setSprint(on == JNI_TRUE); }
 ASH_JNI(void, combatAttack)(JNIEnv*, jclass) { engine()->combatAttack(); }
 ASH_JNI(void, combatDodge)(JNIEnv*, jclass) { engine()->combatDodge(); }
+ASH_JNI(void, toggleSword)(JNIEnv*, jclass) { engine()->toggleSword(); }
+ASH_JNI(jint, swordEquip)(JNIEnv*, jclass) { return engine()->swordEquip(); }
 ASH_JNI(void, setCombatBlock)(JNIEnv*, jclass, jboolean on) { engine()->setCombatBlock(on == JNI_TRUE); }
 ASH_JNI(jfloat, combatHealth)(JNIEnv*, jclass) { return engine()->combatHealth(); }
 ASH_JNI(jfloat, combatPosture)(JNIEnv*, jclass) { return engine()->combatPosture(); }

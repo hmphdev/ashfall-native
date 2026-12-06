@@ -214,6 +214,26 @@ MeshBuilder makeSword() {
     return mesh;
 }
 
+// Same sword-local profile, with an open throat at y=0. The steel can slide through it.
+MeshBuilder makeScabbard() {
+    MeshBuilder mesh;
+    Material leather, brass;
+    leather.color = 0x353039;
+    brass.color = 0x8d6037; brass.metalness = .55f;
+    auto walls = [&](float start, float end, float trim, const Material& mat) {
+        const float h = end - start, y = (start + end) * .5f;
+        for (float side : {-1.f, 1.f}) {
+            mesh.add(geoBox(.13f + trim * 2, h, .012f + trim), Mat4::translation({0, y, side * (.025f + trim * .5f)}), mat);
+            mesh.add(geoBox(.012f + trim, h, .038f + trim * 2), Mat4::translation({side * (.059f + trim * .5f), y, 0}), mat);
+        }
+    };
+    walls(0, 1.015f, 0, leather);
+    walls(-.008f, .044f, .004f, brass);
+    walls(.94f, 1.018f, .004f, brass);
+    mesh.add(geoBox(.13f, .018f, .062f), Mat4::translation({0, 1.018f, 0}), brass);
+    return mesh;
+}
+
 // Sword-local: +Y points to the tip, +Z faces the wielder in the upright pose.
 constexpr Vec3 kWrist{.038f, -.115f, .064f};
 
@@ -535,11 +555,12 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     swordProg_.exposure = U("uExposure"); swordProg_.grade = U("uGrade"); swordProg_.invRes = U("uInvRes");
     p = combatMark_.id;
     combatMark_.anchor = U("uAnchor"); combatMark_.sizes = U("uSizes"); combatMark_.cue = U("uCue");
-    MeshBuilder sword = makeSword();
-    bareSwordCount_ = static_cast<GLsizei>(sword.idx.size());
-    addSwordHand(sword);  // appended range is first-person only
-    sword_ = uploadMesh(sword);
+    sword_ = uploadMesh(makeSword());
+    MeshBuilder hand;
+    addSwordHand(hand);
+    swordHand_ = uploadMesh(hand);
     swordSleeve_ = uploadMesh(makeSwordSleeve());
+    scabbard_ = uploadMesh(makeScabbard());
 
     {
         MeshBuilder dome;
@@ -1369,26 +1390,40 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
     const float len = length(span);
     if (len < 1e-4f) return;
     Vec3 base = blade.base;
-    Mat4 rotation, sleeveModel;
+    Mat4 rotation, sleeveModel[2], scabbardModel;
+    const bool held = player && f.playerDraw > 0.f;
+    const float settle = smoothstep(.60f, 1.f, f.playerDraw);
+    const Mat4 leftHand = Mat4::translation({0, -.13f, 0}) * Mat4::scale({-1, 1, 1});
     if (player) {
         const ViewModelSpan vm = viewModelMap(f, blade);
-        base = vm.base;
         const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
-        Mat4 toWorld = Mat4::identity();
+        Mat4 toWorld = Mat4::translation(f.camPos);
         toWorld.m[0] = f.camRight.x; toWorld.m[1] = f.camRight.y; toWorld.m[2] = f.camRight.z;
         toWorld.m[4] = f.camUp.x; toWorld.m[5] = f.camUp.y; toWorld.m[6] = f.camUp.z;
         toWorld.m[8] = back.x; toWorld.m[9] = back.y; toWorld.m[10] = back.z;
-        const Mat4 grip = Mat4::alignY(vm.axis);
+        // Left-hip scabbard. First slide straight through its throat, then turn into guard.
+        // Sheathing plays the same path backwards, never turning the blade inside the case.
+        const Vec3 mouth{-.63f / f.proj.m[0], -.63f / f.proj.m[5], -.95f};
+        const Vec3 sheathAxis = normalize(Vec3{-.65f, -.69f, -.31f});
+        scabbardModel = toWorld * Mat4::translation(mouth) * Mat4::alignY(sheathAxis) * Mat4::scale({1, len, 1});
+        const Vec3 extracted = mouth - sheathAxis * ((len + .05f) * smoothstep(0.f, .60f, f.playerDraw));
+        const Vec3 guard{vm.side, vm.low, -vm.depth};
+        Vec3 swordBase = lerp(extracted, guard, settle);
+        // While turning, stay out in front of the camera even if the hilt has been pulled close.
+        swordBase.z -= .40f * 4.f * settle * (1.f - settle);
+        const Mat4 grip = Mat4::alignY(lerp(sheathAxis, normalize(vm.axis), settle));
         rotation = toWorld * grip;
-        // Solve the cuff in view space: the wrist rides the hilt, but the elbow stays just
-        // below frame on the right, not on the sword's axis during a horizontal cut.
-        const Vec3 wrist = Vec3{vm.side, vm.low, -vm.depth} + grip.dir({kWrist.x, kWrist.y * len, kWrist.z});
-        const float elbowDepth = .68f * vm.depth;
-        const Vec3 elbow{std::min(.85f, .90f * elbowDepth / f.proj.m[0]),
-                         -1.28f * elbowDepth / f.proj.m[5], -elbowDepth};
-        const Vec3 arm = elbow - wrist;
-        sleeveModel = Mat4::translation(f.camPos) * toWorld * Mat4::translation(wrist) *
-                      Mat4::alignY(arm) * Mat4::scale({1, length(arm), 1});
+        base = f.camPos + toWorld.dir(swordBase);
+        for (int i = 0; held && i < 2; ++i) {
+            Vec3 socket = i == 0 ? kWrist : leftHand.point(kWrist);
+            socket.y *= len;
+            const Vec3 wrist = swordBase + grip.dir(socket);
+            const float depth = std::max(.35f, -.68f * swordBase.z);
+            const Vec3 elbow{(i == 0 ? 1.f : -1.f) * std::min(.85f, .90f * depth / f.proj.m[0]),
+                             -1.28f * depth / f.proj.m[5], -depth};
+            const Vec3 arm = elbow - wrist;
+            sleeveModel[i] = toWorld * Mat4::translation(wrist) * Mat4::alignY(arm) * Mat4::scale({1, length(arm), 1});
+        }
     } else {
         const float r = std::max(.19f * len, blade.radius);  // include the hilt beyond the base
         if (!visible({std::min(base.x, blade.tip.x) - r, std::min(base.y, blade.tip.y) - r, std::min(base.z, blade.tip.z) - r},
@@ -1420,8 +1455,18 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
         ++draws_;
         tris_ += count / 3;
     };
-    drawPart(sword_, player ? sword_.count : bareSwordCount_, model);
-    if (player) drawPart(swordSleeve_, swordSleeve_.count, sleeveModel);
+    if (player) drawPart(scabbard_, scabbard_.count, scabbardModel);
+    drawPart(sword_, sword_.count, model);
+    if (held) {
+        drawPart(swordHand_, swordHand_.count, model);
+        drawPart(swordSleeve_, swordSleeve_.count, sleeveModel[0]);
+        if (settle > .45f) {
+            glFrontFace(GL_CW);  // the mirrored hand reverses triangle winding
+            drawPart(swordHand_, swordHand_.count, model * leftHand);
+            glFrontFace(GL_CCW);
+            drawPart(swordSleeve_, swordSleeve_.count, sleeveModel[1]);
+        }
+    }
 }
 
 // ---------------------------------------------------------------- slash echo
@@ -1938,7 +1983,7 @@ void Renderer::render(const FrameParams& f) {
         glEnable(GL_CULL_FACE);
         glDepthRangef(0.f, .03f);
         glDepthMask(GL_TRUE);
-        drawSlashEcho(f, viewProj, f.playerEcho, true);
+        if (f.playerDraw == 1.f) drawSlashEcho(f, viewProj, f.playerEcho, true);
         glDisable(GL_BLEND);
         glDepthMask(GL_TRUE);
         drawSword(f, viewProj, f.playerBlade, true);

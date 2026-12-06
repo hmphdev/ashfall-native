@@ -6,6 +6,24 @@ namespace ash {
 // One combat frame is 1/60 s independent of the display rate.
 inline constexpr float kCombatTick = 1.f / 60.f;
 enum class CombatState : uint8_t { Idle, WindingUp, Active, Recovery, Blocking, Parrying, Staggered, Dead, Dodging, BladeLock };
+// Player equipment, separate from the combat state and attack timings.
+enum class SwordEquip : uint8_t { Sheathed, Drawing, Drawn, Sheathing };
+struct SwordCarry {
+    static constexpr int kTravelTicks = 27;
+    SwordEquip state = SwordEquip::Sheathed;
+    int ticks = 0;
+
+    void advance(bool toggle, bool canToggle) {
+        if (toggle && canToggle) {
+            if (state == SwordEquip::Sheathed) state = SwordEquip::Drawing;
+            else if (state == SwordEquip::Drawn) state = SwordEquip::Sheathing;
+        }
+        if (state == SwordEquip::Drawing && ++ticks == kTravelTicks) state = SwordEquip::Drawn;
+        if (state == SwordEquip::Sheathing && --ticks == 0) state = SwordEquip::Sheathed;
+    }
+    bool ready() const { return state == SwordEquip::Drawn; }
+    float progress() const { return static_cast<float>(ticks) / kTravelTicks; }
+};
 enum class Strike : uint8_t { Light, Heavy, Perilous };
 enum class CombatCue : uint8_t { None, Hit, Guard, Deflect, Break, Deathblow, Clash, Escape };
 struct Capsule { Vec3 base{}, tip{}; float radius = 0.f; };

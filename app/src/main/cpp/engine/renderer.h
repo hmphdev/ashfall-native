@@ -131,6 +131,7 @@ struct FrameParams {
     std::vector<PersonPose> people;
     // One duel. World-space base-to-tip spans from swordPose(); radius 0 hides a blade.
     Capsule playerBlade{}, enemyBlade{};
+    float playerDraw = -1.f;  // -1 hides the equipment, 0 seated in the scabbard, 1 ready
     // slash echoes: the recent blade spans of a live swing, newest first (world space; the
     // player's are pulled through the first-person viewmodel mapping when drawn). Age counts
     // down from 10 ticks; 0 marks an empty slot. Radius 0 hides an echo.
@@ -308,8 +309,7 @@ private:
     // Cells are stored in world-grid order; the colour passes sort this per draw so early-Z sees
     // near surfaces first instead of shading every building behind them.
     std::vector<std::pair<float, const World::Cell*>> cellOrder_;
-    Batch ember_, flames_[3], skyDome_, sword_, swordSleeve_;
-    GLsizei bareSwordCount_ = 0;  // index count before the first-person hand
+    Batch ember_, flames_[3], skyDome_, sword_, swordHand_, swordSleeve_, scabbard_;
     Batch tails_;  // streamed every frame
     size_t tailVCap_ = 0, tailICap_ = 0;
     void streamTails(const FrameParams& f);

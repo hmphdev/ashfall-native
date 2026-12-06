@@ -3016,7 +3016,9 @@ FrameParams Engine::frameParams() {
     f.camPos = camPos_;
     f.camRight = {f.view.m[0], f.view.m[4], f.view.m[8]};
     f.camUp = {f.view.m[1], f.view.m[5], f.view.m[9]};
-    if (drawSword_ > 0.f && playerCombat_.current_state != CombatState::Dead && !riding_) {
+    if (playerCombat_.current_state != CombatState::Dead && !riding_ &&
+        probe_.waterDepth(player_.x, player_.z) < .65f) {
+        f.playerDraw = swordCarry_.progress();
         Combatant visual = playerCombat_;
         visual.feet = {player_.x, camPos_.y - kEye, player_.z};
         visual.yaw = player_.yaw;

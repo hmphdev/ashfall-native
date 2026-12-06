@@ -51,6 +51,8 @@ public:
     float stamina() const { return staminaOut_.load(); }  // 0..1, negative while winded
     void combatAttack() { combatButtons_.fetch_or(1); }
     void combatDodge() { combatButtons_.fetch_or(2); }
+    void toggleSword() { combatButtons_.fetch_or(8); }
+    int swordEquip() const { return static_cast<int>(swordEquipOut_.load()); }
     void setCombatBlock(bool on) {
         if (combatBlock_.exchange(on) != on && on) combatButtons_.fetch_or(4);
     }
@@ -292,8 +294,10 @@ private:
     std::atomic<bool> combatBlock_{false};
     std::atomic<float> combatHealthOut_{1.f}, combatPostureOut_{0.f};
     std::atomic<int> combatStatusOut_{0};
+    SwordCarry swordCarry_;
+    std::atomic<SwordEquip> swordEquipOut_{SwordEquip::Sheathed};
     std::string duelKey_;
-    float combatAcc_ = 0, combatScan_ = 0, drawSword_ = 0, respawnIn_ = 0, combatKick_ = 0;
+    float combatAcc_ = 0, combatScan_ = 0, respawnIn_ = 0, combatKick_ = 0;
     float combatShakePhase_ = 0;  // real-time phase for the steel-ring wobble (time_ freezes in hitstop)
     int hitstopFrames_ = 0;
     struct CombatSpark { Vec3 pos{}, vel{}; float life = 0, maxLife = 1; uint32_t color = 0; };

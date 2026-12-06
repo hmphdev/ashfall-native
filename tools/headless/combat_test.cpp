@@ -65,6 +65,29 @@ void beforeContact(Combatant& f, Strike strike = Strike::Light) {
     CHECK(f.current_state == State::Active && f.frame == spec.active / 2 - 1);
 }
 
+void swordEquipTiming() {
+    SwordCarry carry;
+    CHECK(carry.state == SwordEquip::Sheathed && !carry.ready() && near(carry.progress(), 0.f));
+    carry.advance(true, false);  // not allowed to toggle mid-attack
+    CHECK(carry.state == SwordEquip::Sheathed);
+    carry.advance(true, true);
+    for (int i = 1; i < SwordCarry::kTravelTicks; ++i) {
+        CHECK(carry.state == SwordEquip::Drawing && !carry.ready());
+        CHECK(near(carry.progress(), float(i) / SwordCarry::kTravelTicks));
+        carry.advance(true, true);  // extra taps don't interrupt the draw
+    }
+    CHECK(carry.state == SwordEquip::Drawn && carry.ready() && near(carry.progress(), 1.f));
+    carry.advance(true, false);
+    CHECK(carry.ready());
+    carry.advance(true, true);
+    for (int i = SwordCarry::kTravelTicks - 1; i > 0; --i) {
+        CHECK(carry.state == SwordEquip::Sheathing && !carry.ready());
+        CHECK(near(carry.progress(), float(i) / SwordCarry::kTravelTicks));
+        carry.advance(false, true);
+    }
+    CHECK(carry.state == SwordEquip::Sheathed && !carry.ready() && near(carry.progress(), 0.f));
+}
+
 void attackTiming() {
     for (Strike strike : {Strike::Light, Strike::Heavy, Strike::Perilous}) {
         Combatant fighter;
@@ -512,6 +535,7 @@ void bakedClip() {
 }  // namespace
 
 int main() {
+    swordEquipTiming();
     attackTiming();
     animationClips();
     deflectAndGuard();

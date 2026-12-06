@@ -55,6 +55,12 @@ object NativeEngine {
     @JvmStatic external fun setSprint(on: Boolean)
     @JvmStatic external fun combatAttack()
     @JvmStatic external fun combatDodge()
+    @JvmStatic external fun toggleSword()
+    const val SWORD_SHEATHED = 0
+    const val SWORD_DRAWING = 1
+    const val SWORD_DRAWN = 2
+    const val SWORD_SHEATHING = 3
+    @JvmStatic external fun swordEquip(): Int
     @JvmStatic external fun setCombatBlock(on: Boolean)
     /** Player health and posture, each 0..1. */
     @JvmStatic external fun combatHealth(): Float

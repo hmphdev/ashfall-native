@@ -13,6 +13,7 @@ class KeyboardInput {
         data class Choose(val index: Int) : Action
         data object Menu : Action
         data object Blade : Action
+        data object ToggleSword : Action
         data object Dodge : Action
         data class Guard(val held: Boolean) : Action
     }
@@ -60,6 +61,7 @@ class KeyboardInput {
             KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> onAction?.invoke(Action.Close)
             KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_M -> onAction?.invoke(Action.Menu)
             KeyEvent.KEYCODE_J, KeyEvent.KEYCODE_BUTTON_X -> onAction?.invoke(Action.Blade)
+            KeyEvent.KEYCODE_R, KeyEvent.KEYCODE_BUTTON_SELECT -> onAction?.invoke(Action.ToggleSword)
             KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_BUTTON_Y -> onAction?.invoke(Action.Dodge)
             in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_9 -> onAction?.invoke(Action.Choose(code - KeyEvent.KEYCODE_1))
             else -> return false
@@ -98,7 +100,10 @@ class KeyboardInput {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
         )
         val GUARD_KEYS = setOf(KeyEvent.KEYCODE_K, KeyEvent.KEYCODE_BUTTON_R1)
-        val COMBAT_ACTION_KEYS = setOf(KeyEvent.KEYCODE_J, KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_BUTTON_Y)
+        val COMBAT_ACTION_KEYS = setOf(
+            KeyEvent.KEYCODE_J, KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_BUTTON_Y,
+            KeyEvent.KEYCODE_R, KeyEvent.KEYCODE_BUTTON_SELECT,
+        )
         val ACTION_KEYS = setOf(
             KeyEvent.KEYCODE_E, KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B,
             KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_M,

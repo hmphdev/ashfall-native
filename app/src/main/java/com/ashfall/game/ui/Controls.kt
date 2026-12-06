@@ -169,15 +169,25 @@ fun CombatButtons(
     onBlade: () -> Unit,
     onGuard: (Boolean) -> Unit,
     onDodge: () -> Unit,
+    swordEquip: Int,
+    onToggleSword: () -> Unit,
     modifier: Modifier = Modifier,
     before: @Composable () -> Unit = {},
 ) {
     val guardNow by rememberUpdatedState(onGuard)
     var guarding by remember { mutableStateOf(false) }
+    val armed = swordEquip == NativeEngine.SWORD_DRAWN
+    val toggleLabel = when (swordEquip) {
+        NativeEngine.SWORD_DRAWN -> "SHEATH"
+        NativeEngine.SWORD_DRAWING -> "DRAWING"
+        NativeEngine.SWORD_SHEATHING -> "STOWING"
+        else -> "DRAW"
+    }
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         before()
+        CombatTapButton(toggleLabel, onToggleSword, enabled = armed || swordEquip == NativeEngine.SWORD_SHEATHED)
         CombatTapButton("DODGE", onDodge)
-        CombatButton("GUARD", guarding, Modifier.pointerInput(Unit) {
+        val guardInput = if (!armed) Modifier else Modifier.pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 down.consume()
@@ -196,22 +206,23 @@ fun CombatButtons(
                     guardNow(false)
                 }
             }
-        })
-        CombatTapButton("BLADE", onBlade)
+        }
+        CombatButton("GUARD", armed && guarding, guardInput, enabled = armed)
+        CombatTapButton("BLADE", onBlade, enabled = armed)
     }
 }
 
 @Composable
-private fun CombatTapButton(label: String, onTap: () -> Unit) {
+private fun CombatTapButton(label: String, onTap: () -> Unit, enabled: Boolean = true) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     CombatButton(label, pressed, Modifier.clickable(
-        interactionSource = interaction, indication = null, role = Role.Button, onClick = onTap,
-    ))
+        interactionSource = interaction, indication = null, role = Role.Button, onClick = onTap, enabled = enabled,
+    ), enabled)
 }
 
 @Composable
-private fun CombatButton(label: String, pressed: Boolean, input: Modifier) {
+private fun CombatButton(label: String, pressed: Boolean, input: Modifier, enabled: Boolean) {
     Box(
         Modifier.size(56.dp).clip(Ash.pill)
             .background(if (pressed) Ash.Accent else Ash.Glass)
@@ -219,6 +230,7 @@ private fun CombatButton(label: String, pressed: Boolean, input: Modifier) {
             .then(input),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(label, style = Ash.button.copy(color = if (pressed) Ash.Ink else Ash.Paper, fontSize = 10.sp))
+        val color = if (pressed) Ash.Ink else Ash.Paper.copy(alpha = if (enabled) 1f else .44f)
+        BasicText(label, style = Ash.button.copy(color = color, fontSize = 10.sp))
     }
 }

@@ -59,9 +59,10 @@ void Engine::resetCombat(bool restoreHealth) {
     else cancelCombat(playerCombat_);
     duelKey_.clear();
     hitstopFrames_ = 0;
-    drawSword_ = 0;
     combatScan_ = restoreHealth ? 0.f : .4f;
     if (restoreHealth) {
+        swordCarry_ = {};
+        swordEquipOut_.store(swordCarry_.state);
         respawnIn_ = combatKick_ = combatAcc_ = 0;
         staminaOut_.store(1.f);
         combatButtons_.store(0);
@@ -121,20 +122,28 @@ void Engine::updateCombat(float dt) {
             enemy->pathIndex = 0;
         }
     }
+    const bool bladeWasReady = swordCarry_.ready();
+    if (enabled) {
+        const auto oldEquip = swordCarry_.state;
+        const auto stance = playerCombat_.current_state;
+        swordCarry_.advance((buttons & 8) != 0, stance == S::Idle || stance == S::Blocking);
+        if (swordCarry_.state != oldEquip) swordEquipOut_.store(swordCarry_.state);
+    }
     CombatInput in;
     if (enabled) {
-        in.attack = (buttons & 1) != 0;
+        // A tap on the last draw tick is still a tap while drawing, not a buffered attack.
+        const bool armed = bladeWasReady && swordCarry_.ready();
+        if (!armed) playerCombat_.attackBuffer = 0;
+        in.attack = armed && (buttons & 1) != 0;
         in.dodge = (buttons & 2) != 0;
-        in.blockPressed = (buttons & 4) != 0;
-        in.block = combatBlock_.load();
+        in.blockPressed = armed && (buttons & 4) != 0;
+        in.block = armed && combatBlock_.load();
         if (in.dodge) {
             const float sy = std::sin(player_.yaw), cy = std::cos(player_.yaw);
             in.dodgeDirection = Vec3{cy, 0, -sy} * moveX_.load() + Vec3{-sy, 0, -cy} * moveY_.load();
         }
     } else if (playerCombat_.current_state != S::Idle) cancelCombat(playerCombat_);
     advanceCombat(playerCombat_, in);
-    if (enemy || in.attack || in.block || in.blockPressed || in.dodge) drawSword_ = 1.4f;
-    else drawSword_ = std::max(0.f, drawSword_ - dt);
 
     if (enemy) {
         const Vec3 delta = feet - enemy->pos;

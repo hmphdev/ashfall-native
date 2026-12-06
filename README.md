@@ -39,7 +39,8 @@ The APK is written to `app/build/outputs/apk/release/app-release.apk`. It is deb
 
 Find mercenaries at ruins. Only one engages at a time; townsfolk are not targets.
 
-- **Touch:** Blade, hold Guard, Dodge. **Keyboard:** J, K, Space. **Gamepad:** X, R1, Y.
+- **Touch:** Draw/Sheath, Blade, hold Guard, Dodge. **Keyboard:** R, J, K, Space. **Gamepad:** Select, X, R1, Y.
+- You start with the blade in its scabbard. Draw it before attacking or guarding; you can still dodge with it sheathed.
 - Hold Guard for a normal block. Press it just before impact to deflect. When the enemy's posture bar turns red, land a follow-up before they recover, for a deathblow.
 - Dodge the red warning. When blades lock, tap Blade faster than the opponent. Attacking and dodging share stamina with sprinting.
 - Mercenaries read your habits during the encounter. Cunning fighters bait your guard; gritty fighters lean on heavy swings; panicked fighters may drop their guard and run.

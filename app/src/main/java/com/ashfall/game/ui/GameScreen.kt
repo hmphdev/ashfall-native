@@ -121,6 +121,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     var renderScale by remember { mutableFloatStateOf(1f) }
     var stamina by remember { mutableFloatStateOf(1f) }
     var combatStatus by remember { mutableIntStateOf(NativeEngine.COMBAT_NONE) }
+    var swordEquip by remember { mutableIntStateOf(NativeEngine.SWORD_SHEATHED) }
     val combatHealth = remember { mutableFloatStateOf(1f) }
     val combatPosture = remember { mutableFloatStateOf(0f) }
     var clock by remember { mutableFloatStateOf(8f) }
@@ -170,7 +171,11 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     }
 
     fun blade() {
-        if (combatActionAllowed()) NativeEngine.combatAttack()
+        if (combatActionAllowed() && swordEquip == NativeEngine.SWORD_DRAWN) NativeEngine.combatAttack()
+    }
+
+    fun toggleSword() {
+        if (combatActionAllowed()) NativeEngine.toggleSword()
     }
 
     fun dodge() {
@@ -315,11 +320,12 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 if (f != flags) flags = f
                 val status = if (f and NativeEngine.FLAG_READY != 0) NativeEngine.combatStatus() else NativeEngine.COMBAT_NONE
                 combatStatus = status
+                swordEquip = if (f and NativeEngine.FLAG_READY != 0) NativeEngine.swordEquip() else NativeEngine.SWORD_SHEATHED
                 if (status != NativeEngine.COMBAT_NONE) {
                     combatHealth.floatValue = NativeEngine.combatHealth()
                     combatPosture.floatValue = NativeEngine.combatPosture()
                 }
-                if (!combatAllowed() || status == NativeEngine.COMBAT_DOWNED) releaseCombatGuard()
+                if (!combatAllowed() || status == NativeEngine.COMBAT_DOWNED || swordEquip != NativeEngine.SWORD_DRAWN) releaseCombatGuard()
                 val blocked = reportStep != null || talk.campaign == null || titleNow
                 val mx = if (blocked) 0f else (stick.x + keyboard.axisX()).coerceIn(-1f, 1f)
                 val my = if (blocked) 0f else (stick.y + keyboard.axisY()).coerceIn(-1f, 1f)
@@ -365,6 +371,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         keyboard.onAction = { action ->
             when (action) {
                 KeyboardInput.Action.Blade -> blade()
+                KeyboardInput.Action.ToggleSword -> toggleSword()
                 KeyboardInput.Action.Dodge -> dodge()
                 is KeyboardInput.Action.Guard -> combatInput.holdGuard(action.held && combatActionAllowed(), touch = false)
                 KeyboardInput.Action.Talk -> if (!showTitle) openTalk()
@@ -462,13 +469,15 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             BarkSubtitle(talk.bark, Modifier.align(Alignment.BottomCenter).padding(bottom = barkBottom))
 
             if (showCombatHud) CombatHud(
-                combatStatus, { combatHealth.floatValue }, { combatPosture.floatValue }, { stamina },
+                combatStatus, swordEquip, { combatHealth.floatValue }, { combatPosture.floatValue }, { stamina },
                 Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp),
             )
             if (showCombatButtons) CombatButtons(
                 onBlade = ::blade,
                 onGuard = { combatInput.holdGuard(it && combatActionAllowed(), touch = true) },
                 onDodge = ::dodge,
+                swordEquip = swordEquip,
+                onToggleSword = ::toggleSword,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 30.dp, bottom = 34.dp),
             ) {
                 if (combatStatus == NativeEngine.COMBAT_NONE) SprintButton(
