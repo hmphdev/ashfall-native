@@ -666,14 +666,23 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
             s.insert(s.find('\n') + 1, shaders::kGrassLib);
             return s;
         };
+        // the far blades compile the same source with GRASS_CHEAP: bladeLit drops the shadow tap,
+        // the two point lights and the full cel path (kGrassLib's #ifndef branch)
+        auto withCheapLib = [](const char* vs) {
+            std::string s = vs;
+            s.insert(s.find('\n') + 1, std::string("#define GRASS_CHEAP 1\n") + shaders::kGrassLib);
+            return s;
+        };
         gp_.id = linkProgram(withLib(shaders::kGrassVS),
                              std::string(shaders::kGrassFSHead) + shaders::kFinalize + shaders::kGrassFSBody);
+        gpFar_.id = linkProgram(withCheapLib(shaders::kGrassVS),
+                                std::string(shaders::kGrassFSHead) + shaders::kFinalize + shaders::kGrassFSBody);
         fstem_.id = linkProgram(withLib(shaders::kFlowerStemVS),
                                 std::string(shaders::kGrassFSHead) + shaders::kFinalize + shaders::kGrassFSBody);
         fhead_.id = linkProgram(withLib(shaders::kFlowerHeadVS),
                                 std::string(shaders::kFlowerHeadFSHead) + shaders::kFinalize +
                                     shaders::kFlowerHeadFSBody);
-        if (!gp_.id || !fstem_.id || !fhead_.id) return false;
+        if (!gp_.id || !gpFar_.id || !fstem_.id || !fhead_.id) return false;
         auto grassUniforms = [&](GrassProg& P) {
             GLuint p = P.id;
             auto U = [&](const char* n) { return glGetUniformLocation(p, n); };
@@ -693,13 +702,14 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
             P.exposure = U("uExposure"); P.grade = U("uGrade"); P.invRes = U("uInvRes");
         };
         grassUniforms(gp_);
+        grassUniforms(gpFar_);
         grassUniforms(fstem_);
         grassUniforms(fhead_);
 
         // Static geometry, all one Vertex layout (only aPos consumed). Seeds: Rng per layer with
         // the source's own numbers (11/23/37, grass.js seeds()), sized for the HIGH tier so lower
         // presets draw a prefix of a fixed field and the meadow never re-rolls.
-        constexpr int kNearCount = 40000, kFarCount = 60000, kFlowerCount = 12000;
+        constexpr int kNearCount = 60000, kFarCount = 180000, kFlowerCount = 12000;
         auto blade = [&](int segs) {
             std::vector<Vertex> v;
             std::vector<uint32_t> idx;
@@ -1307,7 +1317,7 @@ void Renderer::setGrassFrame(const GrassProg& p, const FrameParams& f, const Mat
 // and no batch to stream - only uniforms change per frame. Drawn where the old CPU ring drew; the
 // heads (transparent) come later, in drawGrassHeads.
 void Renderer::drawGrass(const FrameParams& f) {
-    if (!grassReady_ || !gp_.id) return;
+    if (!grassReady_ || !gp_.id || !gpFar_.id) return;
     if (f.debug & DBG_NO_FOLIAGE) return;
     const Mat4 viewProj = f.proj * f.view;
     // keep the shared units exactly as the lit pass leaves them (see the comment above)
@@ -1318,24 +1328,28 @@ void Renderer::drawGrass(const FrameParams& f) {
     glActiveTexture(GL_TEXTURE0);
     glDisable(GL_CULL_FACE);  // blades are seen from both sides
     struct Layer { Batch* b; float tile; Vec4 fade; Vec3 size; GLint taps; };
-    // near layer: 24 m tile, 3 segs. far: 96 m, 2 segs. Stems share the flowers' 72 m tile. uSize:
-    // x half-width (scaled by the quality's grassWide - the source's less()), y height, z how much
-    // wider with distance. The source's own height noise (aNoise in gH) is in the shader.
+    // near: 20 m tile, 3 segs, full bladeLit (shadows and lamp light are visible at the feet).
+    // far: 110 m, 2 segs, GRASS_CHEAP and taps off - the source's ring B shape, thin blades that
+    // widen hard with distance (z: how much wider) so far grass still reads at 1 px. Stems share
+    // the flowers' 72 m tile. uSize: x half-width (scaled by the quality's grassWide - the
+    // source's less()), y height, z widening. The source's height noise (aNoise in gH) is in the
+    // shader.
     const Layer layers[3] = {
-        {&grassNear_, 24.f, {8.f, 14.f, 5.f, -100.f}, {0.020f * quality_.grassWide, 0.42f, 0.014f}, quality_.shadowTaps},
-        {&grassFar_, 96.f, {24.f, 46.f, 12.f, 8.f}, {0.035f * quality_.grassWide, 0.50f, 0.025f}, 0},
+        {&grassNear_, 20.f, {8.f, 14.f, 5.f, -100.f}, {0.013f * quality_.grassWide, 0.42f, 0.012f}, quality_.shadowTaps},
+        {&grassFar_, 110.f, {26.f, 56.f, 14.f, 10.f}, {0.030f * quality_.grassWide, 0.48f, 0.030f}, 0},
         {&flowerStems_, 72.f, {22.f, 34.f, 8.f, -100.f}, {}, quality_.shadowTaps},
     };
     for (int i = 0; i < 3; ++i) {
         const Layer& L = layers[i];
         if (!L.b->instances) continue;
-        const GrassProg& P = i == 2 ? fstem_ : gp_;
+        const GrassProg& P = i == 2 ? fstem_ : (i == 1 ? gpFar_ : gp_);
         otherProgram(P.id);
         setGrassFrame(P, f, viewProj);
         glUniform2f(P.tile, L.tile, 0.f);
         glUniform4f(P.fade, L.fade.x, L.fade.y, L.fade.z, L.fade.w);
         if (P.size >= 0) glUniform3f(P.size, L.size.x, L.size.y, L.size.z);
         glUniform1i(P.shadowTaps, L.taps);  // far layer only taps off: it reaches past the shadow fade
+        // (and it never compiled the tap in anyway: GRASS_CHEAP, the location is -1)
         drawInstanced(*L.b);
         catTris[5] += (L.b->count / 3) * L.b->instances;  // the grass category (5), drawCells' shape
     }

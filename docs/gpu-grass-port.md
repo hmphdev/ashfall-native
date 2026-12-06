@@ -437,3 +437,33 @@ shadow casters are static cells).
 - Known TODOs carried in comments: `wx_.wind` promotion (engine.cpp frameParams), biome petal
   palettes, push slots 1–3 (combat events), flower-scatter thinning in biome.cpp once the GPU
   ring is proven on device.
+
+## 8. Cheap blades, many of them (the source's philosophy, applied to the far layer)
+
+The port's first cut priced every blade at full lighting and shipped few of them. This pass matches
+the source's actual trade: a far blade is a few pixels of colour, so it gets the source's own
+fragment-shade math per vertex, and the count goes up by 3x.
+
+- **`gpFar_`**: `kGrassVS` compiled a second time with `#define GRASS_CHEAP 1` injected ahead of
+  `kGrassLib` (renderer.cpp `withCheapLib`). The `#ifndef GRASS_CHEAP` branch of `bladeLit` is the
+  full path (near layer + stems only); the `#else` is the source's grass fragment: `alb * (hemi mix
+  by N.y + sunCol * cel) + translucent back-light` — no shadow tap, no `uPLPos/uPLCol` loop, no
+  toon mix. Same signature, same varyings (`vA/vBlade/vAux`), so `kGrassFSHead/Body` is shared
+  unchanged; the dropped uniforms simply optimize out (`-1` locations, skipped uploads). Frost and
+  scorch still work: `meadowGrass` is albedo and `vAux.x/y` are computed in both branches.
+- **Wind**: `grassLean` now ports the source's LEAN exactly — `gGust = aNoise(gW*0.055 -
+  uWind.xy*uTime*0.85); gGust *= gGust;` driving `uWind.xy*uWind.z*(0.22 + 0.95*gGust)`, plus their
+  flutter around the blade's own axis. The old 3-sine travelling-wave field is gone from the grass
+  (kLitVS keeps it for terrain and chunk blades — a shared front by a different trick). The gust
+  rides out of `grassLean` as an extra out-param and feeds the source's `vGust` sparkle (`uSunCol *
+  0.07 * sun * gust * vT²`), which replaced the old wave-crest term.
+- **Layers** (drawGrass): near tile 20 m, segs 3, fade {8,14,5,-100}, size {0.013, 0.42, 0.012};
+  far tile 110 m, segs 2, fade {26,56,14,10}, size {0.030, 0.48, 0.030} — thin blades that widen
+  hard with distance, the source's ring-B trick for far grass reading at 1 px. Seed buffers sized
+  for the new HIGH cap (60k near / 180k far, renderer.cpp `kNearCount/kFarCount`); flowers 12k
+  unchanged. Tiers (engine.cpp `qualityFor`, renderer.h defaults): HIGH 60k/180k ×1.0, BALANCED
+  36k/100k ×1.3, LOW 20k/50k ×1.55 — all just smaller draw counts over the fixed seed fields.
+- **Vertex budget at HIGH**: near 60k × 7 verts × full bladeLit + far 180k × 5 verts × cheap bladeLit
+  ≈ 1.32 M vertices, with the far 900k of them at near-source cost (2 texture fetches, ~1 noise +
+  2 sines, no lights, no shadow). Same order as the source's ring B (420k × 5 with a 4th/5th of the
+  pixels' worth of screen area per blade on mobile). Profile on device; LOW halves it.

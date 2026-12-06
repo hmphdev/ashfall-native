@@ -1001,8 +1001,8 @@ void main() {
 
 // Shared by the three vertex shaders (inserted after their #version line, like buildLit's defines).
 // PLACE/LEAN are the source's snippets minus what our world has no mechanic for (ride, flood, gust
-// fronts, shock rings, whirls); the ambient wind is the same travelling-gust + two-wave field
-// kLitVS sways the chunk blades with, so one front rolls over ground, tufts and GPU blades together.
+// fronts, shock rings, whirls). The wind is the source's own gust noise (see grassLean): the
+// terrain and chunk blades keep kLitVS's field, so only the GPU grass rolls the source's way.
 inline const char* kGrassLib = R"(
 uniform highp mat4 uViewProj;
 uniform highp vec3 uCam;
@@ -1055,18 +1055,17 @@ void grassPlace(vec4 seed, out highp vec2 gW, out highp float gDist, out highp f
 }
 
 // LEAN: the seed's own lean, the wind over it, and whoever is standing in it. Frost holds it
-// stiff. Clamped to 1.5, like the source.
-vec2 grassLean(vec2 gW, vec4 seed, float frost) {
+// stiff. Clamped to 1.5, like the source. The wind is the source's own (grass.js): a noise field
+// drifting downwind, squared so gusts are rare and lay it flat - that is what makes their meadow
+// visibly roll. The terrain and chunk blades keep kLitVS's travelling-wave field (a shared front
+// by a different trick); only the GPU grass moves on this one.
+vec2 grassLean(vec2 gW, vec4 seed, float frost, out highp float gust) {
     highp float gAng = seed.z * 18.85;
     vec2 gFace = vec2(cos(gAng), sin(gAng)), gOwn = vec2(-gFace.y, gFace.x);
-    // the shared wind field (kLitVS's gust front + two waves + a per-blade phase hash)
-    highp float gust = 0.55 + 0.45 * sin(dot(gW, vec2(0.031, 0.012)) - uTime * 0.33);
-    highp float wave = sin(dot(gW, vec2(0.16, 0.05)) - uTime * 1.1)
-                     + 0.55 * sin(dot(gW, vec2(0.07, -0.11)) - uTime * 0.7 + 1.7);
-    highp float bh = fract(sin(dot(gW, vec2(12.9898, 78.233))) * 43758.5453);
-    highp float bend = (wave * 0.7 + 0.3 * sin(uTime * 2.1 + bh * 6.2832)) * gust;
+    gust = aNoise(gW * 0.055 - uWind.xy * uTime * 0.85);
+    gust *= gust;
     highp float flutter = sin(uTime * (2.3 + seed.w * 1.7) + seed.z * 40.0 + gW.x * 0.7);
-    vec2 gLean = gFace * (0.16 + 0.26 * seed.w) + uWind.xy * uWind.z * (0.22 + 0.75 * bend)
+    vec2 gLean = gFace * (0.16 + 0.26 * seed.w) + uWind.xy * uWind.z * (0.22 + 0.95 * gust)
                + gOwn * flutter * 0.06 * uWind.z;
     // and it bends away from whoever is in it
     for (int i = 0; i < 4; i++) {
@@ -1101,7 +1100,11 @@ void meadowGrass(vec2 gW, vec4 seed, vec4 gKind, out mediump vec3 gTip, out medi
 // Per-vertex blade lighting (the FIXED_BLADE block's math, folded in as a function): a blade is
 // 1-3 px, so the sun and hemisphere terms only need the vertex, the shadow is one fetch, and the
 // source's translucent back-light and two point lights ride along here too - the fragment stage
-// is then only haze, glitter and finalize.
+// is then only haze, glitter and finalize. GRASS_CHEAP (the far layer, compiled from the same
+// source with a #define) is the source's own fragment philosophy instead: no shadow, no lamps,
+// no cel detail - a hemi mix by N.y plus a sun cel and the back-light, which is 3 ALU ops but a
+// big part of their look. Same signature and varyings either way, so the FS is shared unchanged.
+#ifndef GRASS_CHEAP
 void bladeLit(vec3 alb, vec3 N, highp vec3 world, float t, out mediump vec3 col, out mediump float sun) {
     alb *= 1.0 - 0.3 * uWeather.x;
     mediump vec3 V = normalize(uCam - world);
@@ -1137,6 +1140,21 @@ void bladeLit(vec3 alb, vec3 N, highp vec3 world, float t, out mediump vec3 col,
     }
     sun = cel * sh;
 }
+#else
+void bladeLit(vec3 alb, vec3 N, highp vec3 world, float t, out mediump vec3 col, out mediump float sun) {
+    alb *= 1.0 - 0.3 * uWeather.x;
+    mediump vec3 V = normalize(uCam - world);
+    mediump float ndl = dot(N, uSunDir);
+    sun = smoothstep(-0.47, -0.38, ndl) * (0.45 + 0.3 * clamp(ndl, 0.0, 1.0));
+    mediump vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5) * (0.3 + 0.7 * t)
+                    + uSunCol * (sun * (0.5 + 0.5 * t));
+    col = alb * Ld * 0.31830989;  // 1/pi
+    // against the sun a blade is lit through
+    mediump float back = max(dot(-V, uSunDir), 0.0);
+    back *= back;
+    col += alb * uSunCol * vec3(0.85, 1.0, 0.3) * (back * t * 0.3);
+}
+#endif
 )";
 
 // One blade strip, instanced. Outputs are packed like kLitVS's: two vec4s + a vec3.
@@ -1152,7 +1170,8 @@ out mediump vec3 vAux;    // frost, the sun that reached it, spare
 void main() {
     highp vec2 gW; highp float gDist, gY; mediump vec4 gKind; mediump float gKeep;
     grassPlace(aSeed, gW, gDist, gY, gKind, gKeep);
-    vec2 gLean = grassLean(gW, aSeed, gKind.a);
+    highp float gust;
+    vec2 gLean = grassLean(gW, aSeed, gKind.a, gust);
     highp float gLL = min(length(gLean), 1.5);
     // growth from the ground's presence channel, height and width from the seed
     float gGrow = smoothstep(0.35, 0.6, gKind.r);
@@ -1179,9 +1198,8 @@ void main() {
     mediump vec3 col;
     mediump float sun;
     bladeLit(alb, N, world, gT, col, sun);
-    // the crest of the same wave the lean rode catches the sun (the source's gust sparkle)
-    highp float spark = sin(dot(gW, vec2(0.16, 0.05)) - uTime * 1.1);
-    vBlade = vec4(col + uSunCol * (0.07 * sun * spark * gT * gT), 1.0);
+    // the crest of the gust the lean rode catches the sun (the source's vGust sparkle)
+    vBlade = vec4(col + uSunCol * (0.07 * sun * gust * gT * gT), 1.0);
     vA = vec4(world, gT);
     vAux = vec3(gKind.a, sun, 0.0);
     gl_Position = uViewProj * vec4(world, 1.0);
@@ -1242,7 +1260,8 @@ out mediump vec3 vAux;
 void main() {
     highp vec2 gW; highp float gDist, gY; mediump vec4 gKind; mediump float gKeep;
     grassPlace(aSeed, gW, gDist, gY, gKind, gKeep);
-    vec2 gLean = grassLean(gW, aSeed, gKind.a);
+    highp float gGust;  // unused here: stems don't sparkle
+    vec2 gLean = grassLean(gW, aSeed, gKind.a, gGust);
     highp float gLL = min(length(gLean), 1.5);
     // FLOWER: which flower grows here, and whether one does (kinds keep to their own drifts)
     float fZone = aNoise(gW * 0.045 + 70.0), fPick = fract(aSeed.z * 7.13 + aSeed.w * 3.7);
@@ -1287,7 +1306,8 @@ out highp vec4 vA;                // world position (the stem top)
 void main() {
     highp vec2 gW; highp float gDist, gY; mediump vec4 gKind; mediump float gKeep;
     grassPlace(aSeed, gW, gDist, gY, gKind, gKeep);
-    vec2 gLean = grassLean(gW, aSeed, gKind.a);
+    highp float gGust;  // unused here: heads don't sparkle
+    vec2 gLean = grassLean(gW, aSeed, gKind.a, gGust);
     highp float gLL = min(length(gLean), 1.5);
     float fZone = aNoise(gW * 0.045 + 70.0), fPick = fract(aSeed.z * 7.13 + aSeed.w * 3.7);
     float fKind = fZone < 0.34 ? (fPick < 0.7 ? 0.0 : 3.0) : fZone < 0.52 ? (fPick < 0.75 ? 1.0 : 2.0)

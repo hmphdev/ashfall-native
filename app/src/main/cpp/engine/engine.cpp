@@ -160,15 +160,15 @@ Quality Engine::qualityFor(int level) {
         // 1x anisotropy smears the ground at grazing angles; 2x is the cheapest fix and still low-end.
         // 0.7 pulled grass in to ~20 m, which read as an empty midground; 0.9 keeps it low-end but visible.
         case QUALITY_LOW: q.shadowSize = 1024; q.anisotropy = 2.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
-            q.clutterScale = 0.9f; q.grassFar = 20.f; q.grassNear = 14000; q.grassFarInst = 20000; q.flowerInst = 4000; q.grassWide = 1.6f; break;
+            q.clutterScale = 0.9f; q.grassFar = 20.f; q.grassNear = 20000; q.grassFarInst = 50000; q.flowerInst = 4000; q.grassWide = 1.55f; break;
         case QUALITY_HIGH: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 4; q.normalMaps = true;
-            q.grassNear = 40000; q.grassFarInst = 60000; q.flowerInst = 12000; q.grassWide = 1.f; break;
+            q.grassNear = 60000; q.grassFarInst = 180000; q.flowerInst = 12000; q.grassWide = 1.f; break;
         // BALANCED (measured on SD665, perf report): painted textures barely show normal maps, and the
         // building outline pass cost ~4 ms of a 43 ms frame; characters keep their outlines
         // 2x left horizontal stripes across the meadow in the distance: at a grazing angle the
         // ground tile is minified ~10:1 along one axis and two taps undersample it.
         default: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
-            q.clutterScale = 1.0f; q.grassFar = 32.f; q.grassNear = 24000; q.grassFarInst = 36000; q.flowerInst = 7000; q.grassWide = 1.35f; break;
+            q.clutterScale = 1.0f; q.grassFar = 32.f; q.grassNear = 36000; q.grassFarInst = 100000; q.flowerInst = 7000; q.grassWide = 1.3f; break;
     }
     return q;
 }

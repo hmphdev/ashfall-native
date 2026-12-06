@@ -49,11 +49,11 @@ struct Quality {
     int upscaler = 1;          // that pass: 0 bilinear, 1 SGSR (edge-adaptive)
     // GPU grass ring (plan §5.2): instance counts per layer and the blade-width multiplier - the
     // source's less(share, wide): fewer blades, each wider. These are the BALANCED tier; the HIGH
-    // tier is what the seed buffers in init() are sized for (40k/60k/12k), so per-tier wiring (in
+    // tier is what the seed buffers in init() are sized for (60k/180k/12k), so per-tier wiring (in
     // Engine::qualityFor, plan §5.2) must keep the values at or below those caps. Changing either
     // needs no re-upload: the draw count and uSize.x just shrink.
-    int grassNear = 24000, grassFarInst = 36000, flowerInst = 7000;
-    float grassWide = 1.35f;
+    int grassNear = 36000, grassFarInst = 100000, flowerInst = 7000;
+    float grassWide = 1.3f;
     // Dynamic resolution: > 0 keeps GPU time inside this frame rate by drawing the scene smaller
     // (down to dynMin of renderShort) when it can't, measured with GPU timer queries.
     int dynFps = 0;
@@ -248,7 +248,8 @@ private:
     Vec4 grassMap_;                   // the baked rect: x0, z0, 1/size, size (world metres)
     bool grassReady_ = false;         // a bake has been uploaded (until then nothing grows)
     bool useGrassRing_ = false;       // A/B: draw the CPU-built near ring instead of the GPU ring
-    // the three standalone programs: blades, stems (both draw with the grass FS), heads
+    // the standalone programs: blades (near, full lighting), far blades (GRASS_CHEAP), stems
+    // (both blade programs and stems draw with the grass FS), heads
     struct GrassProg {
         GLuint id = 0;
         GLint viewProj = -1, view = -1, proj = -1, cam = -1, time = -1, tile = -1, fade = -1, size = -1,
@@ -258,8 +259,11 @@ private:
               toon = -1, plPos = -1, plCol = -1, petal = -1, haze = -1, fogCol = -1, fogSunCol = -1,
               skySunDir = -1, exposure = -1, grade = -1, invRes = -1;
     };
-    GrassProg gp_{}, fstem_{}, fhead_{};
-    // Sets every uniform the three programs share (locations are -1 where a program optimized it
+    GrassProg gp_{}, gpFar_{}, fstem_{}, fhead_{};
+    // gpFar_ is the far layer: the same kGrassVS source compiled with GRASS_CHEAP, which swaps
+    // bladeLit for the source's shadowless, lampless variant so the meadow's mass of blades
+    // costs near the source's per-vertex budget.
+    // Sets every uniform the four programs share (locations are -1 where a program optimized it
     // out; those uploads are silently ignored). Per-layer uTile/uFade/uSize are set by drawGrass.
     void setGrassFrame(const GrassProg& p, const FrameParams& f, const Mat4& viewProj);
     Batch uploadInstanced(const Vertex* v, int vCount, const uint32_t* idx, int iCount,
