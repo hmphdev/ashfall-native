@@ -1377,9 +1377,12 @@ static ViewModelSpan viewModelMap(const FrameParams& f, const Capsule& blade) {
     ViewModelSpan vm;
     vm.axis = Vec3{dot(span, levelRight), span.y, dot(span, levelBack)};
     // Both ends stay away from the near plane even if turning mid-swing.
-    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f));
+    // Give the downward follow-through room on screen instead of letting the tip drop out
+    // of the viewmodel just as it reaches floor height. Echoes use this same framing.
+    const float lowCut = smoothstep(.42f, .95f, -vm.axis.y);
+    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) + .42f * lowCut;
     vm.side = std::min(.18f + .57f * dot(rel, levelRight), .56f * vm.depth / f.proj.m[0]);
-    vm.low = -.59f + .48f * (rel.y + .64f);
+    vm.low = -.59f + .48f * (rel.y + .64f) + .08f * lowCut;
     vm.base = f.camPos + f.camRight * vm.side + f.camUp * vm.low - back * vm.depth;
     return vm;
 }

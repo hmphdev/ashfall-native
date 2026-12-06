@@ -44,6 +44,8 @@ void enter(Combatant& f, S state) {
     const float oldFacing = poseFacing(f);
     if (state == S::WindingUp) f.attackYaw = f.yaw;
     if (state == S::Recovery) f.attackYaw = oldFacing;
+    f.finishedSwing = state == S::Recovery && f.current_state == S::Active &&
+                      f.frame >= attackFrames(f.strike).active;
     f.current_state = state;
     f.frame = 0;
     // A player can turn during a committed cut. Preserve the contact point when a
@@ -160,6 +162,13 @@ bool combatClipFrame(Strike strike, int phase, int frame, CombatClipFrame& out) 
     return true;
 }
 
+int combatClipPhase(const Combatant& f) {
+    if (f.current_state == S::WindingUp) return 0;
+    if (f.current_state == S::Active) return 1;
+    if (f.current_state == S::Recovery && f.finishedSwing) return 2;
+    return -1;
+}
+
 const AttackFrames& attackFrames(Strike strike) { return kAttacks[static_cast<int>(strike)]; }
 
 float combatFacing(const Combatant& f) { return poseFacing(f); }
@@ -273,9 +282,7 @@ DuelPose duelPose(const Combatant& f) {
     // While a baked clip covers the state, the pose IS the clip: derive the blade channels
     // from the baked capsule so entryPose captures (and the BladeLock freeze holds) what is
     // actually on screen, and the procedural path blends from the same place.
-    const int clipPhase = f.current_state == S::WindingUp   ? 0
-                        : f.current_state == S::Active      ? 1
-                        : f.current_state == S::Recovery    ? 2 : -1;
+    const int clipPhase = combatClipPhase(f);
     CombatClipFrame clip;
     if (clipPhase >= 0 && combatClipFrame(f.strike, clipPhase, f.frame, clip)) {
         const Vec3 d = clip.bladeTip - clip.bladeBase;
@@ -337,9 +344,7 @@ Capsule swordPose(const Combatant& f) {
     // Baked clip override: blends in over the first windup frames (from whatever pose the
     // attack started in) and out over the last recovery frames (back to the DuelPose path).
     // Active frames are pure clip, so the swept hitbox is exactly the drawn sword.
-    const int phase = f.current_state == S::WindingUp ? 0
-                    : f.current_state == S::Active    ? 1
-                    : f.current_state == S::Recovery  ? 2 : -1;
+    const int phase = combatClipPhase(f);
     CombatClipFrame clip;
     float w = 0.f;
     const bool clipPlay = phase >= 0 && combatClipFrame(f.strike, phase, f.frame, clip);
@@ -386,10 +391,9 @@ bool sweptBladeHits(const Capsule& from, const Capsule& to, const Capsule& targe
 CombatEvent resolveCombat(Combatant& a, Combatant& b, bool reachable) {
     const bool activeA = a.current_state == S::Active, activeB = b.current_state == S::Active;
     const Capsule ac = activeA ? swordPose(a) : Capsule{}, bc = activeB ? swordPose(b) : Capsule{};
-    // record the sweep for the slash echo: a sample every tick the blade is live and moving,
-    // skipped on the frozen launch tick (contact crossing is the echo's leading edge)
+    // Damage is once per swing, but the visible echo keeps following the blade after contact.
     for (Combatant* f : {&a, &b}) {
-        const bool live = (f == &a ? activeA && !a.hitThisSwing : activeB && !b.hitThisSwing) && f->frame > 0;
+        const bool live = (f == &a ? activeA : activeB) && f->frame > 0;
         const Capsule& c = f == &a ? ac : bc;
         if (live && length(c.tip - c.base) > .01f) {
             for (int i = Combatant::kTrailSamples - 1; i > 0; --i) {

@@ -8,11 +8,10 @@ data composes for every character: evalRig applies each slot about its own pivot
 clips are pivot-independent; only the blade needs a reference skeleton (pivots averaged
 from rig.json).
 
-Authoring model: body joints take euler keys (degrees); both arms are IK-solved — the right
-from authored tip + blade-direction keys (the grip is derived as tip - dir*GRIP_TO_TIP; same
-law-of-cosines + pole construction as weapon_arm::aim), the left from a seat on the handle
-below the right grip, sliding on for the strike and releasing for the guard return. So the
-cut is authored as the blade's path and it reads as a two-handed, body-driven strike.
+Authoring model: body joints take Euler keys (degrees). The blade follows authored guard
+and direction tracks. Both arms are IK-solved onto the same handle through the cut, low
+finish, and first part of the lift. The support hand blends back to the NPC's idle pose at
+the very end; the first-person viewmodel keeps both hands on the grip.
 
 Outputs (run anywhere; no bpy needed):
   app/src/main/cpp/engine/combat_clips.h   generated checked-in data
@@ -154,74 +153,51 @@ _REST_PALM = frame(_DOWN, [0, 0, 1])
 GRIP_LOCAL = _REST_PALM[:, 0] * _PALM_LEN
 DIR_LOCAL = -_REST_PALM[:, 2]
 
-# authored keys (character space): GRIP_KEYS place the blade BASE (the guard point; the palm
-# centre hangs GRIP_TO_BASE below it along the blade), DIR_KEYS the blade direction
-# (unit vectors, slerp-spaced with a hand-tuned turn profile). A heavy two-handed kesa-giri:
-# the hands rise into a deep chamber beside the right shoulder while the hips/torso coil away
-# (f3-13, slow — anticipation), then the uncoil fires: the blade rounds over the shoulder and
-# whips down the wide diagonal with turn-rate and tip speed PEAKING exactly at the f16 contact
-# crossing (edge leading), carries through to a forward-low follow-through (overshoot, the
-# shoulder pulled), and wraps back up-left to ready. Frame 0 and the last frame reproduce the
-# shipped procedural ready pose, so entering and leaving a clip does not pop.
+# Right shoulder load -> cut down across the front -> low left finish. Character space
+# has the sword-side shoulder at -X. The guard travels with the body, not just the tip.
 GRIP_KEYS = [
-    (0, [-.31, 1.09, .30]),
-    (3, [-.34, 1.06, .30]), (6, [-.35, 1.16, .24]),
-    (9, [-.35, 1.26, .20]), (12, [-.34, 1.34, .16]),
-    (13, [-.34, 1.34, .16]),  # == f12: the chamber holds dead still across the state hand-off
-    (14, [-.24, 1.50, .26]), (15, [-.12, 1.42, .44]),
-    (16, [-.02, 1.34, .62]),  # hands cross face height on the diagonal
-    (17, [.18, 1.18, .66]), (18, [.28, 1.06, .62]),
-    (19, [.26, 1.00, .50]), (20, [.26, 1.00, .50]),  # == f19, in arm's reach: the brake bottoms out
-    (22, [.28, .98, .55]), (24, [.20, 1.00, .52]),
-    (27, [.02, 1.00, .48]), (30, [-.16, 1.02, .40]),
-    (33, [-.27, 1.02, .32]), (36, [-.31, 1.09, .30]),
+    (0, READY_GUARD), (3, [-.29, 1.05, .27]), (7, [-.33, 1.17, .23]),
+    (10, [-.35, 1.33, .20]), (12, [-.33, 1.36, .19]), (13, [-.33, 1.36, .19]),
+    (14, [-.31, 1.38, .24]), (15, [-.25, 1.37, .30]), (16, [-.04, 1.28, .44]),
+    (17, [.06, 1.17, .49]), (18, [.17, 1.06, .45]), (19, [.25, .99, .38]),
+    (20, [.25, .99, .38]), (22, [.25, 1.00, .36]),  # weight settles before the pickup
+    (24, [.23, 1.16, .34]), (26, [.17, 1.28, .35]),  # hands lift while the tip still hangs
+    (30, [-.05, 1.19, .40]), (33, [-.24, 1.08, .34]), (36, READY_GUARD),
 ]
-# unit blade directions: coil ready->chamber (42 deg, tip above the head — kesa cock), whip
-# chamber->contact (137 deg, ~46 deg/frame flat so tip speed peaks AT f16), carry contact->follow
-# (braking), settle follow->ready
 DIR_KEYS = [
-    (0, [-.3042, .8197, .4854]),
-    (3, [-.3343, .8593, .3872]), (6, [-.3679, .8958, .2493]),
-    (9, [-.4075, .9132, -.0032]), (12, [-.4202, .8804, -.2201]),
-    (13, [-.4202, .8804, -.2201]),
-    (14, [-.5062, .6589, .5564]), (15, [-.2796, .0452, .9590]),
-    (16, [.0999, -.5793, .8090]),  # contact crossing: fastest frame
-    (17, [.1804, -.4693, .8644]), (18, [.2378, -.3808, .8935]),
-    (19, [.2758, -.3171, .9074]), (20, [.2758, -.3171, .9074]),  # == f19 at the hand-off
-    (22, [.2451, -.1510, .9577]), (24, [.1382, .0836, .9869]),
-    (27, [-.0371, .4201, .9067]), (30, [-.1951, .6764, .7103]),
-    (33, [-.2790, .7898, .5462]), (36, [-.3042, .8197, .4854]),
+    (0, READY_DIR), (3, [-.37, .80, .47]), (7, [-.48, .83, .29]),
+    (10, [-.53, .84, .10]), (12, [-.55, .83, -.08]), (13, [-.55, .83, -.08]),
+    (14, [-.59, .78, .23]), (15, [-.43, .49, .76]), (16, [-.05, -.06, .997]),
+    (17, [.23, -.39, .89]), (18, [.46, -.63, .62]), (19, [.55, -.75, .36]),
+    (20, [.55, -.75, .36]), (22, [.55, -.75, .36]),
+    (24, [.53, -.79, .30]), (26, [.38, -.72, .58]),
+    (30, [.02, .12, .99]), (33, [-.24, .76, .60]), (36, READY_DIR),
 ]
 ROOT_KEYS = [
-    (0, [0, 0, 0]), (2, [0, -.01, -.02]), (6, [0, -.02, -.04]),
-    (10, [-.02, -.04, -.06]), (13, [-.02, -.04, -.06]),
-    (15, [0, -.07, .08]), (17, [.03, -.11, .28]), (18, [.03, -.11, .30]),
-    (20, [.02, -.10, .28]), (24, [.01, -.05, .12]), (31, [0, 0, 0]), (36, [0, 0, 0]),
+    (0, [0, 0, 0]), (4, [-.01, -.035, -.04]), (12, [-.035, -.055, -.06]),
+    (13, [-.035, -.055, -.06]), (16, [0, -.075, .06]),
+    (19, [.075, -.15, .20]), (22, [.075, -.16, .20]),
+    (25, [.05, -.09, .13]), (31, [0, -.015, .025]), (36, [0, 0, 0]),
 ]
-# per key-pair easing: the whip is authored frame-by-frame (linear spacing through the strike
-# so the authored speed profile survives the bake); everything else smoothsteps
-STRIKE_SPANS = {(13, 14), (14, 15), (15, 16), (16, 17), (17, 18), (18, 19)}
 
 BODY_KEYS = {
-    # staggered kinetic chain: the coil loads hips-then-torso through f12, the uncoil snaps
-    # hips first (f15-17), torso whips through f17-21 and OVERSHOOTS before settling (the
-    # heavy follow-through pull), the head counter-rotates to keep the eyes on the target
-    "hips":   {"y": [(0, 0), (5, -4), (9, -14), (12, -20), (13, -20), (15, -6), (17, 14), (19, 18), (22, 14), (26, 8), (31, 3), (36, 0)]},
-    "torso":  {"y": [(0, 0), (7, 10), (10, 24), (12, 30), (13, 31), (15, 22), (17, -26), (19, -34), (21, -36), (24, -28), (28, -16), (32, -6), (36, 0)],
-               "x": [(0, 0), (10, 4), (12, 8), (15, 12), (17, 18), (19, 16), (24, 10), (31, 3), (36, 0)]},
-    "head":   {"y": [(0, 0), (12, 10), (16, 5), (19, -2), (26, -4), (36, 0)]},
+    # Hips pull first; chest and shoulders follow the cut down and stay there as it settles.
+    "hips":   {"y": [(0, 0), (6, 7), (12, 16), (13, 15), (16, -7), (19, -19), (22, -19), (29, -5), (36, 0)]},
+    "torso":  {"y": [(0, 0), (8, 8), (12, 20), (14, 20), (17, -6), (19, -18), (22, -20), (29, -8), (36, 0)],
+               "x": [(0, 0), (6, 7), (12, 0), (15, 6), (18, 20), (21, 28), (23, 28), (27, 13), (36, 0)],
+               "z": [(0, 0), (12, 7), (16, 0), (20, -12), (23, -12), (28, -3), (36, 0)]},
+    "head":   {"y": [(0, 0), (12, -18), (16, -4), (20, 24), (26, 14), (36, 0)],
+               "x": [(0, 0), (18, -8), (22, -12), (29, -4), (36, 0)]},
     "upperarm_L": {"x": [(0, -26), (9, -58), (16, -34), (26, -40), (36, -26)],
                    "z": [(0, 7), (9, 16), (16, 8), (36, 7)]},
     "forearm_L":  {"x": [(0, -54), (9, -86), (16, -62), (26, -62), (36, -54)]},
-    # legs: start and end in the shipped duel-idle bend (thigh_R -18, thigh_L -2, shin 15.5, foot -5.5);
-    # the root takes a ~30cm step INTO the cut (peak with the contact crossing, not after it):
-    # the back leg loads through the coil, then the drive fires with the uncoil
-    "thigh_R": {"x": [(0, -18), (6, -12), (12, -4), (16, 26), (19, 30), (24, 16), (30, 8), (36, -18)]},
-    "thigh_L": {"x": [(0, -2), (12, -14), (16, -32), (20, -30), (26, -18), (36, -2)]},
-    "shin_R":  {"x": [(0, 15.5), (12, 8), (16, 28), (19, 30), (28, 12), (36, 15.5)]},
-    "shin_L":  {"x": [(0, 15.5), (12, 24), (16, 36), (22, 26), (30, 18), (36, 15.5)]},
-    "foot_R":  {"x": [(0, -5.5), (16, -18), (24, -8), (36, -5.5)]},
-    "foot_L":  {"x": [(0, -5.5), (12, -12), (16, -20), (24, -10), (36, -5.5)]},
+    # Back leg bears the lift, front knee catches the cut, both straighten during the pickup.
+    "thigh_R": {"x": [(0, -18), (7, -22), (12, -14), (16, -7), (20, 11), (23, 11), (29, -7), (36, -18)]},
+    "thigh_L": {"x": [(0, -2), (12, -10), (16, -26), (20, -41), (23, -39), (29, -18), (36, -2)]},
+    "shin_R":  {"x": [(0, 15.5), (12, 24), (16, 19), (20, 27), (23, 27), (30, 17), (36, 15.5)]},
+    "shin_L":  {"x": [(0, 15.5), (12, 19), (16, 33), (20, 46), (23, 44), (30, 25), (36, 15.5)]},
+    "foot_R":  {"x": [(0, -5.5), (12, -6), (20, -12), (23, -12), (36, -5.5)]},
+    "foot_L":  {"x": [(0, -5.5), (12, -8), (20, -9), (23, -9), (36, -5.5)]},
 }
 
 # two-hand grip: seat of the left hand on the handle, elbow-lift poles per arm, and the
@@ -231,23 +207,32 @@ POLE_R = (-1, -.55, -.22)
 POLE_L = (.4, -.55, .8)
 
 def grip_weight(f):
-    """0 = free left hand, 1 = gripping the handle (f8-11 slides on, f26-30 lets go)."""
-    return smooth((f - 8) / 3) * (1 - smooth((f - 26) / 4))
+    return smooth((f - 2) / 6) * (1 - smooth((f - 31) / 5))
 
-def track_value(keys, f, spans=()):
-    """Piecewise-eased scalar track; pairs in `spans` interpolate linearly."""
+def track_value(keys, f):
+    """Monotone cubic: carry speed between keys without overshooting holds or reversals."""
+    def tangent(i):
+        if i == 0 or i == len(keys) - 1:
+            return 0.0
+        (fa, a), (fb, b), (fc, c) = keys[i - 1:i + 2]
+        da, db = (b - a) / (fb - fa), (c - b) / (fc - fb)
+        if da * db <= 0:
+            return 0.0
+        wa, wb = (fb - fa) + 2 * (fc - fb), 2 * (fb - fa) + (fc - fb)
+        return (wa + wb) / (wa / da + wb / db)
+
     if f <= keys[0][0]:
         return keys[0][1]
-    for (f0, v0), (f1, v1) in zip(keys, keys[1:]):
+    for i, ((f0, v0), (f1, v1)) in enumerate(zip(keys, keys[1:])):
         if f <= f1:
-            t = 0.0 if f1 == f0 else (f - f0) / (f1 - f0)
-            if (f0, f1) not in spans:
-                t = smooth(t)
-            return v0 + (v1 - v0) * t
+            dt = f1 - f0
+            t = (f - f0) / dt
+            return (v0 + (v1 - v0) * smooth(t) + dt * t * (1 - t) *
+                    ((1 - t) * tangent(i) - t * tangent(i + 1)))
     return keys[-1][1]
 
-def vec_track(keys, f, spans=()):
-    return np.array([track_value([(a, float(b[i])) for a, b in keys], f, spans) for i in range(3)])
+def vec_track(keys, f):
+    return np.array([track_value([(a, float(b[i])) for a, b in keys], f) for i in range(3)])
 
 def body_rotation(part, f):
     axes = BODY_KEYS.get(part, {})
@@ -329,16 +314,14 @@ def sample(f):
     # weapon_arm::aim's exact frame mixing: pivots stay RAW (parent-frame constants), only the
     # targets are pulled into torso space via the inverse torso rotation
     t_t = pt - Rt @ PIVOT["torso"]  # translation part of the accumulated torso xf
-    # right arm: blade base rides the authored guard path, direction the authored unit keys
-    # (authored SEPARATELY, not derived tip-base, so the swing tangent — the edge — tracks the
-    # cut through the contact crossing); the palm centre hangs GRIP_TO_BASE below the base
-    # along the blade, and that is what the IK seats on the authored path
+    # The palm sits below the guard along the blade axis. Match the IK palm projection
+    # here when measuring reach: its forward hint is torso-forward, not world-forward.
     S, E, W = PIVOT["upperarm_R"], PIVOT["forearm_R"], PIVOT["hand_R"]
     shoulder_world = Rt @ S + t_t
-    dir_world = norm(vec_track(DIR_KEYS, f, STRIKE_SPANS))
-    base_world = vec_track(GRIP_KEYS, f, STRIKE_SPANS)
+    dir_world = norm(vec_track(DIR_KEYS, f))
+    base_world = vec_track(GRIP_KEYS, f)
     grip_world = base_world - dir_world * GRIP_TO_BASE
-    palm_R_world = norm(np.cross(norm(np.cross(dir_world, [0, 0, 1])), dir_world))
+    palm_R_world = norm(np.cross(norm(np.cross(dir_world, Rt[:, 2])), dir_world))
     wrist_R_world = grip_world - palm_R_world * _PALM_LEN
     reach_R = max(0.0, np.linalg.norm(wrist_R_world - shoulder_world)
                   - (np.linalg.norm(E - S) + np.linalg.norm(W - E)))
@@ -357,7 +340,7 @@ def sample(f):
         SL, EL, WL = PIVOT["upperarm_L"], PIVOT["forearm_L"], PIVOT["hand_L"]
         seat_world = grip_world - dir_world * LEFT_GRIP_OFF
         shoulder_L_world = Rt @ SL + t_t
-        palm_L_world = -norm(np.cross(norm(np.cross(dir_world, [0, 0, 1])), dir_world))
+        palm_L_world = -palm_R_world
         wrist_L_world = seat_world - palm_L_world * _PALM_LEN
         arm_len = np.linalg.norm(EL - SL) + np.linalg.norm(WL - EL)
         reach_deficit = max(0.0, np.linalg.norm(wrist_L_world - shoulder_L_world) - arm_len)
@@ -472,16 +455,15 @@ def write_npz(frames, path):
 def report(frames):
     print("\n-- blade diagnostics (character space) --")
     print(" f  state     tip                       |tip|  tipY   speed  Rgap   Lgap   elbow_L")
-    prev = None
+    prev = prev_elbow = None
     for f in range(FRAMES):
         R_local, root, base, tip, diag = frames[f]
         R_w, p_w = fk(R_local, root)
         eL = p_w["forearm_L"]
         state = "windup" if f < ACTIVE_AT else ("active" if f < RECOVERY_AT else "recovery")
         sp = np.linalg.norm(tip - prev) if prev is not None else 0
-        prevTip, prevElbow = tip, p_w["forearm_L"]
-        sp_e = np.linalg.norm(eL - prevElbow) if prevElbow is not None else 0
-        prev = tip
+        sp_e = np.linalg.norm(eL - prev_elbow) if prev_elbow is not None else 0
+        prev, prev_elbow = tip, eL
         print(f"{f:2d}  {state:8s} ({tip[0]:6.2f},{tip[1]:5.2f},{tip[2]:5.2f})  {np.linalg.norm(tip):5.2f}  {tip[1]:5.2f}  {sp:5.2f}  {diag['rightReach']:.3f}  {diag['leftReach']:.3f}   ({eL[0]:5.2f},{eL[1]:5.2f},{eL[2]:5.2f}) {sp_e:.2f}")
     for a, b in ((ACTIVE_AT - 1, ACTIVE_AT), (RECOVERY_AT - 1, RECOVERY_AT)):
         d = np.linalg.norm(frames[b][3] - frames[a][3])

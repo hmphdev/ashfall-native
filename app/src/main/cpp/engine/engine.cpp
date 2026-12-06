@@ -3346,9 +3346,7 @@ FrameParams Engine::frameParams() {
             float clipW = 0.f;
             if (dueling) {
                 const auto& cb = agIt->second.combat;
-                clipPhase = cb.current_state == CombatState::WindingUp ? 0
-                          : cb.current_state == CombatState::Active    ? 1
-                          : cb.current_state == CombatState::Recovery  ? 2 : -1;
+                clipPhase = combatClipPhase(cb);
                 if (clipPhase >= 0 && combatClipFrame(cb.strike, clipPhase, cb.frame, clip)) {
                     const auto& spec = attackFrames(cb.strike);
                     clipW = clipPhase == 0 ? smoothstep(0.f, 3.f, float(cb.frame))

@@ -52,6 +52,7 @@ struct Combatant {
     int frame = 0, postureDelay = 0, staminaDelay = 0, parryCooldown = 0;
     int attackBuffer = 0, dodgeBuffer = 0, mash = 0;
     bool winded = false, hitThisSwing = false;
+    bool finishedSwing = false;  // recovery may instead start from a parry, hit, or blade lock
     // slash-echo history: the last kTrailSamples blade spans, young[0] newest. resolveCombat
     // pushes while a swing is live; advanceCombat ages/fades it outside the strike.
     static constexpr int kTrailSamples = 8;
@@ -83,6 +84,7 @@ struct CombatClipFrame {
 // phase: 0 windup, 1 active, 2 recovery. False when the strike has no baked clip or the
 // frame is out of range.
 bool combatClipFrame(Strike strike, int phase, int frame, CombatClipFrame& out);
+int combatClipPhase(const Combatant& fighter);
 // The body/blade facing the state machine commits to (attackYaw while swinging). Also the
 // body yaw a playing clip should render under, so the rig and the blade agree.
 float combatFacing(const Combatant& fighter);

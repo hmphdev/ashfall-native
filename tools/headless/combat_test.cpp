@@ -164,10 +164,29 @@ void animationClips() {
     CHECK(length(swordPose(clash.a).base - atContact.base) < .001f);
 }
 
+void lightSwingCarriesToFloor() {
+    const auto& timing = attackFrames(Strike::Light);
+    CombatClipFrame chamber, contact, floor, settled, lift;
+    CHECK(combatClipFrame(Strike::Light, 1, 0, chamber));
+    CHECK(combatClipFrame(Strike::Light, 1, timing.active / 2, contact));
+    CHECK(combatClipFrame(Strike::Light, 1, timing.active - 1, floor));
+    CHECK(combatClipFrame(Strike::Light, 2, 2, settled));
+    CHECK(combatClipFrame(Strike::Light, 2, 6, lift));
+    CHECK(chamber.bladeTip.y > 2.2f && chamber.bladeTip.x > .75f);
+    CHECK(contact.bladeTip.y > 1.f && contact.bladeTip.z > 1.4f);
+    CHECK(floor.bladeTip.x < -.6f && floor.bladeTip.y >= 0.f && floor.bladeTip.y < .08f);
+    CHECK(floor.root.y < chamber.root.y - .08f);
+    CHECK(settled.bladeTip.y < .08f);
+    CHECK(lift.bladeBase.y > settled.bladeBase.y + .20f && lift.bladeTip.y < .50f);
+}
+
 void deflectAndGuard() {
     Duel parry;
     beforeContact(parry.a);
+    Combatant unopposed = parry.a;
+    advanceCombat(unopposed, {});
     CHECK(parry.tick({}, guard(true)).cue == Cue::Deflect);
+    CHECK(length(swordPose(parry.a).tip - swordPose(unopposed).tip) < .001f);
     CHECK(parry.b.current_state == State::Parrying && parry.b.frame == 0);
     CHECK(near(parry.b.health, 1.f) && near(parry.b.posture, 0.f));
     CHECK(parry.a.current_state == State::Recovery && parry.a.frame == 0);
@@ -495,6 +514,7 @@ void bakedClip() {
     setCombatPose(f, {2, 0, 3}, .7f);
     f.strike = Strike::Light;
     f.current_state = State::Recovery;
+    f.finishedSwing = true;
     f.frame = attackFrames(Strike::Light).recovery - 1;
     const Capsule out = swordPose(f);
     f.current_state = State::Idle;
@@ -538,6 +558,7 @@ int main() {
     swordEquipTiming();
     attackTiming();
     animationClips();
+    lightSwingCarriesToFloor();
     deflectAndGuard();
     breakAndDeathblow();
     perilousBypassesDefense();
