@@ -115,7 +115,7 @@ void animationClips() {
         // Same keyed path as collision; no teleport at wind-up/active/recovery boundaries.
         for (int i = 0; i <= spec.windup + spec.active + spec.recovery; ++i) {
             const Capsule blade = swordPose(f);
-            CHECK(near(length(blade.tip - blade.base), 1.06f));
+            CHECK(near(length(blade.tip - blade.base), 1.28f));
             if (f.frame == 0) {
                 CHECK(length(blade.tip - previous.tip) < .01f);
                 CHECK(length(blade.base - previous.base) < .01f);
@@ -463,7 +463,7 @@ void bakedClip() {
                 }
             }
             const float bladeLen = length(frame.bladeTip - frame.bladeBase);
-            CHECK(std::abs(bladeLen - 1.06f) < .01f);
+            CHECK(std::abs(bladeLen - 1.28f) < .01f);
         }
     }
 
