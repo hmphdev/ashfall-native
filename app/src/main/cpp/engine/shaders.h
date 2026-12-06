@@ -992,6 +992,402 @@ void main() {
 }
 )";
 
+// ---- GPU-resident grass + flowers (docs/gpu-grass-port.md §1/§3/§4) ----
+// Port of the WebGL system's grass.js/air.js. Every blade is one instance of a tiny strip mesh;
+// where it stands, how tall it is, what green, and which way it leans is worked out per frame in
+// the vertex shader from a seed attribute and two CPU-baked ground maps (tGrassKind/tGrassHeight)
+// that follow the camera. Standalone programs like the water pair, not a kLitVS mode: the
+// seed/instance plumbing and the tile wrap replace nearly all of the lit uber-vertex-shader.
+
+// Shared by the three vertex shaders (inserted after their #version line, like buildLit's defines).
+// PLACE/LEAN are the source's snippets minus what our world has no mechanic for (ride, flood, gust
+// fronts, shock rings, whirls); the ambient wind is the same travelling-gust + two-wave field
+// kLitVS sways the chunk blades with, so one front rolls over ground, tufts and GPU blades together.
+inline const char* kGrassLib = R"(
+uniform highp mat4 uViewProj;
+uniform highp vec3 uCam;
+uniform highp float uTime;
+uniform highp vec2 uTile;         // x: the side of the square the seeds are laid in (metres)
+uniform highp vec4 uFade;         // x, y: fade out from..to; z: raggedness; w: inner edge (off: -100)
+uniform highp vec4 uWind;         // xy: direction, z: strength
+uniform highp vec4 uPush[4];      // xy: position, z: radius, w: strength (0 = off; slot 0 = player)
+uniform highp vec4 uGrassMap;     // baked ground rect: x0, z0, 1/size, size (world metres)
+uniform mediump vec4 uScorch;     // x ash-pale, y charred, z dried, w grass-gone
+uniform mediump vec4 uWeather;    // x: wetness (blades soak, like the terrain)
+uniform mediump vec3 uSunDir;
+uniform mediump vec3 uSunCol;
+uniform mediump vec3 uHemiSky;
+uniform mediump vec3 uHemiGround;
+uniform mediump vec3 uG1, uG2, uG3, uG4;  // the meadow's greens: fresh, yellow, straw, lush
+uniform mediump vec3 uAsh;
+uniform mediump vec3 uFrost;
+uniform mediump vec4 uPLPos[2];
+uniform mediump vec3 uPLCol[2];
+uniform highp mat4 uShadowVP;
+uniform mediump int uShadowTaps;
+uniform mediump float uToon;
+uniform mediump sampler2DShadow uShadow;
+uniform mediump sampler2D uTGrassKind;    // r presence, g flower density, b scorch, a frost
+uniform highp sampler2D uTGrassHeight;    // r exact ground height (vertex texture fetch)
+
+// value noise (air.js): the meadow's patches and the flower drifts live on it
+float aHash(highp vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float aNoise(highp vec2 p) {
+    highp vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(aHash(i), aHash(i + vec2(1.0, 0.0)), f.x),
+               mix(aHash(i + vec2(0.0, 1.0)), aHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+// PLACE: wrap the blade's tile-local seed to the nearest repeat of its tile around the camera,
+// sample the ground, and fade in and out with its own ragged edge, so there is never a line where
+// the grass stops and nothing pops when the camera crosses a half-tile boundary.
+void grassPlace(vec4 seed, out highp vec2 gW, out highp float gDist, out highp float gY,
+                out mediump vec4 gKind, out mediump float gKeep) {
+    highp vec2 gCell = seed.xy * uTile.x;
+    gW = gCell + floor((uCam.xz - gCell) / uTile.x + 0.5) * uTile.x;
+    gDist = distance(gW, uCam.xz);
+    highp vec2 gUv = (gW - uGrassMap.xy) * uGrassMap.z;
+    gY = texture(uTGrassHeight, gUv).r;
+    gKind = texture(uTGrassKind, gUv);
+    gKeep = 1.0 - smoothstep(uFade.x, uFade.y, gDist + (seed.z - 0.5) * uFade.z);
+    gKeep *= smoothstep(uFade.w - 2.0, uFade.w + 2.0, gDist + (seed.w - 0.5) * 3.0);
+}
+
+// LEAN: the seed's own lean, the wind over it, and whoever is standing in it. Frost holds it
+// stiff. Clamped to 1.5, like the source.
+vec2 grassLean(vec2 gW, vec4 seed, float frost) {
+    highp float gAng = seed.z * 18.85;
+    vec2 gFace = vec2(cos(gAng), sin(gAng)), gOwn = vec2(-gFace.y, gFace.x);
+    // the shared wind field (kLitVS's gust front + two waves + a per-blade phase hash)
+    highp float gust = 0.55 + 0.45 * sin(dot(gW, vec2(0.031, 0.012)) - uTime * 0.33);
+    highp float wave = sin(dot(gW, vec2(0.16, 0.05)) - uTime * 1.1)
+                     + 0.55 * sin(dot(gW, vec2(0.07, -0.11)) - uTime * 0.7 + 1.7);
+    highp float bh = fract(sin(dot(gW, vec2(12.9898, 78.233))) * 43758.5453);
+    highp float bend = (wave * 0.7 + 0.3 * sin(uTime * 2.1 + bh * 6.2832)) * gust;
+    highp float flutter = sin(uTime * (2.3 + seed.w * 1.7) + seed.z * 40.0 + gW.x * 0.7);
+    vec2 gLean = gFace * (0.16 + 0.26 * seed.w) + uWind.xy * uWind.z * (0.22 + 0.75 * bend)
+               + gOwn * flutter * 0.06 * uWind.z;
+    // and it bends away from whoever is in it
+    for (int i = 0; i < 4; i++) {
+        vec2 dv = gW - uPush[i].xy;
+        highp float dl = length(dv);
+        gLean += (dv / max(dl, 0.05)) * (1.0 - smoothstep(0.0, uPush[i].z, dl)) * uPush[i].w;
+    }
+    gLean *= 1.0 - 0.7 * frost;
+    highp float gLL = length(gLean);
+    if (gLL > 1.5) gLean *= 1.5 / gLL;
+    return gLean;
+}
+
+// the meadow's colour at a place (air.js meadow): noise picks between the four greens and the
+// root is the tip's shadow; then the ground map's scorch and frost channels char it or rime it.
+void meadowGrass(vec2 gW, vec4 seed, vec4 gKind, out mediump vec3 gTip, out mediump vec3 gRoot) {
+    float a = aNoise(gW * 0.03 + 3.0) * 0.65 + aNoise(gW * 0.09 + 31.0) * 0.35;
+    float lush = aNoise(gW * 0.07 + 17.0), dry = aNoise(gW * 0.016 + 40.0);
+    gTip = mix(uG1, uG2, smoothstep(0.3, 0.72, a));
+    gTip = mix(gTip, uG3, smoothstep(0.6, 0.86, dry) * 0.45);
+    gTip = mix(gTip, uG4, smoothstep(0.58, 0.9, lush) * 0.6);
+    gTip *= 0.8 + 0.4 * seed.w;
+    gTip = mix(gTip, uG3 * 1.05, step(0.94, seed.z) * 0.7);  // occasional pale stalks
+    gRoot = gTip * vec3(0.2, 0.42, 0.5);
+    float gChar = max(gKind.b, uScorch.y);
+    gTip = mix(gTip, uAsh, gChar);
+    gRoot = mix(gRoot, uAsh * 0.6, gChar);
+    gTip = mix(gTip, uFrost * 0.94, gKind.a * 0.85);
+    gRoot = mix(gRoot, vec3(0.24, 0.42, 0.78), gKind.a * 0.8);
+}
+
+// Per-vertex blade lighting (the FIXED_BLADE block's math, folded in as a function): a blade is
+// 1-3 px, so the sun and hemisphere terms only need the vertex, the shadow is one fetch, and the
+// source's translucent back-light and two point lights ride along here too - the fragment stage
+// is then only haze, glitter and finalize.
+void bladeLit(vec3 alb, vec3 N, highp vec3 world, float t, out mediump vec3 col, out mediump float sun) {
+    alb *= 1.0 - 0.3 * uWeather.x;
+    mediump vec3 V = normalize(uCam - world);
+    mediump float ndl = dot(N, uSunDir);
+    mediump float cel = smoothstep(-0.47, -0.38, ndl) * (0.45 + 0.3 * clamp(ndl, 0.0, 1.0));
+    mediump float back = max(dot(-V, uSunDir), 0.0);
+    back *= back;  // the source's pow2 (kLitVS squares twice: these blades are thinner than tufts)
+    highp vec3 shadowCoord = (uShadowVP * vec4(world + N * 0.06, 1.0)).xyz;
+    mediump float sh = 1.0;
+    if (uShadowTaps > 0 && (cel > 0.0 || back > 0.0) &&
+        shadowCoord.x > 0.0 && shadowCoord.x < 1.0 &&
+        shadowCoord.y > 0.0 && shadowCoord.y < 1.0 && shadowCoord.z < 1.0)
+        sh = texture(uShadow, shadowCoord);
+    sh = mix(sh, smoothstep(0.35, 0.65, sh), uToon);
+    // like the source's lit(): sun reaches the top of the blade, sky its root
+    mediump vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5) * (0.3 + 0.7 * t)
+                    + uSunCol * (cel * sh * (0.5 + 0.5 * t));
+    col = alb * Ld * 0.31830989;  // 1/pi
+    // against the sun a blade is lit through
+    col += alb * uSunCol * vec3(0.85, 1.0, 0.3) * (back * sh * t * 0.3);
+    for (int i = 0; i < 2; ++i) {  // the two point lights (fires, lanterns)
+        highp vec3 dl = uPLPos[i].xyz - world;
+        highp float d2 = dot(dl, dl), cutoff = uPLPos[i].w;
+        if (d2 < cutoff * cutoff) {
+            highp float d = sqrt(d2);
+            vec3 l = vec3(dl) / d;
+            float r = d / cutoff;
+            float fall = clamp(1.0 - r * r * r * r, 0.0, 1.0);
+            float att = fall * fall / max(d * d, 1.0);
+            float nl = max(dot(N, l), 0.0) * 0.6 + 0.4;  // a blade has no dark side
+            col += alb * (uPLCol[i] * (att * nl) * (0.35 + 0.65 * t));
+        }
+    }
+    sun = cel * sh;
+}
+)";
+
+// One blade strip, instanced. Outputs are packed like kLitVS's: two vec4s + a vec3.
+inline const char* kGrassVS = R"(#version 300 es
+layout(location = 0) in highp vec3 aPos;   // the strip: x -1..1 across, y 0..1 up the blade
+layout(location = 5) in highp vec4 aSeed;  // per instance: xy tile-local place, z/w its character
+uniform highp vec3 uSize;      // x half width, y height, z how much wider with distance
+
+out highp vec4 vA;        // world position xyz, t up the blade
+out mediump vec4 vBlade;  // the finished pre-tonemap colour (lit per vertex)
+out mediump vec3 vAux;    // frost, the sun that reached it, spare
+
+void main() {
+    highp vec2 gW; highp float gDist, gY; mediump vec4 gKind; mediump float gKeep;
+    grassPlace(aSeed, gW, gDist, gY, gKind, gKeep);
+    vec2 gLean = grassLean(gW, aSeed, gKind.a);
+    highp float gLL = min(length(gLean), 1.5);
+    // growth from the ground's presence channel, height and width from the seed
+    float gGrow = smoothstep(0.35, 0.6, gKind.r);
+    float gH = uSize.y * (0.5 + 0.8 * aSeed.w * aSeed.w + 0.25 * aSeed.z) * gGrow * gKeep
+             * (0.75 + 0.6 * aNoise(gW * 0.06 + 9.0));
+    // scorched: four blades in five are gone, in drifts, and what is left is short
+    gH *= 1.0 - uScorch.w * mix(0.45, 1.0, step(fract(aSeed.z * 7.31 + aSeed.w * 3.7),
+                                               0.55 + 0.4 * aNoise(gW * 0.21 + 4.0)));
+    highp float gWd = uSize.x * (0.7 + 0.6 * aSeed.z) * (1.0 + gDist * uSize.z) * step(0.001, gH);
+    highp float gT = aPos.y;
+    // its width is turned mostly square to the eye: a blade is never seen edge-on
+    vec2 gToEye = normalize(uCam.xz - gW + 1e-4), gSq = vec2(-gToEye.y, gToEye.x);
+    highp float gAng = aSeed.z * 18.85;
+    vec2 gOwn = vec2(-sin(gAng), cos(gAng));
+    vec2 gAcross = normalize(mix(gOwn * sign(dot(gOwn, gSq) + 1e-4), gSq, 0.6));
+    highp vec3 world = vec3(gW.x, gY - 0.03, gW.y);
+    world.xz += gLean * gT * gT * gH + gAcross * aPos.x * gWd * pow(1.0 - gT, 0.7);
+    world.y += gH * gT * (1.0 - 0.3 * gLL * gLL * gT);
+    // colour root..tip, then per-vertex light (the FIXED_BLADE philosophy, see kGrassLib)
+    mediump vec3 gTip, gRoot;
+    meadowGrass(gW, aSeed, gKind, gTip, gRoot);
+    mediump vec3 alb = mix(gRoot, gTip, smoothstep(0.0, 0.85, gT));
+    mediump vec3 N = normalize(vec3(gAcross.x * 0.4, 1.0, gAcross.y * 0.4));
+    mediump vec3 col;
+    mediump float sun;
+    bladeLit(alb, N, world, gT, col, sun);
+    // the crest of the same wave the lean rode catches the sun (the source's gust sparkle)
+    highp float spark = sin(dot(gW, vec2(0.16, 0.05)) - uTime * 1.1);
+    vBlade = vec4(col + uSunCol * (0.07 * sun * spark * gT * gT), 1.0);
+    vA = vec4(world, gT);
+    vAux = vec3(gKind.a, sun, 0.0);
+    gl_Position = uViewProj * vec4(world, 1.0);
+}
+)";
+
+inline const char* kGrassFSHead = R"(#version 300 es
+precision mediump float;
+precision mediump sampler2DShadow;
+in highp vec4 vA;
+in mediump vec4 vBlade;
+in mediump vec3 vAux;
+#define vWorld vA.xyz
+uniform highp vec3 uCam;
+uniform highp float uTime;
+uniform mediump vec4 uHaze;      // x, y: distance haze start / full
+uniform mediump vec3 uFogCol;
+uniform mediump vec3 uFogSunCol;
+uniform mediump vec3 uSkySunDir;
+out vec4 oColor;
+float aHash(highp vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+)";
+
+inline const char* kGrassFSBody = R"(
+void main() {
+    vec3 c = vBlade.rgb;
+    highp vec3 toCam = uCam - vWorld;
+    highp float dist = length(toCam);
+    // distance haze: the same melt into the horizon colour the blade path uses
+    float hz = smoothstep(uHaze.x, uHaze.y, float(dist));
+    if (hz > 0.0) {
+        vec3 V = vec3(toCam / max(dist, 1e-3));
+        float sv = pow(max(dot(-V, uSkySunDir), 0.0), 6.0);
+        c = mix(c, mix(uFogCol, uFogSunCol, sv), hz);
+    }
+    // rimed, it glitters: here and there a crystal catches the sun, never the same one for long
+    if (vAux.x > 0.03) {
+        highp vec2 gq = floor(vWorld.xz * 46.0 + vWorld.y * 23.0);
+        highp float gh = aHash(gq);
+        c += vec3(1.3, 1.6, 2.0) * vAux.x
+           * step(0.95, aHash(gq + floor(uTime * 3.0 + gh * 5.0)))
+           * (0.3 + 0.7 * vA.w) * (0.4 + 0.6 * vAux.y);
+    }
+    oColor = vec4(finalizeColor(c), 1.0);
+}
+)";
+
+// Flower stems: a 5-vertex strip, the same PLACE/LEAN/FLOWER code, lit per vertex and drawn opaque
+// with the grass (the source's stems are a uG4 ramp; flowers stand in the same tiling as grass).
+inline const char* kFlowerStemVS = R"(#version 300 es
+layout(location = 0) in highp vec3 aPos;   // the strip: x -1..1 across, y 0..1 up the stem
+layout(location = 5) in highp vec4 aSeed;
+
+out highp vec4 vA;
+out mediump vec4 vBlade;
+out mediump vec3 vAux;
+
+void main() {
+    highp vec2 gW; highp float gDist, gY; mediump vec4 gKind; mediump float gKeep;
+    grassPlace(aSeed, gW, gDist, gY, gKind, gKeep);
+    vec2 gLean = grassLean(gW, aSeed, gKind.a);
+    highp float gLL = min(length(gLean), 1.5);
+    // FLOWER: which flower grows here, and whether one does (kinds keep to their own drifts)
+    float fZone = aNoise(gW * 0.045 + 70.0), fPick = fract(aSeed.z * 7.13 + aSeed.w * 3.7);
+    float fKind = fZone < 0.34 ? (fPick < 0.7 ? 0.0 : 3.0) : fZone < 0.52 ? (fPick < 0.75 ? 1.0 : 2.0)
+               : fZone < 0.7 ? (fPick < 0.65 ? 2.0 : 4.0) : (fPick < 0.6 ? 3.0 : 1.0);
+    float fThere = step(aSeed.w, min(1.0, gKind.g * 1.15)) * gKind.r * gKeep
+                 * (1.0 - smoothstep(0.1, 0.5, gKind.b)) * (1.0 - 0.7 * gKind.a);
+    float fTall = (fKind < 0.5 ? 0.46 : fKind < 1.5 ? 0.42 : fKind < 2.5 ? 0.34 : fKind < 3.5 ? 0.3 : 0.38)
+                * (0.75 + 0.5 * aSeed.z) * fThere;
+    highp float fT = aPos.y;
+    // billboard the stem's width around the view axis, lean its whole length
+    vec2 fToEye = normalize(uCam.xz - gW + 1e-4), fSq = vec2(-fToEye.y, fToEye.x);
+    highp vec3 world = vec3(gW.x, gY - 0.02, gW.y);
+    world.xz += gLean * 0.42 * fTall * fT * fT + fSq * aPos.x * 0.007 * step(0.001, fTall);
+    world.y += fTall * (1.0 - 0.12 * gLL * gLL) * fT;
+    // the uG4 green ramp, lit per vertex like the blades
+    mediump vec3 N = normalize(vec3(fSq.x * 0.4, 1.0, fSq.y * 0.4));
+    mediump vec3 col;
+    mediump float sun;
+    bladeLit(uG4 * (0.55 + 0.5 * fT), N, world, fT, col, sun);
+    vA = vec4(world, fT);
+    vBlade = vec4(col, 1.0);
+    vAux = vec3(0.0, sun, 0.0);  // stems don't glitter
+    gl_Position = uViewProj * vec4(world, 1.0);
+}
+)";
+
+// Flower heads: a quad at the stem top, expanded in view space (the source's project_vertex
+// replace) so heads stay square to the eye - the only billboard-style expansion in the engine.
+inline const char* kFlowerHeadVS = R"(#version 300 es
+layout(location = 0) in highp vec3 aPos;   // the quad: xy -1..1
+layout(location = 5) in highp vec4 aSeed;
+uniform highp mat4 uView;
+uniform highp mat4 uProj;
+uniform mediump vec3 uPetal[5];
+
+out mediump vec2 vC;              // the quad's -1..1: the petal SDF's domain
+flat out mediump vec3 vKind;      // petal count, seed.z, the head's half-size
+out mediump vec3 vCol;
+out highp vec4 vA;                // world position (the stem top)
+
+void main() {
+    highp vec2 gW; highp float gDist, gY; mediump vec4 gKind; mediump float gKeep;
+    grassPlace(aSeed, gW, gDist, gY, gKind, gKeep);
+    vec2 gLean = grassLean(gW, aSeed, gKind.a);
+    highp float gLL = min(length(gLean), 1.5);
+    float fZone = aNoise(gW * 0.045 + 70.0), fPick = fract(aSeed.z * 7.13 + aSeed.w * 3.7);
+    float fKind = fZone < 0.34 ? (fPick < 0.7 ? 0.0 : 3.0) : fZone < 0.52 ? (fPick < 0.75 ? 1.0 : 2.0)
+               : fZone < 0.7 ? (fPick < 0.65 ? 2.0 : 4.0) : (fPick < 0.6 ? 3.0 : 1.0);
+    float fThere = step(aSeed.w, min(1.0, gKind.g * 1.15)) * gKind.r * gKeep
+                 * (1.0 - smoothstep(0.1, 0.5, gKind.b)) * (1.0 - 0.7 * gKind.a);
+    float fTall = (fKind < 0.5 ? 0.46 : fKind < 1.5 ? 0.42 : fKind < 2.5 ? 0.34 : fKind < 3.5 ? 0.3 : 0.38)
+                * (0.75 + 0.5 * aSeed.z) * fThere;
+    highp vec3 fTop = vec3(gW.x, gY, gW.y);
+    fTop.xz += gLean * 0.42 * fTall;
+    fTop.y += fTall * (1.0 - 0.12 * gLL * gLL);
+    float fSize = (fKind < 0.5 ? 0.085 : fKind < 1.5 ? 0.06 : fKind < 2.5 ? 0.055 : fKind < 3.5 ? 0.04 : 0.07)
+                * (0.8 + 0.4 * aSeed.w) * step(0.001, fTall);
+    vC = aPos.xy;
+    vKind = vec3(fKind < 0.5 ? 4.0 : fKind < 1.5 ? 8.0 : fKind < 2.5 ? 13.0 : fKind < 3.5 ? 5.0 : 1.0,
+                 aSeed.z, fSize);
+    vCol = uPetal[int(fKind)] * (0.82 + 0.36 * aSeed.w);
+    vA = vec4(fTop, 1.0);
+    // expand in view space, after the stem has been put where it stands
+    highp vec4 mv = uView * vec4(fTop, 1.0);
+    mv.xy += aPos.xy * fSize;
+    gl_Position = uProj * mv;
+}
+)";
+
+inline const char* kFlowerHeadFSHead = R"(#version 300 es
+precision mediump float;
+in mediump vec2 vC;
+flat in mediump vec3 vKind;
+in mediump vec3 vCol;
+in highp vec4 vA;
+#define vWorld vA.xyz
+uniform highp vec3 uCam;
+uniform mediump vec4 uScorch;     // y charred, z dried
+uniform mediump vec3 uSunDir;
+uniform mediump vec3 uSunCol;
+uniform mediump vec3 uHemiSky;
+uniform mediump vec3 uHemiGround;
+uniform mediump vec4 uHaze;      // x, y: distance haze start / full
+uniform mediump vec3 uFogCol;
+uniform mediump vec3 uFogSunCol;
+uniform mediump vec3 uSkySunDir;
+out vec4 oColor;
+)";
+
+inline const char* kFlowerHeadFSBody = R"(
+void main() {
+    // the shape of a head, by how many petals it has (grass.js HEAD, verbatim): fR is 0 at the
+    // petal's middle and 1 at its edge
+    float fN = vKind.x, fRad = length(vC), fAng = atan(vC.y, vC.x), fR, fEye = 0.0, fTone = 0.0;
+    if (fN < 1.5) {
+        // a tuft: several small florets, each its own hashed place and tone (hashes in highp:
+        // the sin*43758 trick is meaningless at mediump's 10-bit mantissa)
+        fR = 2.0;
+        for (int i = 0; i < 6; i++) {
+            float fi = float(i);
+            highp vec2 h = fract(sin(vec2(fi * 12.9898 + vKind.y * 91.7, fi * 78.233 + vKind.y * 47.3)) * 43758.5453);
+            float r = length(vC - (h - 0.5) * 1.1) / 0.42;
+            if (r < fR) { fR = r; fTone = h.x * 2.0 - 1.0; }
+        }
+    } else {
+        // petals: a radial SDF with a rotationally repeating angular term
+        float turn = fAng / 6.2832 * fN + vKind.y, k = abs(fract(turn) - 0.5) * 2.0;
+        highp float hl = fract(sin(floor(turn) * 91.3 + vKind.y * 7.0) * 437.5);
+        float L = fN > 9.5 ? 0.78 + 0.2 * hl : 0.72 + 0.26 * sqrt(1.0 - k * k);
+        float wide = fN > 9.5 ? 0.7 * sin(3.1416 * clamp(fRad / L, 0.0, 1.0)) + 0.1 : 2.0;
+        fR = max(fRad / L, k / wide);
+        fTone = k * 2.0 - 1.0;
+        fEye = step(fRad, fN > 9.5 ? 0.3 : 0.2);
+        if (fEye > 0.5) fR = fRad;
+    }
+    float fAA = fwidth(fR) + 1e-4, fA = 1.0 - smoothstep(1.0 - fAA, 1.0 + fAA, fR);
+    if (fA < 0.03) discard;
+    vec3 fAlb = vCol * (1.0 + 0.16 * fTone);
+    // scorched: dried to straw first, then charred
+    fAlb = mix(fAlb, vec3(dot(fAlb, vec3(0.35, 0.5, 0.15))) * vec3(1.5, 1.05, 0.4), uScorch.z * 0.7);
+    fAlb = mix(fAlb, vec3(0.04, 0.03, 0.025), uScorch.y);
+    // the eye's colour, fixed per kind (13 petals orange, 8 dark, 5 amber, 4 near-black)
+    fAlb = mix(fAlb, fN > 9.5 ? vec3(0.9, 0.5, 0.03) : fN > 6.5 ? vec3(0.03, 0.03, 0.2)
+                     : fN > 4.5 ? vec3(0.75, 0.38, 0.02) : vec3(0.02, 0.015, 0.03), fEye);
+    // heads face the eye, so they light like a camera-facing card, plus the source's back-light
+    highp vec3 toCam = uCam - vWorld;
+    highp float dist = length(toCam);
+    vec3 fV = vec3(toCam / max(dist, 1e-3));
+    float ndl = dot(fV, uSunDir);
+    float cel = smoothstep(-0.47, -0.38, ndl) * (0.45 + 0.3 * clamp(ndl, 0.0, 1.0));
+    float back = max(dot(-fV, uSunDir), 0.0);
+    back *= back;
+    vec3 Ld = mix(uHemiGround, uHemiSky, 0.75) + uSunCol * (cel);
+    vec3 fC = fAlb * Ld * 0.31830989 + fAlb * uSunCol * (back * 0.5);
+    float hz = smoothstep(uHaze.x, uHaze.y, float(dist));
+    if (hz > 0.0) {
+        float sv = pow(max(dot(fV, uSkySunDir), 0.0), 6.0);
+        fC = mix(fC, mix(uFogCol, uFogSunCol, sv), hz);
+    }
+    // premultiplied: drawn after the opaque grass, blended, depth test on
+    oColor = vec4(finalizeColor(fC) * fA, fA);
+}
+)";
+
 // Rain: thin streak lines (GL_LINES), premultiplied colour per vertex.
 inline const char* kLineVS = R"(#version 300 es
 layout(location = 0) in highp vec3 aPos;

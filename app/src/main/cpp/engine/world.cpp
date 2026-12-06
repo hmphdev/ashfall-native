@@ -1809,5 +1809,113 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
     for (auto& v : out.verts) v.a = 120;  // 60 m cull distance (the byte also caps at 510 m)
 }
 
+namespace {
+
+// The vista-site half of a scatter rule's acceptance: World::siteFactor's maths, free of a World
+// (the bake owns none), walked over a site list fetched once per bake. The site affinity is what
+// turns the uniform flower scatter into drifts, so the baked flower channel must read the same
+// field or the GPU flowers would stand where the scattered ones thin out.
+float siteFactorOf(const ScatterRule& r, const std::vector<VistaSite>& sites, float x, float z) {
+    if (r.siteGroup <= 0 || r.siteAff <= 0.f) return 1.f;
+    const uint32_t bit = 1u << (r.siteGroup - 1);
+    const VistaSite* best = nullptr;
+    float bestD = 1e30f;
+    for (const VistaSite& s : sites) {
+        if (!(s.recipe & bit)) continue;
+        const float d = std::hypot(x - s.x, z - s.z);
+        if (d < bestD) { bestD = d; best = &s; }
+    }
+    if (!best) return 1.f;
+    const float u = bestD / std::max(1.f, best->radius);
+    if (u >= 1.f) return 1.f;
+    return 1.f + r.siteAff * (1.f - smoothstep(0.f, 1.f, u));
+}
+
+// The trail half (World::trailFactor's maths on the generator directly): keep-out inside
+// trailKeep, boost inside the fringe band. trailDistance is memoized per 64 m cell and the chunk
+// builders have usually warmed the very cells a bake walks, so 37k of these are mostly lookups.
+float trailFactorOf(const WorldGen& g, const ScatterRule& r, float x, float z) {
+    if (r.trailKeep <= 0.f && r.trailBand <= 0.f) return 1.f;
+    const float d = g.trailDistance(x, z);
+    if (r.trailKeep > 0.f && d < r.trailKeep) return 0.f;
+    if (r.trailBand > 0.f && d >= r.trailLo && d <= r.trailHi) return 1.f + r.trailBand;
+    return 1.f;
+}
+
+}  // namespace
+
+// Bakes the ground the GPU grass stands on (plan §2.2): kind is n*n RGBA8 texels, height n*n exact
+// ground() heights, covering the n-texel kGrassGroundSize rect grassGroundRect() centres on (x, z).
+// The channels merge what the source kept in tKind and tState: r presence (the blade rule's
+// clusterDensity - the same field the ring and the chunk scatter read, so the patches line up
+// across the handover - times the biome's weight in the mix, with the ring's keep-outs and the
+// scatter's trail factor), g flower density (each flower/clover rule's acceptance: cluster, site
+// affinity, trail band), b scorch (the ember wastes' weight in the mix), a frost (the snow biomes'
+// weight). Blade height is NOT baked: the tall-swath field (grassHeightScale) is noise the shader
+// can fold into its own aNoise, and the heights here must stay exact so roots sit on the ground.
+// Settlement keep-out uses the full radius, like the ring; a rule's nearWater is not honoured (no
+// flower rule uses it, and shoreDistance would cost 30 height() calls a texel).
+void bakeGrassGround(const WorldGen& g, float x, float z, int n, uint8_t* kind, float* height) {
+    float ox, oz;
+    grassGroundRect(x, z, n, ox, oz);
+    const float s = kGrassGroundSize / n;
+    const auto& all = biomes();
+    // Per biome: the blade rule the ring picks (the first grass_/snowgrass_ rule), and the flower
+    // rules (the scatter's flower3_/flower4_/clover_ families). Hoisted out of the texel loop - a
+    // lookup per texel would be a string compare over every rule, 37k times.
+    struct BiomeGrass { const ScatterRule* blade = nullptr; std::vector<const ScatterRule*> flowers; };
+    std::vector<BiomeGrass> bg(all.size());
+    for (size_t b = 0; b < all.size(); ++b)
+        for (const ScatterRule& r : all[b].scatter) {
+            const std::string& f = r.family;
+            if (startsWith(f, "grass_") || startsWith(f, "snowgrass_")) { if (!bg[b].blade) bg[b].blade = &r; }
+            else if (startsWith(f, "flower") || startsWith(f, "clover_")) bg[b].flowers.push_back(&r);
+        }
+    // Sites and structures fetched once per bake, not per texel: everything the rect can reach.
+    // 0.71 is half the rect's diagonal; 68 is the widest city a keep-out can be tested against.
+    std::vector<VistaSite> sites;
+    g.vistasNear(x, z, kGrassGroundSize * 0.71f + VistaSite::kMaxRadius, sites);
+    std::vector<Structure> near;
+    g.structuresNear(x, z, kGrassGroundSize * 0.71f + 68.f, near);
+    const bool anyNear = !near.empty();
+    auto byte = [](float f) { return (uint8_t)std::lround(clampf(f, 0.f, 1.f) * 255.f); };
+    for (int j = 0; j < n; ++j) {
+        const float pz = oz + (j + 0.5f) * s;
+        for (int i = 0; i < n; ++i) {
+            const float px = ox + (i + 0.5f) * s;
+            const Ground gr = g.ground(px, pz);
+            uint8_t* texel = kind + ((size_t)j * n + i) * 4;
+            height[(size_t)j * n + i] = gr.h;
+            // the ring's keep-outs, verbatim: no grass in the sea, a river channel or a settlement's
+            // yard. Villages also own their streets, so this covers the scatter's street test too.
+            bool keepOut = gr.h < kSeaLevel + 0.3f || gr.river > 0.05f;
+            if (!keepOut && anyNear)
+                for (const Structure& st : near)
+                    if (std::hypot(px - st.x, pz - st.z) < st.radius) { keepOut = true; break; }
+            float presence = 0.f, flower = 0.f, scorch = 0.f, frost = 0.f;
+            for (int m = 0; m < gr.mix.n; ++m) {
+                const BiomeGrass& bgm = bg[gr.mix.id[m]];
+                const float w = gr.mix.w[m];
+                if (all[gr.mix.id[m]].ashFall) scorch += w;
+                if (all[gr.mix.id[m]].snow) frost += w;
+                if (keepOut) continue;  // water and yards still count toward scorch and frost
+                // presence sums the blend like the scatter's acceptance does (each biome places its
+                // blades at its own weight), so a seam between two grassy biomes keeps its cover
+                if (bgm.blade)
+                    presence += w * clusterDensity(*bgm.blade, px, pz) * trailFactorOf(g, *bgm.blade, px, pz);
+                // flower density: the rules' own acceptance, so the GPU drifts land where the
+                // scattered flowers did; max, not sum - two species in one spot is one flower
+                for (const ScatterRule* r : bgm.flowers)
+                    flower = std::max(flower, w * clusterDensity(*r, px, pz) * siteFactorOf(*r, sites, px, pz) *
+                                          trailFactorOf(g, *r, px, pz));
+            }
+            texel[0] = byte(presence);
+            texel[1] = byte(flower);
+            texel[2] = byte(scorch);
+            texel[3] = byte(frost);
+        }
+    }
+}
+
 }  // namespace ash
 

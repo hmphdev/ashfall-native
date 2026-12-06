@@ -340,11 +340,49 @@ Renderer::Batch Renderer::uploadGlow(const std::vector<GlowVertex>& v, const std
     return b;
 }
 
+// Static instanced batch (the GPU grass's geometry, plan §6): a strip mesh in the engine's Vertex
+// layout (only aPos is consumed) plus a divisor-1 seed attribute at location 5. The seed buffer
+// is sized for the top quality tier at upload and never touched again - lower presets draw fewer
+// instances, nothing is re-uploaded (the source's less()).
+Renderer::Batch Renderer::uploadInstanced(const Vertex* v, int vCount, const uint32_t* idx, int iCount,
+                                          const float* seeds, int instanceCount) {
+    Batch b;
+    glGenVertexArrays(1, &b.vao);
+    glBindVertexArray(b.vao);
+    glGenBuffers(1, &b.vbo);
+    glBindBuffer(GL_ARRAY_BUFFER, b.vbo);
+    glBufferData(GL_ARRAY_BUFFER, vCount * sizeof(Vertex), v, GL_STATIC_DRAW);
+    glGenBuffers(1, &b.ibo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, b.ibo);
+    if (vCount <= 65535) {
+        idx16_.assign(idx, idx + iCount);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx16_.size() * 2, idx16_.data(), GL_STATIC_DRAW);
+        b.indexType = GL_UNSIGNED_SHORT;
+    } else {
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, iCount * 4, idx, GL_STATIC_DRAW);
+    }
+    const GLsizei st = sizeof(Vertex);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, st, (void*)0);
+    // the seed: one vec4 per instance, the whole instance's place and character
+    glGenBuffers(1, &b.seedVbo);
+    glBindBuffer(GL_ARRAY_BUFFER, b.seedVbo);
+    glBufferData(GL_ARRAY_BUFFER, (size_t)instanceCount * 16, seeds, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 4, GL_FLOAT, GL_FALSE, 16, (void*)0);
+    glVertexAttribDivisor(5, 1);
+    glBindVertexArray(0);
+    b.count = (GLsizei)iCount;
+    b.instances = (GLsizei)instanceCount;
+    return b;
+}
+
 
 void Renderer::freeBatch(Batch& b) {
     if (b.vao) glDeleteVertexArrays(1, &b.vao);
     if (b.vbo) glDeleteBuffers(1, &b.vbo);
     if (b.ibo) glDeleteBuffers(1, &b.ibo);
+    if (b.seedVbo) glDeleteBuffers(1, &b.seedVbo);
     b = Batch{};
 }
 
@@ -611,6 +649,132 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
         ember_ = uploadMesh(ember);
         for (int i = 0; i < 3; ++i) flames_[i] = uploadMesh(flames[i]);
     }
+
+    // ---- GPU grass (plan §1-§6): programs, static instanced geometry, ground textures ----
+    {
+        GLint vtex = 0;
+        glGetIntegerv(GL_MAX_VERTEX_TEXTURE_IMAGE_UNITS, &vtex);
+        // tGrassHeight is fetched in the vertex shader. GLES3 requires >= 1 (only ancient desktop GL
+        // could report 0), but some old Mali drivers only filter 8-bit textures there - the R16F
+        // linear fetch is the thing to watch on-device. If a device ever fails here, the fallback is
+        // baking height into the seed attribute instead (CPU re-upload per bake, plan §5.3).
+        ASH_LOGI("MAX_VERTEX_TEXTURE_IMAGE_UNITS = %d (grass VS fetches R16F + RGBA8 there)", vtex);
+        // the three vertex shaders share kGrassLib's uniforms and functions; insert it after the
+        // version line the way buildLit injects its defines
+        auto withLib = [](const char* vs) {
+            std::string s = vs;
+            s.insert(s.find('\n') + 1, shaders::kGrassLib);
+            return s;
+        };
+        gp_.id = linkProgram(withLib(shaders::kGrassVS),
+                             std::string(shaders::kGrassFSHead) + shaders::kFinalize + shaders::kGrassFSBody);
+        fstem_.id = linkProgram(withLib(shaders::kFlowerStemVS),
+                                std::string(shaders::kGrassFSHead) + shaders::kFinalize + shaders::kGrassFSBody);
+        fhead_.id = linkProgram(withLib(shaders::kFlowerHeadVS),
+                                std::string(shaders::kFlowerHeadFSHead) + shaders::kFinalize +
+                                    shaders::kFlowerHeadFSBody);
+        if (!gp_.id || !fstem_.id || !fhead_.id) return false;
+        auto grassUniforms = [&](GrassProg& P) {
+            GLuint p = P.id;
+            auto U = [&](const char* n) { return glGetUniformLocation(p, n); };
+            P.viewProj = U("uViewProj"); P.view = U("uView"); P.proj = U("uProj");
+            P.cam = U("uCam"); P.time = U("uTime"); P.tile = U("uTile"); P.fade = U("uFade"); P.size = U("uSize");
+            P.push = U("uPush[0]"); if (P.push < 0) P.push = U("uPush");
+            P.wind = U("uWind"); P.scorch = U("uScorch"); P.map = U("uGrassMap");
+            P.kind = U("uTGrassKind"); P.height = U("uTGrassHeight");
+            P.sunDir = U("uSunDir"); P.sunCol = U("uSunCol"); P.hemiSky = U("uHemiSky"); P.hemiGround = U("uHemiGround");
+            P.g1 = U("uG1"); P.g2 = U("uG2"); P.g3 = U("uG3"); P.g4 = U("uG4");
+            P.frost = U("uFrost"); P.ash = U("uAsh"); P.weather = U("uWeather");
+            P.shadowVP = U("uShadowVP"); P.shadowTaps = U("uShadowTaps"); P.shadow = U("uShadow");
+            P.toon = U("uToon"); P.plPos = U("uPLPos[0]"); if (P.plPos < 0) P.plPos = U("uPLPos");
+            P.plCol = U("uPLCol[0]"); if (P.plCol < 0) P.plCol = U("uPLCol");
+            P.petal = U("uPetal[0]"); if (P.petal < 0) P.petal = U("uPetal");
+            P.haze = U("uHaze"); P.fogCol = U("uFogCol"); P.fogSunCol = U("uFogSunCol"); P.skySunDir = U("uSkySunDir");
+            P.exposure = U("uExposure"); P.grade = U("uGrade"); P.invRes = U("uInvRes");
+        };
+        grassUniforms(gp_);
+        grassUniforms(fstem_);
+        grassUniforms(fhead_);
+
+        // Static geometry, all one Vertex layout (only aPos consumed). Seeds: Rng per layer with
+        // the source's own numbers (11/23/37, grass.js seeds()), sized for the HIGH tier so lower
+        // presets draw a prefix of a fixed field and the meadow never re-rolls.
+        constexpr int kNearCount = 40000, kFarCount = 60000, kFlowerCount = 12000;
+        auto blade = [&](int segs) {
+            std::vector<Vertex> v;
+            std::vector<uint32_t> idx;
+            auto vert = [](float x, float y) {
+                // only aPos is consumed; the rest of the 32-byte layout stays zeroed
+                return Vertex{{x, y, 0.f}, {}, {}, {0.f, 0.f}, {}};
+            };
+            for (int j = 0; j < segs; j++) {
+                v.push_back(vert(-1.f, (float)j / segs));
+                v.push_back(vert(1.f, (float)j / segs));
+            }
+            v.push_back(vert(0.f, 1.f));
+            for (int j = 0; j < segs - 1; j++) {
+                const int a = j * 2;
+                idx.insert(idx.end(), {a, a + 1, a + 2, a + 1, a + 3, a + 2});
+            }
+            const int a = (segs - 1) * 2;
+            idx.insert(idx.end(), {a, a + 1, a + 2});
+            return std::make_pair(v, idx);
+        };
+        auto seeds = [](int count, uint32_t seed) {
+            std::vector<float> s((size_t)count * 4);
+            Rng r(seed);
+            for (auto& f : s) f = r.next();
+            return s;
+        };
+        {
+            auto [v, i] = blade(3);   // near: 7 verts, 18 indices per blade
+            grassNear_ = uploadInstanced(v.data(), (int)v.size(), i.data(), (int)i.size(),
+                                         seeds(kNearCount, 11).data(), kNearCount);
+        }
+        {
+            auto [v, i] = blade(2);   // far: 5 verts, 12 indices
+            grassFar_ = uploadInstanced(v.data(), (int)v.size(), i.data(), (int)i.size(),
+                                        seeds(kFarCount, 23).data(), kFarCount);
+        }
+        {
+            // stems: the source's 5-vertex strip
+            const Vec3 sP[5] = {{-1, 0, 0}, {1, 0, 0}, {-1, 0.5f, 0}, {1, 0.5f, 0}, {0, 1, 0}};
+            std::vector<Vertex> v;
+            for (const Vec3& p : sP) v.push_back(Vertex{{p.x, p.y, p.z}, {}, {}, {0.f, 0.f}, {}});
+            const uint32_t i[9] = {0, 1, 2, 1, 3, 2, 2, 3, 4};
+            flowerStems_ = uploadInstanced(v.data(), 5, i, 9, seeds(kFlowerCount, 37).data(), kFlowerCount);
+        }
+        {
+            // heads: a quad, expanded in view space by the vertex shader
+            const Vec3 hP[4] = {{-1, -1, 0}, {1, -1, 0}, {1, 1, 0}, {-1, 1, 0}};
+            std::vector<Vertex> v;
+            for (const Vec3& p : hP) v.push_back(Vertex{{p.x, p.y, p.z}, {}, {}, {0.f, 0.f}, {}});
+            const uint32_t i[6] = {0, 1, 2, 0, 2, 3};
+            flowerHeads_ = uploadInstanced(v.data(), 4, i, 6, seeds(kFlowerCount, 37).data(), kFlowerCount);
+        }
+
+        // the ground maps (plan §2.2): RGBA8 kind (r presence, g flowers, b scorch, a frost) and
+        // R16F exact heights, immutable 192^2, filled by setGrassGround as the player walks
+        constexpr int N = kGrassGroundN;
+        auto groundTex = [&](GLenum internalFormat) {
+            GLuint id = 0;
+            glGenTextures(1, &id);
+            glBindTexture(GL_TEXTURE_2D, id);
+            glTexStorage2D(GL_TEXTURE_2D, 1, internalFormat, N, N);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            return id;
+        };
+        grassKindTex_ = groundTex(GL_RGBA8);
+        grassHeightTex_ = groundTex(GL_R16F);
+        grassReady_ = false;
+        // the tier's draw counts (quality_ is already q here); the seed buffers hold the HIGH cap
+        grassNear_.instances = (GLsizei)quality_.grassNear;
+        grassFar_.instances = (GLsizei)quality_.grassFarInst;
+        flowerStems_.instances = flowerHeads_.instances = (GLsizei)quality_.flowerInst;
+    }
     makeShadowTarget();
     GLenum err = glGetError();
     if (err != GL_NO_ERROR) ASH_LOGE("renderer init: GL error 0x%x", err);
@@ -696,6 +860,21 @@ void Renderer::setNearGrass(MeshBuilder& mb, std::vector<World::Cell>&& cells) {
     nearGrass_ = uploadMesh(mb);
 }
 
+// The GPU grass's ground (plan §2.3): glTexSubImage2D into the immutable 192^2 textures. The gen
+// id is the stream's staleness guard (a superseded bake must not overwrite a newer one - the
+// caller drops stale builds before calling). The rect's world origin goes to the shaders as
+// uGrassMap: x0, z0, 1/size, size (the source uMap convention).
+void Renderer::setGrassGround(const uint8_t* kind, const float* height, float x0, float z0, uint32_t) {
+    if (!grassKindTex_) return;
+    glBindTexture(GL_TEXTURE_2D, grassKindTex_);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kGrassGroundN, kGrassGroundN, GL_RGBA, GL_UNSIGNED_BYTE, kind);
+    glBindTexture(GL_TEXTURE_2D, grassHeightTex_);
+    // R16F uploads as 32-bit floats per channel (GLES3 conversion rules)
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kGrassGroundN, kGrassGroundN, GL_RED, GL_FLOAT, height);
+    grassMap_ = {x0, z0, 1.f / kGrassGroundSize, kGrassGroundSize};
+    grassReady_ = true;
+}
+
 void Renderer::setMount(const MeshBuilder& mb) {
     freeBatch(mount_);
     if (!mb.idx.empty()) mount_ = uploadMesh(mb);
@@ -712,6 +891,12 @@ void Renderer::setQuality(const Quality& q) {
     if ((q.shadowTaps > 0) != (quality_.shadowTaps > 0)) shadowDirty_ = true;  // not drawn while off
     const bool resized = q.renderShort != quality_.renderShort || (q.dynFps > 0) != (quality_.dynFps > 0);
     quality_ = q;
+    // GPU grass: the source's less() - fewer instances of the same fixed seed field, no re-upload
+    if (grassNear_.seedVbo) {
+        grassNear_.instances = (GLsizei)q.grassNear;
+        grassFar_.instances = (GLsizei)q.grassFarInst;
+        flowerStems_.instances = flowerHeads_.instances = (GLsizei)q.flowerInst;
+    }
     if (resized && fxaa_[0].id) {
         updateSceneSize();
         makeSceneTarget();
@@ -1039,6 +1224,151 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
         tris_ += e.second->count / 3;
     }
     if (!shState) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
+}
+
+// ---- GPU grass (plan §3/§6) ----
+// Texture units in drawGrass: 0 texArray, 1 shadow, 2 nrmArray (the lit pass's), 3 sky (the sky
+// and water passes rebind their own). 4 and 5 are free for the whole frame: the grass maps are
+// bound once here and the lit program's units 0-2 are left exactly as the next lit draw expects.
+
+void Renderer::drawInstanced(const Batch& b) {
+    if (!b.instances || !b.count) return;
+    glBindVertexArray(b.vao);
+    glDrawElementsInstanced(GL_TRIANGLES, b.count, b.indexType, nullptr, b.instances);
+    draws_++;
+    tris_ += b.count / 3 * b.instances;
+}
+
+// Every uniform the grass programs share (locations left at -1 by a program that optimized the
+// uniform out are skipped - glUniform* on -1 is a silent no-op, and these programs deliberately
+// don't all use everything: heads have no uSize, blades no uPetal).
+void Renderer::setGrassFrame(const GrassProg& p, const FrameParams& f, const Mat4& viewProj) {
+    if (p.viewProj >= 0) glUniformMatrix4fv(p.viewProj, 1, GL_FALSE, viewProj.m);
+    if (p.view >= 0) glUniformMatrix4fv(p.view, 1, GL_FALSE, f.view.m);
+    if (p.proj >= 0) glUniformMatrix4fv(p.proj, 1, GL_FALSE, f.proj.m);
+    if (p.cam >= 0) setVec3(p.cam, f.camPos);
+    if (p.time >= 0) glUniform1f(p.time, f.time);
+    if (p.push >= 0) {
+        float push[16];
+        for (int i = 0; i < 4; ++i) push[i * 4] = f.push[i].x, push[i * 4 + 1] = f.push[i].y,
+                                     push[i * 4 + 2] = f.push[i].z, push[i * 4 + 3] = f.push[i].w;
+        glUniform4fv(p.push, 4, push);
+    }
+    if (p.wind >= 0) glUniform4f(p.wind, f.wind.x, f.wind.y, f.wind.z, f.wind.w);
+    if (p.scorch >= 0) glUniform4f(p.scorch, f.scorch.x, f.scorch.y, f.scorch.z, f.scorch.w);
+    if (p.map >= 0) glUniform4f(p.map, grassMap_.x, grassMap_.y, grassMap_.z, grassMap_.w);
+    if (p.sunDir >= 0) setVec3(p.sunDir, sunDir_);
+    if (p.sunCol >= 0) setVec3(p.sunCol, curSun_);
+    if (p.hemiSky >= 0) setVec3(p.hemiSky, curHemiSky_);
+    if (p.hemiGround >= 0) setVec3(p.hemiGround, hemiGround_);
+    if (p.g1 >= 0) setVec3(p.g1, f.g1);
+    if (p.g2 >= 0) setVec3(p.g2, f.g2);
+    if (p.g3 >= 0) setVec3(p.g3, f.g3);
+    if (p.g4 >= 0) setVec3(p.g4, f.g4);
+    if (p.ash >= 0) setVec3(p.ash, Vec3(0.16f, 0.15f, 0.13f));       // source's #2a2622
+    if (p.frost >= 0) setVec3(p.frost, Vec3(0.87f, 0.95f, 1.0f));    // source's #dff2ff
+    if (p.weather >= 0) glUniform4f(p.weather, f.wet, f.rainAmount, f.flash, 0.f);
+    if (p.shadowVP >= 0) glUniformMatrix4fv(p.shadowVP, 1, GL_FALSE, shadowVP_.m);
+    if (p.toon >= 0) glUniform1f(p.toon, toonV_);
+    if (p.plPos >= 0 || p.plCol >= 0) {
+        const float plCut = (f.debug & DBG_NO_POINT_LIGHTS) ? 0.f : 1.f;
+        float plPos[8], plCol[6];
+        for (int i = 0; i < 2; ++i) {
+            const auto& l = f.lights[i];
+            plPos[i * 4] = l.pos.x; plPos[i * 4 + 1] = l.pos.y; plPos[i * 4 + 2] = l.pos.z;
+            plPos[i * 4 + 3] = l.radius * plCut;
+            plCol[i * 3] = l.color.x; plCol[i * 3 + 1] = l.color.y; plCol[i * 3 + 2] = l.color.z;
+        }
+        if (p.plPos >= 0) glUniform4fv(p.plPos, 2, plPos);
+        if (p.plCol >= 0) glUniform3fv(p.plCol, 2, plCol);
+    }
+    if (p.petal >= 0) {
+        float petal[15];
+        for (int i = 0; i < 5; ++i) petal[i * 3] = f.petal[i].x, petal[i * 3 + 1] = f.petal[i].y,
+                                      petal[i * 3 + 2] = f.petal[i].z;
+        glUniform3fv(p.petal, 5, petal);
+    }
+    if (p.haze >= 0) glUniform4f(p.haze, atmos_.hazeStart, atmos_.hazeEnd, 0.f, 0.f);
+    if (p.fogCol >= 0) setVec3(p.fogCol, fogCol_);
+    if (p.fogSunCol >= 0) setVec3(p.fogSunCol, fogSunCol_);
+    if (p.skySunDir >= 0) setVec3(p.skySunDir, skySunDir_);
+    if (p.exposure >= 0) glUniform1f(p.exposure, atmos_.exposure);
+    if (p.grade >= 0) setVec3(p.grade, atmos_.grade);
+    if (p.invRes >= 0) glUniform2f(p.invRes, 1.f / sceneW_, 1.f / sceneH_);
+    // samplers: the grass maps on 4 and 5, the shadow map on 1 (same unit as the lit programs)
+    if (p.kind >= 0) glUniform1i(p.kind, 4);
+    if (p.height >= 0) glUniform1i(p.height, 5);
+    if (p.shadow >= 0) glUniform1i(p.shadow, 1);
+    if (p.shadowTaps >= 0) glUniform1i(p.shadowTaps, quality_.shadowTaps);
+}
+
+// The GPU grass ring (plan §1): near + far blade layers and the flower stems, opaque, per-vertex
+// lit, two-sided. The seeds wrap their own tile around the camera, so there is no ring to rebuild
+// and no batch to stream - only uniforms change per frame. Drawn where the old CPU ring drew; the
+// heads (transparent) come later, in drawGrassHeads.
+void Renderer::drawGrass(const FrameParams& f) {
+    if (!grassReady_ || !gp_.id) return;
+    if (f.debug & DBG_NO_FOLIAGE) return;
+    const Mat4 viewProj = f.proj * f.view;
+    // keep the shared units exactly as the lit pass leaves them (see the comment above)
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, grassKindTex_);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, grassHeightTex_);
+    glActiveTexture(GL_TEXTURE0);
+    glDisable(GL_CULL_FACE);  // blades are seen from both sides
+    struct Layer { Batch* b; float tile; Vec4 fade; Vec3 size; GLint taps; };
+    // near layer: 24 m tile, 3 segs. far: 96 m, 2 segs. Stems share the flowers' 72 m tile. uSize:
+    // x half-width (scaled by the quality's grassWide - the source's less()), y height, z how much
+    // wider with distance. The source's own height noise (aNoise in gH) is in the shader.
+    const Layer layers[3] = {
+        {&grassNear_, 24.f, {8.f, 14.f, 5.f, -100.f}, {0.020f * quality_.grassWide, 0.42f, 0.014f}, quality_.shadowTaps},
+        {&grassFar_, 96.f, {24.f, 46.f, 12.f, 8.f}, {0.035f * quality_.grassWide, 0.50f, 0.025f}, 0},
+        {&flowerStems_, 72.f, {22.f, 34.f, 8.f, -100.f}, {}, quality_.shadowTaps},
+    };
+    for (int i = 0; i < 3; ++i) {
+        const Layer& L = layers[i];
+        if (!L.b->instances) continue;
+        const GrassProg& P = i == 2 ? fstem_ : gp_;
+        otherProgram(P.id);
+        setGrassFrame(P, f, viewProj);
+        glUniform2f(P.tile, L.tile, 0.f);
+        glUniform4f(P.fade, L.fade.x, L.fade.y, L.fade.z, L.fade.w);
+        if (P.size >= 0) glUniform3f(P.size, L.size.x, L.size.y, L.size.z);
+        glUniform1i(P.shadowTaps, L.taps);  // far layer only taps off: it reaches past the shadow fade
+        drawInstanced(*L.b);
+        catTris[5] += (L.b->count / 3) * L.b->instances;  // the grass category (5), drawCells' shape
+    }
+    // Cull face stays off: the cutout cards drawn after this run two-sided too. Unit 0 is rebound
+    // for the lit programs (they own it; the grass maps on 4/5 stay bound for the whole frame).
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
+}
+
+// The flower heads (plan §4): alpha-blended procedural petals, drawn after the opaque grass and
+// before the decals - a soft 4-vertex quad, 24k tris at most, not worth the prepass machinery.
+void Renderer::drawGrassHeads(const FrameParams& f) {
+    if (!grassReady_ || !fhead_.id || !flowerHeads_.instances) return;
+    if (f.debug & DBG_NO_FOLIAGE) return;
+    const Mat4 viewProj = f.proj * f.view;
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, grassKindTex_);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D, grassHeightTex_);
+    glActiveTexture(GL_TEXTURE0);
+    otherProgram(fhead_.id);
+    setGrassFrame(fhead_, f, viewProj);
+    glUniform2f(fhead_.tile, 72.f, 0.f);
+    glUniform4f(fhead_.fade, 22.f, 34.f, 8.f, -100.f);
+    glDisable(GL_CULL_FACE);
+    glDepthMask(GL_FALSE);  // a soft cutout: it never occludes, only blends over
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);  // premultiplied petals
+    drawInstanced(flowerHeads_);
+    catTris[5] += flowerHeads_.count / 3 * flowerHeads_.instances;
+    // the transparent section already runs depth-write-off and two-sided; unit 0 is rebound for
+    // the lit draws that follow (decals), the grass maps on 4/5 stay bound
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
 }
 
 void Renderer::setTarget(GLuint fbo) {
@@ -1712,7 +2042,11 @@ void Renderer::render(const FrameParams& f) {
         setFade(lod, 1.f);
         setPush(1.f);  // blades part around the player
         glUniform1i(lit_.normalMap, 0);  // blades use the flat layer: it has no usable normal map
-        if (nearGrass_.count) drawCells(nearGrass_, nearCells_, kBladeMode, 0.f, false);
+        // A/B fallback: the CPU-built near ring (setNearGrass / buildGrassRing), behind the
+        // DBG_GRASS_RING flag so the worker only builds it when it is actually being compared.
+        // The GPU ring is the live system; drawing both would double the near-field grass.
+        const bool ringMode = (f.debug & DBG_GRASS_RING) || useGrassRing_;
+        if (ringMode && nearGrass_.count) drawCells(nearGrass_, nearCells_, kBladeMode, 0.f, false);
         const float grassFar = quality_.grassFar * lod;
         for (auto* c : order_)
             if (c->dist < grassFar)
@@ -1720,6 +2054,9 @@ void Renderer::render(const FrameParams& f) {
         glUniform1i(lit_.normalMap, quality_.normalMaps ? 1 : 0);
         setPush(0.f);
         setFade(0.f, 0.f);
+        // The GPU grass ring (plan §6), drawn last in the block so the lit-uniform pokes above ran
+        // with a lit program bound - drawGrass binds its own standalone programs.
+        if (!ringMode) drawGrass(f);
     }
     auto cutouts = [&](int mode) {
         for (auto* c : order_) drawCells(c->foliage, c->w->foliageCells, mode, 0.f, c->dist <= kShadowCull);
@@ -1847,6 +2184,9 @@ void Renderer::render(const FrameParams& f) {
     litCur_ = -1;  // rebound by the next lit draw
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
+    // flower heads: the grass's own transparent tail, after the water and before the decals
+    // (plan §4: depth test on, premultiplied, no prepass needed at this triangle count)
+    drawGrassHeads(f);
     if (!(f.debug & DBG_NO_DECALS)) {
         glEnable(GL_POLYGON_OFFSET_FILL);
         glPolygonOffset(0.f, -4.f);  // constant bias only: slope bias pushes decals through props

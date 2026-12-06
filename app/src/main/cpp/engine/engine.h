@@ -30,6 +30,16 @@ enum StateFlags : int {
 
 enum QualityLevel : int { QUALITY_LOW = 0, QUALITY_BALANCED = 1, QUALITY_HIGH = 2 };
 
+// One baked "grass ground" rect (plan §2.2) for the GPU grass: the RGBA8 kind texels (r presence,
+// g flower density, b scorch, a frost), the float heights, and the world rect they cover. Filled by
+// the near worker (bakeGrassGround) and consumed once by the GL thread, which uploads it and drops it.
+struct GrassGround {
+    std::vector<uint8_t> kind;   // kGrassGroundN^2 * 4 texels
+    std::vector<float> height;   // kGrassGroundN^2 exact ground() heights (metres)
+    float x0 = 0, z0 = 0;        // the rect's world origin (grassGroundRect's whole-texel snap)
+    uint32_t gen = 0;            // the generation the bake answered (stale builds are dropped)
+};
+
 class Engine {
 public:
     Engine();
@@ -204,15 +214,21 @@ private:
     std::vector<std::thread> workers_;    // chunk builders (WorldGen is pure, so any thread can build)
     std::thread loader_;                  // loads the packs off the GL thread (startup used to ANR)
     // Dense near-field grass ring (buildGrassRing): requested from the GL thread, built on its own thread.
+    // The same thread also bakes the GPU grass's ground (bakeGrassGround, plan §2.3) onto the same
+    // request: nearReqGround_ rides along whenever the coarser 8 m / biome-change cadence fires.
     std::thread nearThread_;
     std::mutex nearMutex_;
     std::condition_variable nearCv_;
-    bool nearQuit_ = false, nearRequest_ = false;
+    bool nearQuit_ = false, nearRequest_ = false, nearReqGround_ = false;
     float nearReqX_ = 0, nearReqZ_ = 0, nearAtX_ = 1e9f, nearAtZ_ = 1e9f;
     uint32_t nearReqGen_ = 0;
     std::unique_ptr<MeshBuilder> nearBuild_;
     std::vector<World::Cell> nearBuildCells_;  // nearBuild_ already sorted into cells (on the near thread)
     uint32_t nearBuildGen_ = 0;
+    std::unique_ptr<GrassGround> groundBuild_;  // the baked ground, same handoff as nearBuild_
+    uint32_t groundBuildGen_ = 0;
+    float groundAtX_ = 1e9f, groundAtZ_ = 1e9f;  // where the last ground bake was centred (8 m re-bake)
+    int groundBiome_ = -1;                       // dominant biome at the last bake: a change re-bakes
     void nearWorker();
     std::atomic<bool> loadStarted_{false};
     std::atomic<bool> assetsReady_{false};

@@ -106,29 +106,51 @@ void Engine::nearWorker() {
     for (;;) {
         float x, z;
         uint32_t gid;
+        bool bakeGround;
         {
             std::unique_lock<std::mutex> lock(nearMutex_);
             nearCv_.wait(lock, [&] { return nearQuit_ || nearRequest_; });
             if (nearQuit_) return;
             nearRequest_ = false;
             x = nearReqX_; z = nearReqZ_; gid = nearReqGen_;
+            bakeGround = nearReqGround_;
+            nearReqGround_ = false;
         }
         auto g = gen();
         if (!g) continue;
+        // The CPU ring is the DBG_GRASS_RING A/B fallback: only pay its build (and the mesh
+        // upload the GL thread does on install) when it is actually being compared.
+        const bool wantRing = debugFlags_.load() & DBG_GRASS_RING;
         auto mb = std::make_unique<MeshBuilder>();
         // Seed from the world, never from the player: the ring is a slice of one fixed world grid,
         // so a cell must hold the same tuft every rebuild. A position-dependent seed re-rolled all
         // ~2k near tufts on every step, which reads as the whole field flickering.
-        buildGrassRing(*g, meshes_, x, z, 12.f, g->seed(), *mb);
+        if (wantRing) buildGrassRing(*g, meshes_, x, z, 12.f, g->seed(), *mb);
         // Sort into 4 m cells here: done on the GL thread it was a stable sort of the whole ring
         // (tens of thousands of triangles) every 1.5 m walked, a hitch several times a second.
         std::vector<World::Cell> cells;
-        World::sortCells(*mb, cells, 4.f);
+        if (wantRing) World::sortCells(*mb, cells, 4.f);
+        // The GPU grass's ground rect rides the same request. It is the coarser cadence that gates
+        // it (nearReqGround_, set at 8 m or on a biome change), not this 1.5 m wake: ~37k ground()
+        // calls a few times a minute, on this thread, off the render path.
+        std::unique_ptr<GrassGround> ground;
+        if (bakeGround) {
+            ground = std::make_unique<GrassGround>();
+            ground->kind.resize((size_t)kGrassGroundN * kGrassGroundN * 4);
+            ground->height.resize((size_t)kGrassGroundN * kGrassGroundN);
+            bakeGrassGround(*g, x, z, kGrassGroundN, ground->kind.data(), ground->height.data());
+            grassGroundRect(x, z, kGrassGroundN, ground->x0, ground->z0);
+            ground->gen = gid;
+        }
         std::lock_guard<std::mutex> lock(nearMutex_);
         if (nearQuit_) return;
         nearBuild_ = std::move(mb);
         nearBuildCells_ = std::move(cells);
         nearBuildGen_ = gid;
+        if (ground) {
+            groundBuild_ = std::move(ground);  // a bake in flight supersedes an unread one
+            groundBuildGen_ = gid;             // stamped only with the data it describes
+        }
     }
 }
 
@@ -138,14 +160,15 @@ Quality Engine::qualityFor(int level) {
         // 1x anisotropy smears the ground at grazing angles; 2x is the cheapest fix and still low-end.
         // 0.7 pulled grass in to ~20 m, which read as an empty midground; 0.9 keeps it low-end but visible.
         case QUALITY_LOW: q.shadowSize = 1024; q.anisotropy = 2.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
-            q.clutterScale = 0.9f; q.grassFar = 20.f; break;
-        case QUALITY_HIGH: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 4; q.normalMaps = true; break;
+            q.clutterScale = 0.9f; q.grassFar = 20.f; q.grassNear = 14000; q.grassFarInst = 20000; q.flowerInst = 4000; q.grassWide = 1.6f; break;
+        case QUALITY_HIGH: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 4; q.normalMaps = true;
+            q.grassNear = 40000; q.grassFarInst = 60000; q.flowerInst = 12000; q.grassWide = 1.f; break;
         // BALANCED (measured on SD665, perf report): painted textures barely show normal maps, and the
         // building outline pass cost ~4 ms of a 43 ms frame; characters keep their outlines
         // 2x left horizontal stripes across the meadow in the distance: at a grazing angle the
         // ground tile is minified ~10:1 along one axis and two taps undersample it.
         default: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
-            q.clutterScale = 1.0f; q.grassFar = 32.f; break;
+            q.clutterScale = 1.0f; q.grassFar = 32.f; q.grassNear = 24000; q.grassFarInst = 36000; q.flowerInst = 7000; q.grassWide = 1.35f; break;
     }
     return q;
 }
@@ -263,6 +286,9 @@ void Engine::resetWorld() {
     time_ = 0.f;
     peopleT_ = 0.f;
     builtGen_ = genId_.load();
+    // the new world's grass ground bakes at once: the trackers say "no bake yet"
+    groundAtX_ = groundAtZ_ = 1e9f;
+    groundBiome_ = -1;
 }
 
 void Engine::stream(bool all) {
@@ -403,30 +429,59 @@ void Engine::stream(bool all) {
         chunks_[k] = std::move(l);
     }
     if (nearChanged) gatherTimer_ = 0;
-    // dense grass ring: install a finished build, then ask for a new one every few metres walked
+    // dense grass ring + GPU grass ground: install finished builds, then ask for new ones as you walk
     {
         std::unique_ptr<MeshBuilder> ring;
         std::vector<World::Cell> ringCells;
+        std::unique_ptr<GrassGround> ground;
         {
             std::lock_guard<std::mutex> lock(nearMutex_);
             if (nearBuild_ && nearBuildGen_ == gid) {
                 ring = std::move(nearBuild_);
                 ringCells = std::move(nearBuildCells_);
             }
+            if (groundBuild_ && groundBuildGen_ == gid) ground = std::move(groundBuild_);
         }
-        if (ring && glReady_) renderer_.setNearGrass(*ring, std::move(ringCells));
+        if (ring && glReady_) {
+            // the request only fires for it when the flag is on (see below), but a flag turned
+            // off mid-build can still hand one over: drop it
+            if (debugFlags_.load() & DBG_GRASS_RING) renderer_.setNearGrass(*ring, std::move(ringCells));
+        }
+        // The GPU grass consumes this once (its uGrassMap, the textures' whole-texel snapping and
+        // its re-request tracking below all need the rect the bake actually covered).
+        if (ground) {
+            groundAtX_ = px;
+            groundAtZ_ = pz;
+            groundBiome_ = dominant_;  // what triggered this bake, so the next trigger is a real change
+            // upload the bake: kind texels + float heights + the rect's world origin (immutable-
+            // sized textures, glTexSubImage2D - the renderer keeps the rect for uGrassMap)
+            if (glReady_) renderer_.setGrassGround(ground->kind.data(), ground->height.data(),
+                                                  ground->x0, ground->z0, ground->gen);
+        }
     }
     // Rebuild every 1.5 m, not every 3.5: each rebuild adds the crescent of cells that was outside
     // the old disc, and the density taper only makes that crescent sparse where it is thin. At
     // 3.5 m the band just ahead of the player gained up to 7 tufts/m2 in one frame, which is the
     // "grass appearing out of thin air" pop. At 1.5 m it peaks near the chunk scatter's own 2/m2.
-    if (glReady_ && std::hypot(px - nearAtX_, pz - nearAtZ_) > 1.5f) {
+    // (The ring is the DBG_GRASS_RING fallback; without the flag the 1.5 m wake exists only to
+    // carry the 8 m ground bake, so the worker builds a bake and no mesh.)
+    // The ground bake rides the same wake at its own, coarser cadence: 8 m walked, or the dominant
+    // biome changing (the keep-outs and the state channels only turn over at a boundary; inside one
+    // biome the rect carries them with it). dominant_ is what updateAtmosphere already works out
+    // every frame, so the check is a compare - no ground() noise on the GL thread.
+    const bool wantRing = debugFlags_.load() & DBG_GRASS_RING;
+    if (glReady_ && ((wantRing && std::hypot(px - nearAtX_, pz - nearAtZ_) > 1.5f) ||
+                     std::hypot(px - groundAtX_, pz - groundAtZ_) > 8.f || dominant_ != groundBiome_)) {
+        bool wantGround = false;
+        if (std::hypot(px - groundAtX_, pz - groundAtZ_) > 8.f || dominant_ != groundBiome_)
+            groundBiome_ = dominant_, groundAtX_ = px, groundAtZ_ = pz, wantGround = true;
         nearAtX_ = px;
         nearAtZ_ = pz;
         std::lock_guard<std::mutex> lock(nearMutex_);
         nearReqX_ = px;
         nearReqZ_ = pz;
         nearReqGen_ = gid;
+        if (wantGround) nearReqGround_ = true;
         nearRequest_ = true;
         nearCv_.notify_one();
     }
@@ -3622,6 +3677,46 @@ FrameParams Engine::frameParams() {
     f.wet = snow ? 0.f : wx_.wet;
     f.rainAmount = snow ? 0.f : wx_.rain;
     f.flash = wx_.flash;
+    // ---- GPU grass (drawGrass): parting, wind, scorch and the meadow's palette ----
+    {
+        // the player parts the blades around their feet (the source's world.update push);
+        // slots 1..3 are open for combat events - gusts, blasts - none of which exist yet
+        const float speed = std::hypot(player_.vx, player_.vz);
+        f.push[0] = {player_.x, player_.z, 1.1f, 0.5f + 0.25f * std::min(1.f, speed / 4.f)};
+        for (int i = 1; i < 4; ++i) f.push[i] = {0, 0, 1, 0};
+        // a fixed prevailing wind, stronger under overcast. TODO(weather): promote the rain slant
+        // vector (updateWeather) to a real world-space wind so grass, rain and audio agree.
+        f.wind = {0.85f, 0.53f, 0.35f + 0.45f * f.overcast, 0.f};
+        // scorch from the biome blend at the camera; the baked kind map's b channel carries the
+        // per-texel share, this is the global drift that dries and chars as the wastes take over
+        float ash = 0.f, warm = 0.f;
+        const auto& allB = biomes();
+        const int nb = std::min((int)allB.size(), 32);
+        for (int i = 0; i < nb; ++i) {
+            const float w = hereWeights_[i];
+            if (w <= 0.f) continue;
+            if (allB[i].ashFall) ash += w;
+            if (allB[i].id == "forest" || allB[i].id == "redwood" || allB[i].id == "cherry" ||
+                allB[i].id == "savanna")
+                warm += w;
+        }
+        f.scorch = {ash * 0.5f, ash * 0.8f, ash * 0.5f, ash * 0.9f};
+        // the meadow's greens (uG1..uG4): lime by default, warmer where the tree biomes stand -
+        // the same two fields meadowHue mixes, as honest constants. TODO: per-biome palettes.
+        warm = clampf(warm, 0.f, 1.f);
+        const Vec3 lime[4] = {{0.34f, 0.70f, 0.23f}, {0.55f, 0.78f, 0.23f},
+                              {0.81f, 0.82f, 0.35f}, {0.16f, 0.55f, 0.27f}};
+        const Vec3 autumn[4] = {{0.62f, 0.55f, 0.20f}, {0.80f, 0.62f, 0.22f},
+                                {0.78f, 0.66f, 0.30f}, {0.30f, 0.45f, 0.16f}};
+        const Vec3 ps[5] = {{0.91f, 0.27f, 0.18f}, {0.25f, 0.44f, 0.90f}, {1.0f, 0.965f, 0.89f},
+                            {0.97f, 0.81f, 0.16f}, {0.94f, 0.60f, 0.78f}};
+        f.g1 = lerp(lime[0], autumn[0], warm);
+        f.g2 = lerp(lime[1], autumn[1], warm);
+        f.g3 = lerp(lime[2], autumn[2], warm);
+        f.g4 = lerp(lime[3], autumn[3], warm);
+        // petals: the source's palette. TODO: biome palettes (the cherry grove wants pinks)
+        for (int i = 0; i < 5; ++i) f.petal[i] = ps[i];
+    }
     f.debug = debugFlags_.load();
     return f;
 }

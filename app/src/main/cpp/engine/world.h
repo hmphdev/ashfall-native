@@ -77,6 +77,30 @@ std::vector<std::vector<Vec2>> clipTrailToRect(const std::vector<Vec2>& poly, fl
 void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, float radius, uint32_t seed,
                     MeshBuilder& out);
 
+// The GPU grass's ground (bakeGrassGround below): one baked rect of a fixed size, shared by the
+// engine's worker thread (which bakes it) and the renderer (whose uGrassMap points at it), so both
+// derive the same rect without a header of their own.
+constexpr int kGrassGroundN = 192;         // texels per side
+constexpr float kGrassGroundSize = 160.f;  // metres it covers (0.83 m per texel, about one per blade)
+// Where that rect sits: centred on (x, z), but with its origin snapped to the whole-texel world
+// grid, so re-centring on the player slides it a texel at a time and the bilinear field under a
+// standing player never swims. Pure: bakeGrassGround and the renderer agree through it bit for bit.
+inline void grassGroundRect(float x, float z, int n, float& ox, float& oz) {
+    const float s = kGrassGroundSize / n;
+    ox = std::floor((x - kGrassGroundSize * 0.5f) / s) * s;
+    oz = std::floor((z - kGrassGroundSize * 0.5f) / s) * s;
+}
+
+// Bakes the ground the GPU grass stands on (plan §2): `kind` gets n*n RGBA8 texels, `height` n*n
+// exact ground() heights, over the n-texel kGrassGroundSize rect grassGroundRect() places around
+// (x, z) - pass the same (x, z) the renderer will pass it, or the two disagree by a texel.
+// Channels: r grass presence (the blade rule's clusterDensity times its weight in the mix, cut by
+// the ring's keep-outs and scaled by the scatter's trail factor), g flower density (the flower/
+// clover rules' cluster acceptance, site affinity and trail band included), b scorch (ash-biome
+// weight), a frost (snow-biome weight). ~37k ground() calls: a few ms on the worker, and the
+// ground()/trailDistance caches make the repeats cheap.
+void bakeGrassGround(const WorldGen& g, float x, float z, int n, uint8_t* kind, float* height);
+
 // The fire effect meshes (glowing ember, three flame cones), drawn by the renderer at the nearest fires.
 void buildFireFx(int flatLayer, MeshBuilder& ember, MeshBuilder flames[3]);
 

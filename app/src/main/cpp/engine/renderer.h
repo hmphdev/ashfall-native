@@ -26,6 +26,13 @@ struct LineVertex {
 };
 static_assert(sizeof(LineVertex) == 16, "line layout");
 
+// A four-float vector, for the grass's uniform-style state (math.h has no Vec4; this is the only
+// user). Aggregate-initialisable and contiguous so it can be uploaded straight as a uniform array.
+struct Vec4 {
+    float x = 0, y = 0, z = 0, w = 0;
+};
+static_assert(sizeof(Vec4) == 16, "vec4 layout");
+
 struct Quality {
     int shadowSize = 2048;
     float anisotropy = 4.f;
@@ -40,6 +47,13 @@ struct Quality {
     // (its short side, in pixels; 0 = the window's) and upscaled to the window in one more pass.
     int renderShort = 0;
     int upscaler = 1;          // that pass: 0 bilinear, 1 SGSR (edge-adaptive)
+    // GPU grass ring (plan §5.2): instance counts per layer and the blade-width multiplier - the
+    // source's less(share, wide): fewer blades, each wider. These are the BALANCED tier; the HIGH
+    // tier is what the seed buffers in init() are sized for (40k/60k/12k), so per-tier wiring (in
+    // Engine::qualityFor, plan §5.2) must keep the values at or below those caps. Changing either
+    // needs no re-upload: the draw count and uSize.x just shrink.
+    int grassNear = 24000, grassFarInst = 36000, flowerInst = 7000;
+    float grassWide = 1.35f;
     // Dynamic resolution: > 0 keeps GPU time inside this frame rate by drawing the scene smaller
     // (down to dynMin of renderShort) when it can't, measured with GPU timer queries.
     int dynFps = 0;
@@ -72,6 +86,8 @@ enum DebugFlags : int {
     DBG_NO_SOFT = 1048576,   // skip the soft-chest sim; the static mesh draws the region (perf A/B)
     DBG_SOFT_ONLY = 2097152, // test lab: flat background, only the streamed dynamic batch (the chest region)
     DBG_NO_CLOTH = 4194304,  // skip the garment sim; the static mesh draws the clothes (perf A/B)
+    DBG_GRASS_RING = 8388608,  // draw the CPU-built near ring instead of the GPU ring (perf A/B); it
+                               // also re-enables the ring's worker build, so the flag pays the old cost
 };
 
 // The full characters are ~35k triangles: worth it face to face (talking happens within ~4 m), not
@@ -151,6 +167,16 @@ struct FrameParams {
     const std::vector<LineVertex>* creatures = nullptr;  // birds, insects, leaves: flat triangles
     // weather: overcast dims the sun and greys the sky, wet darkens the ground, flash = lightning
     float overcast = 0, wet = 0, rainAmount = 0, flash = 0;
+    // GPU grass (plan §3): the frame's ground state. push: xy pos, z radius, w strength - slot 0 is
+    // the player, 1..3 are combat events (unused yet). wind: xy dir, z strength. scorch: x ash-pale,
+    // y charred, z dried, w grass-gone. g1..g4: the meadow's greens (fresh, yellow, straw, lush) from
+    // the biome blend. petal: the flower head colours, source order.
+    Vec4 push[4];
+    Vec4 wind{0.85f, 0.53f, 0.35f, 0};
+    Vec4 scorch;
+    Vec3 g1{0.34f, 0.70f, 0.23f}, g2{0.55f, 0.78f, 0.23f}, g3{0.81f, 0.82f, 0.35f}, g4{0.16f, 0.55f, 0.27f};
+    Vec3 petal[5] = {{0.91f, 0.27f, 0.18f}, {0.25f, 0.44f, 0.90f}, {1.0f, 0.965f, 0.89f},
+                     {0.97f, 0.81f, 0.16f}, {0.94f, 0.60f, 0.78f}};
     int debug = 0;  // DebugFlags
 };
 
@@ -169,6 +195,10 @@ public:
     // Dense player-centred grass ring, drawn opaque with the blade batches (see buildGrassRing).
     // `cells` are mb sorted by World::sortCells (4 m); the caller does that off the GL thread.
     void setNearGrass(MeshBuilder& mb, std::vector<World::Cell>&& cells);
+    // GPU grass (plan §2.3/§6): uploads one baked ground rect (bakeGrassGround) into the immutable
+    // kind/height textures and records the rect's world origin for the shaders' uGrassMap. Called
+    // on the GL thread from where setNearGrass was, at the bake's own coarser cadence.
+    void setGrassGround(const uint8_t* kind, const float* height, float x0, float z0, uint32_t gen);
     // Uploads the riding horse once; the engine places it every frame through FrameParams::mountModel.
     void setMount(const MeshBuilder& mb);
     void resize(int w, int h);
@@ -178,12 +208,17 @@ public:
     void setTarget(GLuint fbo);
     // The shadow map follows the camera; call when nearby chunks change so it's redrawn.
     void invalidateShadows() { shadowDirty_ = true; }
+    // A/B for the GPU grass: true draws the old CPU-built near ring (setNearGrass) instead of the
+    // instanced ring. Both at once would double the near-field grass, so it's one or the other.
+    void setGrassRing(bool on) { useGrassRing_ = on; }
     size_t chunkCount() const { return chunks_.size(); }
 
 private:
     struct Batch {
         GLuint vao = 0, vbo = 0, ibo = 0;
         GLsizei count = 0;
+        GLsizei instances = 0;   // 0: a plain (non-instanced) draw; > 0: glDrawElementsInstanced
+        GLuint seedVbo = 0;      // instanced only: the per-instance seed attribute (divisor 1)
         GLenum indexType = GL_UNSIGNED_INT;
     };
     struct LitProgram {
@@ -204,6 +239,36 @@ private:
     Batch mount_;                      // the riding horse
     std::vector<World::Cell> nearCells_;
     std::vector<uint16_t> idx16_;      // uploadMesh scratch (16-bit index copy)
+    // ---- GPU grass (plan §1-§4) ----
+    // Static instanced geometry, built once in init(): near/far blade strips, flower stems, head
+    // quads, each with its own fixed seed field. Drawing fewer instances or wider blades is the
+    // whole of quality scaling (the source's less()).
+    Batch grassNear_, grassFar_, flowerStems_, flowerHeads_;
+    GLuint grassKindTex_ = 0, grassHeightTex_ = 0;  // immutable 192^2 RGBA8 + R16F, per plan §2.2
+    Vec4 grassMap_;                   // the baked rect: x0, z0, 1/size, size (world metres)
+    bool grassReady_ = false;         // a bake has been uploaded (until then nothing grows)
+    bool useGrassRing_ = false;       // A/B: draw the CPU-built near ring instead of the GPU ring
+    // the three standalone programs: blades, stems (both draw with the grass FS), heads
+    struct GrassProg {
+        GLuint id = 0;
+        GLint viewProj = -1, view = -1, proj = -1, cam = -1, time = -1, tile = -1, fade = -1, size = -1,
+              push = -1, wind = -1, scorch = -1, map = -1, kind = -1, height = -1, sunDir = -1,
+              sunCol = -1, hemiSky = -1, hemiGround = -1, g1 = -1, g2 = -1, g3 = -1, g4 = -1,
+              frost = -1, ash = -1, weather = -1, shadowVP = -1, shadowTaps = -1, shadow = -1,
+              toon = -1, plPos = -1, plCol = -1, petal = -1, haze = -1, fogCol = -1, fogSunCol = -1,
+              skySunDir = -1, exposure = -1, grade = -1, invRes = -1;
+    };
+    GrassProg gp_{}, fstem_{}, fhead_{};
+    // Sets every uniform the three programs share (locations are -1 where a program optimized it
+    // out; those uploads are silently ignored). Per-layer uTile/uFade/uSize are set by drawGrass.
+    void setGrassFrame(const GrassProg& p, const FrameParams& f, const Mat4& viewProj);
+    Batch uploadInstanced(const Vertex* v, int vCount, const uint32_t* idx, int iCount,
+                          const float* seeds, int instanceCount);
+    void drawInstanced(const Batch& b);
+    // The ring itself: near + far blade layers and the stems, opaque and per-vertex lit (called
+    // where the old near ring drew); drawGrassHeads is its transparent tail (before the decals).
+    void drawGrass(const FrameParams& f);
+    void drawGrassHeads(const FrameParams& f);
     // modes 0-8 (see the lit shader), then the specialised extras: blades and characters
     static constexpr int kBladeMode = 9;
     // characters (skinned: head weight + breathing), lit and ink; everything else is compiled without
