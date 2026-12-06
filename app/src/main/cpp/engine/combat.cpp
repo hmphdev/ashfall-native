@@ -66,6 +66,7 @@ void startAttack(Combatant& f, Strike strike) {
     f.strike = strike;
     f.hitThisSwing = false;
     f.attackBuffer = f.dodgeBuffer = 0;
+    for (int i = 0; i < Combatant::kTrailSamples; ++i) { f.trail[i] = {}; f.trailAge[i] = 0; }
     exhaust(f, attackFrames(strike).stamina);
 }
 void startDodge(Combatant& f) {
@@ -115,7 +116,11 @@ CombatEvent strikeBody(Combatant& atk, Combatant& def) {
         if (def.current_state == S::WindingUp || def.current_state == S::Active) enter(def, S::Recovery);
         postureDamage(def, spec.posture * .75f);
     }
-    return {def.current_state == S::Staggered ? CombatCue::Break : CombatCue::Hit, at, 4};
+    // flesh: hold the slash echo through the hitstop so the arc reads as the thing that cut
+    if (atk.current_state == S::Active)
+        for (int i = 0; i < Combatant::kTrailSamples; ++i)
+            if (atk.trailAge[i] > 0.f) atk.trailAge[i] = std::max(atk.trailAge[i], 3.f);
+    return {def.current_state == S::Staggered ? CombatCue::Break : CombatCue::Hit, at, 6};
 }
 
 bool bladeClash(const Capsule& ap, const Capsule& ac, const Capsule& bp, const Capsule& bc, Vec3& at) {
@@ -168,6 +173,13 @@ void setCombatPose(Combatant& f, Vec3 feet, float yaw) {
 void advanceCombat(Combatant& f, const CombatInput& in) {
     f.frame = std::min(f.frame + 1, 3600);
     if (f.current_state == S::Dead) return;
+    // slash echoes age here (per fighter, per tick, frozen with the swing in hitstop): a swing
+    // that never resolves (duel torn down, parry, death) still fades out naturally
+    for (int i = 0; i < Combatant::kTrailSamples; ++i)
+        if (f.trailAge[i] > 0.f) {
+            f.trailAge[i] -= 1.f;
+            if (f.trailAge[i] <= 0.f) { f.trailAge[i] = 0.f; f.trail[i] = {}; }
+        }
     f.parryCooldown = std::max(0, f.parryCooldown - 1);
     if (f.current_state == S::BladeLock) {
         if (in.attack) ++f.mash;
@@ -343,17 +355,18 @@ Capsule swordPose(const Combatant& f) {
     const DuelPose p = (clipPlay && phase == 0 && w < 1.f) ? f.entryPose : duelPose(f);
     const Vec3 base = f.feet + right * p.guard.x + up * p.guard.y + fw * p.guard.z;
     const Vec3 planar = right * std::sin(p.yaw) + fw * std::cos(p.yaw);
-    const Vec3 tip = base + (planar * std::cos(p.pitch) + up * std::sin(p.pitch)) * 1.06f;
+    constexpr float kBladeLen = 1.28f;  // a real curved sabre: guard-to-tip well past the elbow
+    const Vec3 tip = base + (planar * std::cos(p.pitch) + up * std::sin(p.pitch)) * kBladeLen;
     if (!clipPlay) {
         return {base, tip, .10f};
     }
     const Vec3 clipBase = f.feet + right * clip.bladeBase.x + up * clip.bladeBase.y + fw * clip.bladeBase.z;
     const Vec3 clipTip = f.feet + right * clip.bladeTip.x + up * clip.bladeTip.y + fw * clip.bladeTip.z;
-    // Blend base + direction, then rebuild the tip at exactly 1.06: lerping capsules whole
+    // Blend base + direction, then rebuild the tip at exactly kBladeLen: lerping capsules whole
     // would shorten the blade mid-blend, and drawSword scales the mesh to capsule length.
     const Vec3 dir = lerp(tip - base, clipTip - clipBase, w);
     const Vec3 mixed = lerp(base, clipBase, w);
-    return {mixed, mixed + dir * (1.06f / length(dir)), .10f};
+    return {mixed, mixed + dir * (kBladeLen / length(dir)), .10f};
 }
 
 bool sweptBladeHits(const Capsule& from, const Capsule& to, const Capsule& target) {
@@ -373,6 +386,20 @@ bool sweptBladeHits(const Capsule& from, const Capsule& to, const Capsule& targe
 CombatEvent resolveCombat(Combatant& a, Combatant& b, bool reachable) {
     const bool activeA = a.current_state == S::Active, activeB = b.current_state == S::Active;
     const Capsule ac = activeA ? swordPose(a) : Capsule{}, bc = activeB ? swordPose(b) : Capsule{};
+    // record the sweep for the slash echo: a sample every tick the blade is live and moving,
+    // skipped on the frozen launch tick (contact crossing is the echo's leading edge)
+    for (Combatant* f : {&a, &b}) {
+        const bool live = (f == &a ? activeA && !a.hitThisSwing : activeB && !b.hitThisSwing) && f->frame > 0;
+        const Capsule& c = f == &a ? ac : bc;
+        if (live && length(c.tip - c.base) > .01f) {
+            for (int i = Combatant::kTrailSamples - 1; i > 0; --i) {
+                f->trail[i] = f->trail[i - 1];
+                f->trailAge[i] = f->trailAge[i - 1];
+            }
+            f->trail[0] = c;
+            f->trailAge[0] = 10.f;
+        }
+    }
     const Capsule ap = (a.frame == 0 || a.weapon_hitbox.radius == 0) ? ac : a.weapon_hitbox;
     const Capsule bp = (b.frame == 0 || b.weapon_hitbox.radius == 0) ? bc : b.weapon_hitbox;
     a.weapon_hitbox = ac;
@@ -424,6 +451,7 @@ void cancelCombat(Combatant& f) {
     }
     f.attackBuffer = f.dodgeBuffer = f.mash = 0;
     f.weapon_hitbox = {};
+    // a cancelled swing's echo is left to fade on its own (aging runs in advanceCombat)
 }
 
 }  // namespace ash

@@ -294,6 +294,7 @@ private:
     std::atomic<int> combatStatusOut_{0};
     std::string duelKey_;
     float combatAcc_ = 0, combatScan_ = 0, drawSword_ = 0, respawnIn_ = 0, combatKick_ = 0;
+    float combatShakePhase_ = 0;  // real-time phase for the steel-ring wobble (time_ freezes in hitstop)
     int hitstopFrames_ = 0;
     struct CombatSpark { Vec3 pos{}, vel{}; float life = 0, maxLife = 1; uint32_t color = 0; };
     CombatSpark combatSparks_[64];

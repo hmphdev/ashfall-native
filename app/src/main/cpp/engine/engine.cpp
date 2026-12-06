@@ -3007,7 +3007,11 @@ FrameParams Engine::frameParams() {
     float aspect = (float)width_ / height_;
     float fov = (aspect < 0.9f ? 84.f : (aspect > 1.7f ? 62.f : 70.f)) + 5.f * sprintK_;
     f.proj = perspective(fov * PI / 180.f, aspect, 0.05f, 400.f);
-    f.view = Mat4::rotZ(-player_.roll - combatKick_ * .30f) * Mat4::rotX(-player_.pitch + combatKick_) *
+    // steel-on-flesh ring: a fast decaying camera wobble through the hitstop frames (the
+    // world clock freezes then, so the phase runs on the real-time spark clock)
+    const float ring = hitstopFrames_ > 0 ? .0042f * (float)hitstopFrames_ * std::sin(combatShakePhase_) : 0.f;
+    f.view = Mat4::rotZ(-player_.roll - combatKick_ * .30f - ring * .55f) *
+             Mat4::rotX(-player_.pitch + combatKick_ + ring) *
              Mat4::rotY(-player_.yaw) * Mat4::translation(-camPos_);
     f.camPos = camPos_;
     f.camRight = {f.view.m[0], f.view.m[4], f.view.m[8]};
@@ -3017,6 +3021,10 @@ FrameParams Engine::frameParams() {
         visual.feet = {player_.x, camPos_.y - kEye, player_.z};
         visual.yaw = player_.yaw;
         f.playerBlade = swordPose(visual);
+        for (int i = 0; i < Combatant::kTrailSamples; ++i) {
+            f.playerEcho.span[i] = playerCombat_.trail[i];
+            f.playerEcho.age[i] = playerCombat_.trailAge[i];
+        }
     }
     f.time = time_;
     f.atmos = atmos_;
@@ -3271,6 +3279,10 @@ FrameParams Engine::frameParams() {
             if (dueling) {
                 const auto& combat = agIt->second.combat;
                 f.enemyBlade = swordPose(combat);
+                for (int i = 0; i < Combatant::kTrailSamples; ++i) {
+                    f.enemyEcho.span[i] = combat.trail[i];
+                    f.enemyEcho.age[i] = combat.trailAge[i];
+                }
                 f.enemyCombatHead = combat.feet + Vec3{0, p.headPivotY + .42f, 0};
                 f.enemyPosture = combat.posture;
                 if (combat.current_state == CombatState::WindingUp && combat.strike == Strike::Perilous)

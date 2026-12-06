@@ -34,6 +34,11 @@ struct Combatant {
     int frame = 0, postureDelay = 0, staminaDelay = 0, parryCooldown = 0;
     int attackBuffer = 0, dodgeBuffer = 0, mash = 0;
     bool winded = false, hitThisSwing = false;
+    // slash-echo history: the last kTrailSamples blade spans, young[0] newest. resolveCombat
+    // pushes while a swing is live; advanceCombat ages/fades it outside the strike.
+    static constexpr int kTrailSamples = 8;
+    Capsule trail[kTrailSamples]{};
+    float trailAge[kTrailSamples]{};
 };
 struct CombatInput {
     bool attack = false, block = false, blockPressed = false, dodge = false, feint = false;

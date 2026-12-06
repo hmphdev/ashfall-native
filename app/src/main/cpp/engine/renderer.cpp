@@ -176,6 +176,9 @@ void main() {
 
 // The cutting edge spans local Y=0 to Y=1; only the guard and handle extend past the base.
 // Flat faces, brighter bevels, a brass crossguard and a dark grip, all in one static mesh.
+// Y scales with the blade capsule length (drawSword's {1, len, 1}); X/Z are metres. The
+// proportions are a real two-hander: 10cm of steel at the base, and a grip long enough that
+// the off hand (seated ~0.25m down the handle by combat_anim's LEFT_GRIP_OFF) is on wood.
 MeshBuilder makeSword() {
     MeshBuilder mesh;
     Geo blade;
@@ -196,8 +199,8 @@ MeshBuilder makeSword() {
     for (int i = 0; i < 6; ++i) {
         const int j = (i + 1) % 6;
         const float tint = i % 3 == 1 ? 0.69f : 1.f;
-        const Vec3 a = p(i, .78f, .034f, .010f), b = p(j, .78f, .034f, .010f);
-        face(p(i, 0, .043f, .013f), a, b, p(j, 0, .043f, .013f), tint, true);
+        const Vec3 a = p(i, .78f, .037f, .011f), b = p(j, .78f, .037f, .011f);
+        face(p(i, 0, .050f, .0155f), a, b, p(j, 0, .050f, .0155f), tint, true);
         face(a, {0, 1, 0}, b, {}, tint, false);
     }
     Material steel, brass, leather;
@@ -205,9 +208,9 @@ MeshBuilder makeSword() {
     brass.color = 0xb98342; brass.metalness = 0.55f;
     leather.color = 0x462f34;
     mesh.add(blade, Mat4::identity(), steel);
-    mesh.add(geoBox(.17f, .033f, .044f), Mat4::translation({0, -.014f, 0}), brass);
-    mesh.add(geoCylinder(.020f, .017f, .13f, 6), Mat4::translation({0, -.086f, 0}), leather);
-    mesh.add(geoCylinder(.023f, .019f, .024f, 6), Mat4::translation({0, -.161f, 0}), brass);
+    mesh.add(geoBox(.19f, .036f, .050f), Mat4::translation({0, -.016f, 0}), brass);
+    mesh.add(geoCylinder(.021f, .018f, .27f, 6), Mat4::translation({0, -.155f, 0}), leather);
+    mesh.add(geoCylinder(.024f, .020f, .028f, 6), Mat4::translation({0, -.302f, 0}), brass);
     return mesh;
 }
 
@@ -1340,6 +1343,26 @@ void Renderer::lighting(const Atmosphere& a) {
     skyLum_ = hz.x * 0.2126f + hz.y * 0.7152f + hz.z * 0.0722f;
 }
 
+// The first-person blade is a viewmodel: the world swing kept in the camera's yaw frame,
+// anchored low-right, pitched/rolled with the view. Shared by drawSword and the slash echo so
+// the trail hangs exactly where the blade sweeps.
+struct ViewModelSpan { Vec3 base, axis; float side, low, depth; };
+static ViewModelSpan viewModelMap(const FrameParams& f, const Capsule& blade) {
+    const Vec3 span = blade.tip - blade.base;
+    const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
+    const Vec3 levelBack = normalize(Vec3{back.x, 0, back.z});
+    const Vec3 levelRight{levelBack.z, 0, -levelBack.x};
+    const Vec3 rel = blade.base - f.camPos;
+    ViewModelSpan vm;
+    vm.axis = Vec3{dot(span, levelRight), span.y, dot(span, levelBack)};
+    // Both ends stay away from the near plane even if turning mid-swing.
+    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f));
+    vm.side = std::min(.18f + .57f * dot(rel, levelRight), .56f * vm.depth / f.proj.m[0]);
+    vm.low = -.59f + .48f * (rel.y + .64f);
+    vm.base = f.camPos + f.camRight * vm.side + f.camUp * vm.low - back * vm.depth;
+    return vm;
+}
+
 void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsule& blade, bool player) {
     if (blade.radius <= 0.f) return;
     const Vec3 span = blade.tip - blade.base;
@@ -1348,30 +1371,19 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
     Vec3 base = blade.base;
     Mat4 rotation, sleeveModel;
     if (player) {
-        // Keep the world swing in the camera's yaw frame, then pitch/roll it with the actual view.
-        // A low/right anchor leaves the aim point clear at rest and on guard. This is a viewmodel:
-        // same blade length and swing, but not placed at the collision endpoints on screen.
+        const ViewModelSpan vm = viewModelMap(f, blade);
+        base = vm.base;
         const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
-        const Vec3 levelBack = normalize(Vec3{back.x, 0, back.z});
-        const Vec3 levelRight{levelBack.z, 0, -levelBack.x};
-        const Vec3 rel = base - f.camPos;
-        const Vec3 axis{dot(span, levelRight), span.y, dot(span, levelBack)};
-        float depth = 1.48f - .40f * dot(rel, levelBack);
-        // Both ends stay away from the near plane even if turning mid-swing.
-        depth = std::max(depth, .76f + std::max(axis.z, 0.f));
-        const float side = std::min(.18f + .57f * dot(rel, levelRight), .56f * depth / f.proj.m[0]);
-        const float low = -.59f + .48f * (rel.y + .64f);
-        base = f.camPos + f.camRight * side + f.camUp * low - back * depth;
         Mat4 toWorld = Mat4::identity();
         toWorld.m[0] = f.camRight.x; toWorld.m[1] = f.camRight.y; toWorld.m[2] = f.camRight.z;
         toWorld.m[4] = f.camUp.x; toWorld.m[5] = f.camUp.y; toWorld.m[6] = f.camUp.z;
         toWorld.m[8] = back.x; toWorld.m[9] = back.y; toWorld.m[10] = back.z;
-        const Mat4 grip = Mat4::alignY(axis);
+        const Mat4 grip = Mat4::alignY(vm.axis);
         rotation = toWorld * grip;
         // Solve the cuff in view space: the wrist rides the hilt, but the elbow stays just
         // below frame on the right, not on the sword's axis during a horizontal cut.
-        const Vec3 wrist = Vec3{side, low, -depth} + grip.dir({kWrist.x, kWrist.y * len, kWrist.z});
-        const float elbowDepth = .68f * depth;
+        const Vec3 wrist = Vec3{vm.side, vm.low, -vm.depth} + grip.dir({kWrist.x, kWrist.y * len, kWrist.z});
+        const float elbowDepth = .68f * vm.depth;
         const Vec3 elbow{std::min(.85f, .90f * elbowDepth / f.proj.m[0]),
                          -1.28f * elbowDepth / f.proj.m[5], -elbowDepth};
         const Vec3 arm = elbow - wrist;
@@ -1410,6 +1422,74 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
     };
     drawPart(sword_, player ? sword_.count : bareSwordCount_, model);
     if (player) drawPart(swordSleeve_, swordSleeve_.count, sleeveModel);
+}
+
+// ---------------------------------------------------------------- slash echo
+// The white arc behind a live swing: a ribbon swept by the blade's last spans, oldest fading.
+// Two strips (0 and 0.5 width) give the arc a hot core and a soft wing, drawn additively.
+static void pushEcho(std::vector<LineVertex>& out, const FrameParams::SlashEcho& echo, bool player,
+                     const FrameParams& f) {
+    constexpr int N = Combatant::kTrailSamples;
+    Vec3 base[N], tip[N];
+    int live[N], count = 0;
+    for (int i = 0; i < N; ++i) {
+        if (echo.age[i] <= 0.f || echo.span[i].radius <= 0.f) continue;
+        Vec3 b = echo.span[i].base, t = echo.span[i].tip;
+        if (player) {
+            // the viewmodel blade runs base + toWorld*axis (|axis| is the span length), exactly
+            // like drawSword's model matrix: alignY(axis) is the rotation, len the scale
+            const ViewModelSpan vm = viewModelMap(f, echo.span[i]);
+            const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
+            b = vm.base;
+            t = b + f.camRight * vm.axis.x + f.camUp * vm.axis.y + back * vm.axis.z;
+        }
+        base[count] = b; tip[count] = t; live[count] = i;
+        ++count;
+    }
+    if (count < 2) return;
+    auto vert = [&](Vec3 p, float a) {
+        const uint8_t v = (uint8_t)clampf(a * 255.f, 0.f, 255.f);
+        out.push_back({p.x, p.y, p.z, 255, 255, 255, v});
+    };
+    // strips between consecutive spans; alpha eases with age (newest = age 10) and sweeps a
+    // taper from hot tip to fainter base, brightest just under the blade
+    for (int k = 1; k < count; ++k) {
+        const float young = clampf((echo.age[live[k]] + echo.age[live[k - 1]]) * .5f / 6.f, 0.f, 1.f);
+        const float body = young * .34f, core = young * .55f;
+        const Vec3* b0 = &base[k - 1]; const Vec3* t0 = &tip[k - 1];
+        const Vec3* b1 = &base[k];   const Vec3* t1 = &tip[k];
+        const Vec3 m0{.5f * (b0->x + t0->x), .5f * (b0->y + t0->y), .5f * (b0->z + t0->z)};
+        const Vec3 m1{.5f * (b1->x + t1->x), .5f * (b1->y + t1->y), .5f * (b1->z + t1->z)};
+        // outer wing quad (0-width at base, full at tip)
+        vert(*b0, 0.f); vert(*t0, body); vert(*b1, 0.f);
+        vert(*b1, 0.f); vert(*t0, body); vert(*t1, body);
+        // hot core quad near the tip
+        vert(*t0, core); vert(m0, core); vert(*t1, core);
+        vert(*t1, core); vert(m1, core); vert(m0, core);
+    }
+}
+
+void Renderer::drawSlashEcho(const FrameParams& f, const Mat4& viewProj, const FrameParams::SlashEcho& echo, bool player) {
+    if (f.debug & DBG_NO_SLASH) return;
+    echoVerts_.clear();
+    pushEcho(echoVerts_, echo, player, f);
+    if (echoVerts_.empty()) return;
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    otherProgram(lineProg_);
+    glUniformMatrix4fv(lnVP_, 1, GL_FALSE, viewProj.m);
+    glBindVertexArray(lineVao_);
+    glBindBuffer(GL_ARRAY_BUFFER, lineVbo_);
+    const size_t n = std::min(echoVerts_.size(), lineCap_);
+    glBufferData(GL_ARRAY_BUFFER, lineCap_ * sizeof(LineVertex), nullptr, GL_STREAM_DRAW);  // orphan
+    glBufferSubData(GL_ARRAY_BUFFER, 0, n * sizeof(LineVertex), echoVerts_.data());
+    glDisable(GL_CULL_FACE);
+    glDepthMask(GL_FALSE);  // the echo is pure light: never blocks the blade drawn after it
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)n);
+    glDepthMask(GL_FALSE);
+    glEnable(GL_CULL_FACE);
+    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    draws_++;
 }
 
 void Renderer::drawCombatMarker(const FrameParams& f, const Mat4& viewProj) {
@@ -1777,6 +1857,8 @@ void Renderer::render(const FrameParams& f) {
 
     glBlendFunc(GL_ONE, GL_ONE);
     setFxAlpha(0.82f);
+    // the enemy's slash echo rides just under the additive flames
+    drawSlashEcho(f, viewProj, f.enemyEcho, false);
     if (!(f.debug & DBG_NO_FLAMES))
         for (const auto& fx : f.fires)
             for (int i = 0; i < 3; ++i) drawLit(flames_[i], fx.flames[i], 4);
@@ -1851,8 +1933,14 @@ void Renderer::render(const FrameParams& f) {
     glDepthMask(GL_TRUE);
     if (f.playerBlade.radius > 0.f) {
         // Reserve the foreground depth slice for the viewmodel; its own facets still depth-test.
+        // The slash echo rides the same slice (an overlay tied to the blade's sweep), drawn
+        // first so the steel lands on top of the fading arc.
         glEnable(GL_CULL_FACE);
         glDepthRangef(0.f, .03f);
+        glDepthMask(GL_TRUE);
+        drawSlashEcho(f, viewProj, f.playerEcho, true);
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
         drawSword(f, viewProj, f.playerBlade, true);
         glDepthRangef(0.f, 1.f);
     }

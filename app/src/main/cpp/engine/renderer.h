@@ -61,6 +61,7 @@ enum DebugFlags : int {
     DBG_NO_OUTLINES = 1024,  // skip every ink-outline pass (characters and buildings)
     DBG_NO_TERRAIN = 2048,   // skip the splat ground
     DBG_NO_CHARACTERS = 4096,// skip the NPC and the people
+    DBG_NO_SLASH = 8192,     // skip the white slash-echo arcs
     DBG_FLAT_SHADING = 8192, // lit shader: texture x vertex colour only (no lighting, fog, grade)
     DBG_NO_SKY = 16384,      // skip the sky dome
     DBG_NO_SORT = 32768,     // cells in storage order instead of near-to-far rings
@@ -130,6 +131,11 @@ struct FrameParams {
     std::vector<PersonPose> people;
     // One duel. World-space base-to-tip spans from swordPose(); radius 0 hides a blade.
     Capsule playerBlade{}, enemyBlade{};
+    // slash echoes: the recent blade spans of a live swing, newest first (world space; the
+    // player's are pulled through the first-person viewmodel mapping when drawn). Age counts
+    // down from 10 ticks; 0 marks an empty slot. Radius 0 hides an echo.
+    struct SlashEcho { Capsule span[Combatant::kTrailSamples]; float age[Combatant::kTrailSamples]; };
+    SlashEcho playerEcho{}, enemyEcho{};
     Vec3 enemyCombatHead{};      // world-space head anchor; the marker sits a little above this
     float enemyPosture = -1.f;   // < 0 hides the bar; 0..1 fills it (1 = bright red)
     float enemyPeril = 0.f;      // > 0 flashes the windup marker (strength 0..1)
@@ -248,6 +254,7 @@ private:
     GLint activeShadowModel_ = -1;  // the model uniform of the shadow program in use
     void drawCharacters(const FrameParams& f, bool outline);
     void drawSword(const FrameParams& f, const Mat4& viewProj, const Capsule& blade, bool player);
+    void drawSlashEcho(const FrameParams& f, const Mat4& viewProj, const FrameParams::SlashEcho& echo, bool player);
     void drawCombatMarker(const FrameParams& f, const Mat4& viewProj);
     // Draws the cells of a static batch that intersect the view frustum (and, if maxDist > 0, lie
     // within maxDist of the camera); visible neighbours merge into one draw call.
@@ -288,6 +295,7 @@ private:
     GLint lnVP_ = -1, skyOvercast_ = -1, skyFlash_ = -1;
     GLuint lineVao_ = 0, lineVbo_ = 0;
     size_t lineCap_ = 0;
+    std::vector<LineVertex> echoVerts_;  // slash-echo ribbon scratch, rebuilt per frame
     GLint shLightVP_ = -1, shModel_ = -1, scLightVP_ = -1, scModel_ = -1, scTex_ = -1;
     GLint skySat_ = -1, skyVPR_ = -1, skyRot_ = -1, skyLift_ = -1, skyScale_ = -1, skySun_ = -1, skyDisc_ = -1, skyFog_ = -1,
           skyFogSun_ = -1, skyExposure_ = -1, skyGrade_ = -1, skyInvRes_ = -1, skyTex2_ = -1, skyPrm2_ = -1, skyMix_ = -1,

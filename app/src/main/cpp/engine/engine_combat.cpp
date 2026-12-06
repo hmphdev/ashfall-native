@@ -210,7 +210,7 @@ void Engine::playCombatEvent(CombatEvent event) {
     audio_.params.meleeKind.store(static_cast<int>(event.cue));
     audio_.params.meleeEvents.fetch_add(1);
     const bool bright = event.cue == CombatCue::Deflect || event.cue == CombatCue::Clash || event.cue == CombatCue::Break;
-    combatKick_ = bright || event.cue == CombatCue::Deathblow ? .028f : .014f;
+    combatKick_ = bright || event.cue == CombatCue::Deathblow ? .028f : .020f;
     const unsigned count = bright ? 30 : event.cue == CombatCue::Deathblow ? 36 : 14;
     for (unsigned i = 0; i < count; ++i) {
         auto& spark = combatSparks_[combatSparkNext_++ % 64];
@@ -224,6 +224,7 @@ void Engine::playCombatEvent(CombatEvent event) {
 
 void Engine::updateCombatSparks(float dt) {
     combatKick_ = std::max(0.f, combatKick_ - dt * .16f);
+    combatShakePhase_ += dt * 120.f;  // ~19 Hz: the blade's ring through the hitstop
     for (auto& spark : combatSparks_) {
         if (spark.life <= 0) continue;
         spark.life -= dt;
