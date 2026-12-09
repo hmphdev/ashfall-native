@@ -91,20 +91,30 @@ int main(int argc, char** argv) {
 
     const int grass = textures.find(plains.groundA);
     if (grass < 0) return fail("stock terrain layer missing");
-    for (int& layer : stage.terrainLayers) layer = grass;
-    for (float& tile : stage.terrainTile) tile = plains.tileA;
-    Geo ground;
-    auto corner = [&](float x, float z) { ground.addVertex({x, 0, z}, {0, 1, 0}, {x, z}); };
-    corner(-300, -300); corner(-300, 300); corner(300, 300); corner(300, -300);
-    ground.tri(0, 1, 2); ground.tri(0, 2, 3);
-    Material turf;
-    turf.layer = grass;
-    turf.metalness = 1.f;  // terrain stores the first splat weight in this byte
-    turf.roughness = 0.f;
-    ground.col.assign(4, plains.tintA);
-    stage.terrain.add(ground, Mat4::identity(), turf);
-    stage.lo = {-300, -1, -300}; stage.hi = {300, 12, 300};
-    World::sortCells(stage.terrain, stage.terrainCells, World::kCell);
+    // The dirt the player actually walks on. In-game the terrain splats groundA and groundB together,
+    // and on the plains most of the middle distance pulls to B, so this is the layer that covers the
+    // frame where the ground looked worst - it deserves its own look, not just the grass.
+    const int dirt = textures.find(plains.groundB);
+    if (dirt < 0) return fail("stock dirt layer missing");
+    auto stageGround = [&](int layer, float tile, Vec3 tint) {
+        stage.terrain.clear();  // MeshBuilder::clear
+        stage.terrainCells.clear();
+        for (int& l : stage.terrainLayers) l = layer;
+        for (float& t : stage.terrainTile) t = tile;
+        Geo ground;
+        auto corner = [&](float x, float z) { ground.addVertex({x, 0, z}, {0, 1, 0}, {x, z}); };
+        corner(-300, -300); corner(-300, 300); corner(300, 300); corner(300, -300);
+        ground.tri(0, 1, 2); ground.tri(0, 2, 3);
+        Material turf;
+        turf.layer = layer;
+        turf.metalness = 1.f;  // terrain stores the first splat weight in this byte
+        turf.roughness = 0.f;
+        ground.col.assign(4, tint);
+        stage.terrain.add(ground, Mat4::identity(), turf);
+        stage.lo = {-300, -1, -300}; stage.hi = {300, 12, 300};
+        World::sortCells(stage.terrain, stage.terrainCells, World::kCell);
+    };
+    stageGround(grass, plains.tileA, plains.tintA);
 
     EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
     if (!eglInitialize(display, nullptr, nullptr) || !eglBindAPI(EGL_OPENGL_ES_API)) return fail("EGL init failed");
@@ -144,6 +154,19 @@ int main(int argc, char** argv) {
     a.grade = plains.grade;
     a.toon = plains.toon;
     frame.time = 2.5f;
+
+    // The renderer copies the chunk into its own cells on addChunk, so the dirt pass has to be staged,
+    // added, rendered, and then the grass chunk re-added - mutating `stage` in place would do nothing.
+    const bool dirtOk =
+        (stageGround(dirt, plains.tileB, plains.tintB), true)
+        && (renderer.addChunk(stage), true)
+        // bare dirt across the near and middle distance: the ground the player actually stares at
+        && capture(renderer, frame, out + "/dirt_field.ppm", {0.2f, 1.55f, 30.f}, {0, 0.9f, -60.f}, 46.f)
+        && capture(renderer, frame, out + "/dirt_far.ppm", {0, 1.62f, 250.f}, {0, 1.35f, -280.f}, 40.f)
+        && capture(renderer, frame, out + "/dirt_flat.ppm", {0.2f, 1.55f, 30.f}, {0, 0.9f, -60.f}, 46.f,
+                   DBG_FLAT_SHADING)
+        && (stageGround(grass, plains.tileA, plains.tintA), true)
+        && (renderer.addChunk(stage), true);
 
     const bool ok =
         // standing height, looking at the clumps the way the game does
