@@ -405,11 +405,11 @@ void main() {
         // every layer in the blend is displaced together and the blend weights are unaffected.
         // Amplitude grows with distance: close up the tile is read as material and stays crisp; far out
         // a metre of wobble is invisible as wobble but fatal to a lattice.
+        // One coarse sample, two jobs: it displaces the UV (above) and it supplies the meadow's wind
+        // phase (below). Sampled from the pre-warp UV so the wind stays world-locked.
+        highp vec3 coarse = texture(uTex, vec3(uvw * 0.034 + vec2(17.3, 41.9), uTerrainL.x)).rgb;
         highp float warpAmp = smoothstep(16.0, 80.0, distance(uCam, vWorld)) * 0.9;
-        if (warpAmp > 0.001) {
-            highp vec3 wSample = texture(uTex, vec3(uvw * 0.034 + vec2(17.3, 41.9), uTerrainL.x)).rgb;
-            uvw += (wSample.gb - 0.5) * warpAmp;
-        }
+        if (warpAmp > 0.001) uvw += (coarse.gb - 0.5) * warpAmp;
         highp vec3 u0 = vec3(uvw / uTerrainT.x, uTerrainL.x);
         vec4 acc = texture(uTex, u0);
         acc *= w0;
@@ -443,17 +443,18 @@ void main() {
         albedo *= mix(1.0, 0.78, grassy);
         if (grassy > 0.0) {
             highp vec2 gp = vWorld.xz;
-            // Two crossed waves, as a flat plane wave each. One alone is a grating: at a grazing angle
-            // its straight parallel crests converge into radial streaks over the whole far field, and
-            // the ground reads as furrows rather than a meadow. The cross wave breaks the parallel
-            // structure without adding a fetch. (Measured: with the texture and shadows ruled out -
-            // the far ground is fully mipped to one colour, and the no-shadow frame is byte-identical -
-            // these streaks were the only thing left in the frame.)
-            float gw = sin(dot(gp, vec2(0.16, 0.05)) - uTime * 1.1)
-                     + 0.55 * sin(dot(gp, vec2(0.07, -0.11)) - uTime * 0.7 + 1.7);
-            float gw2 = sin(dot(gp, vec2(-0.063, 0.118)) - uTime * 0.83 + 2.6)
-                      + 0.52 * sin(dot(gp, vec2(0.121, 0.077)) - uTime * 1.19 + 0.4);
-            gw = (gw + gw2 * 0.62) * 0.62;  // keep the old peak amplitude
+            // A plane wave sin(dot(gp, k)) has perfectly straight crests, and two of them interfere
+            // into a regular 2D lattice - an egg-carton. At a grazing angle that lattice's rows
+            // converge on the horizon and the whole far field reads as ploughed furrows. Crossing
+            // more waves does not help: it is still a lattice, just a finer one (measured: adding a
+            // crossed pair changed under 1% of the frame).
+            // The crests have to WANDER, so the low-frequency noise sample bends each wave's phase.
+            // That keeps the directional, gusty roll - wind does come from a direction - while no
+            // straight crest line survives to converge on the horizon. No extra fetch: this is the
+            // same coarse sample the anti-tiling warp already uses.
+            float ph = coarse.r;
+            float gw = sin(dot(gp, vec2(0.16, 0.05)) - uTime * 1.1 + ph * 6.2831)
+                     + 0.55 * sin(dot(gp, vec2(0.07, -0.11)) - uTime * 0.7 + 1.7 + ph * 4.7);
             albedo *= 1.0 + grassy * gw * 0.07;
             nxy += grassy * vec2(gw, gw * 0.6) * 0.25;
             // Grain on the ground itself, so the meadow does not read as flat blocks where the
