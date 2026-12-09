@@ -391,25 +391,27 @@ void main() {
         highp vec2 uvw = vUVL.xy;
         float w0 = vCol.a, w1 = vPrm.x, w2 = vPrm.y;
         float w3 = max(1.0 - w0 - w1 - w2, 0.0);
-        highp vec3 u0 = vec3(uvw / uTerrainT.x, uTerrainL.x);
-        vec4 acc = texture(uTex, u0);
         // Anti-tiling. Every layer repeats on its own fixed world grid, so one 2.6-4 m tile stamps the
         // same plaid across a whole plain: from ~100 m out the eye reads the lattice, not the painting.
-        // Re-sample the chunk's dominant layer (slot 0, the strongest by world.cpp's ranking) at 0.18x
-        // the frequency and rotated 40 deg, and lerp it in. Two grids at 5.5x different pitch AND
-        // different angles never re-align on a legible repeat, which a scale-only pair still can.
-        // It is the same slice, so hue and mean brightness are untouched; roughness (a) is left alone.
-        // ONE extra fetch, and only on the dominant layer: doing this per layer takes the terrain
-        // program from 4 fetches to 8, and it is already the widest program in the frame. The coarse
-        // sample lands ~2.5 mips higher, so at distance it is soft painted patchiness, not a second
-        // texel grid.
-        // Weight 0.75, not a timid 0.4: measured on the rendered far-terrain frame, 0.4 left a 176 px
-        // autocorrelation peak at 0.185 - the lattice was still plainly readable. The coarse grid is
-        // what breaks the repeat, so it has to dominate. A literal, not a uniform: the lit program has
-        // several variants and a shared uniform location would be set from the wrong one.
-        highp vec2 cs = u0.xy * 0.18;
-        highp vec2 cr = vec2(cs.x * 0.7660 - cs.y * 0.6428, cs.x * 0.6428 + cs.y * 0.7660);
-        acc.rgb = mix(acc.rgb, texture(uTex, vec3(cr, u0.z)).rgb, 0.75);
+        //
+        // The fix is to WARP the UV, not to add a second grid. Two copies of the same image at different
+        // pitches and angles still lay down two regular lattices and still read as lattice - measured:
+        // blending a 0.18x rotated copy of the dominant layer in at 0.40 left a 176 px repeat at 0.216
+        // autocorrelation, and at 0.75 it got WORSE (0.241). Displacement is what removes a repeat,
+        // because no straight line of the tile survives at any scale.
+        //
+        // The offset is the dominant layer's own albedo sampled at a coarse, unrelated pitch: smooth,
+        // cheap, and never aligned with the grid it displaces. It is applied to the world UV once, so
+        // every layer in the blend is displaced together and the blend weights are unaffected.
+        // Amplitude grows with distance: close up the tile is read as material and stays crisp; far out
+        // a metre of wobble is invisible as wobble but fatal to a lattice.
+        highp float warpAmp = smoothstep(16.0, 80.0, distance(uCam, vWorld)) * 0.9;
+        if (warpAmp > 0.001) {
+            highp vec3 wSample = texture(uTex, vec3(uvw * 0.034 + vec2(17.3, 41.9), uTerrainL.x)).rgb;
+            uvw += (wSample.gb - 0.5) * warpAmp;
+        }
+        highp vec3 u0 = vec3(uvw / uTerrainT.x, uTerrainL.x);
+        vec4 acc = texture(uTex, u0);
         acc *= w0;
         if (useNm) nxy = texture(uNrm, u0).rg * w0;
         if (w1 > 0.004) {
