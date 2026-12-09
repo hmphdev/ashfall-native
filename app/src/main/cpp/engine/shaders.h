@@ -266,7 +266,6 @@ uniform int uNormalMap;
 // roughness byte, 2 in the emissive byte, 3 is what's left. UVs are world metres.
 uniform highp vec4 uTerrainL;  // the four layers' texture slices
 uniform highp vec4 uTerrainT;  // their tile sizes (metres per repeat)
-uniform float uTerrainBlend;  // anti-tiling: how much of the coarse, rotated re-sample dominates
 uniform vec4 uTerrain;         // x: which layer has glowing cracks (-1 none), y: crack slice, z: glow strength
 uniform highp vec4 uHaze;      // x, y: distance haze start / full; z, w: shadow fade start / end
 uniform vec4 uWeather;         // x: wetness 0..1, y: rain, z: lightning flash, w: unused
@@ -403,12 +402,14 @@ void main() {
         // ONE extra fetch, and only on the dominant layer: doing this per layer takes the terrain
         // program from 4 fetches to 8, and it is already the widest program in the frame. The coarse
         // sample lands ~2.5 mips higher, so at distance it is soft painted patchiness, not a second
-        // texel grid. Blend weight 0.75, not 0.4: measured on the rendered distance frame, 0.4 left a
-        // 176 px autocorrelation peak at 0.185 (the lattice plainly readable), 0.75 drops it to the
-        // noise floor. The coarse grid is what breaks the repeat, so it has to dominate.
+        // texel grid.
+        // Weight 0.75, not a timid 0.4: measured on the rendered far-terrain frame, 0.4 left a 176 px
+        // autocorrelation peak at 0.185 - the lattice was still plainly readable. The coarse grid is
+        // what breaks the repeat, so it has to dominate. A literal, not a uniform: the lit program has
+        // several variants and a shared uniform location would be set from the wrong one.
         highp vec2 cs = u0.xy * 0.18;
         highp vec2 cr = vec2(cs.x * 0.7660 - cs.y * 0.6428, cs.x * 0.6428 + cs.y * 0.7660);
-        acc.rgb = mix(acc.rgb, texture(uTex, vec3(cr, u0.z)).rgb, uTerrainBlend);
+        acc.rgb = mix(acc.rgb, texture(uTex, vec3(cr, u0.z)).rgb, 0.75);
         acc *= w0;
         if (useNm) nxy = texture(uNrm, u0).rg * w0;
         if (w1 > 0.004) {

@@ -442,7 +442,6 @@ bool Renderer::buildLit(int debug) {
         lp.tex = U("uTex"); lp.nrm = U("uNrm"); lp.shadow = U("uShadow"); lp.debug = U("uDebug");
         lp.shadowTaps = U("uShadowTaps"); lp.normalMap = U("uNormalMap"); lp.terrain = U("uTerrain");
         lp.glowCol = U("uGlowCol"); lp.toon = U("uToon"); lp.outline = U("uOutline"); lp.weather = U("uWeather");
-        lp.terrainBlend = U("uTerrainBlend");
         litStamp_[m] = 0;
     }
     lit_ = litVar_[0];
@@ -1733,9 +1732,6 @@ void Renderer::render(const FrameParams& f) {
             glUniform4f(lit_.terrainL, (float)w.terrainLayers[0], (float)w.terrainLayers[1], (float)w.terrainLayers[2],
                         (float)w.terrainLayers[3]);
             glUniform4f(lit_.terrainT, w.terrainTile[0], w.terrainTile[1], w.terrainTile[2], w.terrainTile[3]);
-            // Anti-tiling: how much the coarse rotated re-sample replaces the fine tile. 0.75 measured
-            // clean on the rendered distance frame (0.4 left the 176 px lattice at 0.185 correlation).
-            glUniform1f(lit_.terrainBlend, 0.75f);
             glUniform4f(lit_.terrain, w.glowSlot >= 0 ? (float)w.glowSlot : -1.f, (float)w.glowLayer, w.glowStrength, 0.f);
             setVec3(lit_.glowCol, w.glowColor);
             drawCells(c->terrain, w.terrainCells, mode, 0.f, c->dist <= kShadowCull);
