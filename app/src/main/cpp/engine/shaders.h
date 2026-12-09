@@ -206,6 +206,12 @@ in mediump vec3 vPrm;
 in mediump vec3 vBlade;
 #endif
 
+// The anti-tiling UV displacement is compiled out by the preview harness only (see the uMode == 5
+// terrain branch); the shipped renderer never defines it, so this default keeps production on.
+#ifndef ANTI_TILE_OFF
+#define ANTI_TILE_OFF 0
+#endif
+
 uniform sampler2DArray uTex;   // sRGB albedo, alpha = roughness (opaque) or coverage (cutout)
 uniform sampler2DArray uNrm;   // RG = tangent-space normal xy
 uniform sampler2DShadow uShadow;
@@ -347,7 +353,10 @@ void main() {
 #endif
     if (uMode == 3) alpha = vCol.a;
     if ((uDebug & 8192) != 0 && uMode != 3 && uMode != 4) {  // probe: raw pixel cost, no shading
-        oColor = vec4(sqrt(vCol.rgb * tex.rgb), uMode == 1 ? alpha : 1.0);
+        // Terrain: vCol is the splat weight and the layer tint, so show the TEXTURE alone. Everywhere
+        // else vCol is the vertex tint and multiplying it in is the useful view.
+        highp vec3 probe = (uMode == 5) ? tex.rgb : vCol.rgb * tex.rgb;
+        oColor = vec4(sqrt(probe), uMode == 1 ? alpha : 1.0);
         return;
     }
 
@@ -400,19 +409,25 @@ void main() {
         // autocorrelation, and at 0.75 it got WORSE (0.241). Displacement is what removes a repeat,
         // because no straight line of the tile survives at any scale.
         //
-        // The offset is the dominant layer's own albedo sampled at a coarse, unrelated pitch: smooth,
-        // cheap, and never aligned with the grid it displaces. It is applied to the world UV once, so
-        // every layer in the blend is displaced together and the blend weights are unaffected.
-        // Amplitude grows with distance: close up the tile is read as material and stays crisp; far out
-        // a metre of wobble is invisible as wobble but fatal to a lattice.
-        // One coarse sample, two jobs: it displaces the UV (above) and it supplies the meadow's wind
-        // phase (below). Sampled from the pre-warp UV so the wind stays world-locked.
+        // One coarse sample does two jobs: it displaces the UV here, and it supplies the meadow's wind
+        // phase below. Sampled from the PRE-warp UV, so the wind field stays world-locked. Amplitude
+        // grows with distance: close up the tile is read as material and stays crisp; far out a metre of
+        // wobble is invisible as wobble but fatal to a lattice.
+        //
+        // ANTI_TILE_OFF keeps the same fetch count and skips only the displacement, so the preview can
+        // render both and measure the real effect. Judging this by feel produced three wrong attempts.
         highp vec3 coarse = texture(uTex, vec3(uvw * 0.034 + vec2(17.3, 41.9), uTerrainL.x)).rgb;
+#if !ANTI_TILE_OFF
         highp float warpAmp = smoothstep(16.0, 80.0, distance(uCam, vWorld)) * 0.9;
-        if (warpAmp > 0.001) uvw += (coarse.gb - 0.5) * warpAmp;
+        uvw += (coarse.gb - 0.5) * warpAmp;
+#endif
         highp vec3 u0 = vec3(uvw / uTerrainT.x, uTerrainL.x);
         vec4 acc = texture(uTex, u0);
         acc *= w0;
+        // The flat-shading probe (uDebug & 8192) returns vCol.rgb * tex.rgb early, and nothing in the
+        // terrain path used to write `tex`, so probing the ground showed a constant splat weight and
+        // looked like the texture was flat. Publish the sampled albedo so the probe means what it says.
+        tex = acc;
         if (useNm) nxy = texture(uNrm, u0).rg * w0;
         if (w1 > 0.004) {
             highp vec3 u1 = vec3(uvw / uTerrainT.y, uTerrainL.y);

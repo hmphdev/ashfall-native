@@ -183,7 +183,7 @@ int main(int argc, char** argv) {
         && capture(renderer, frame, out + "/terrain_far_noshadow.ppm", {0, 1.62f, 250.f}, {0, 1.35f, -280.f}, 40.f,
                    DBG_NO_SHADOWS)
         && capture(renderer, frame, out + "/terrain_far_flat.ppm", {0, 1.62f, 250.f}, {0, 1.35f, -280.f}, 40.f,
-                   DBG_FLAT_SHADING);
+                   DBG_FLAT_SHADING);  // now shows the sampled texture, not a constant splat weight
     renderer.clearChunks();
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, context);
