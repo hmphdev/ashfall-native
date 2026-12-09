@@ -154,7 +154,13 @@ int main(int argc, char** argv) {
         && capture(renderer, frame, out + "/grass_distance.ppm", {0, 1.62f, 0}, {0, 1.30f, 120.f}, 40.f)
         // a bare field, no cards in front: 500 m of terrain at a grazing angle, which is where the
         // tiling lattice is most legible. The eye stays inside the staged chunk's bounds.
-        && capture(renderer, frame, out + "/terrain_far.ppm", {0, 1.62f, 250.f}, {0, 1.35f, -280.f}, 40.f);
+        && capture(renderer, frame, out + "/terrain_far.ppm", {0, 1.62f, 250.f}, {0, 1.35f, -280.f}, 40.f)
+        // Same far view with the shadow map and the wind grain off, to tell the two apart: a lattice
+        // from the tile, streaks from the shadow map at a grazing angle, or the wind field's own bands.
+        && capture(renderer, frame, out + "/terrain_far_noshadow.ppm", {0, 1.62f, 250.f}, {0, 1.35f, -280.f}, 40.f,
+                   DBG_NO_SHADOWS)
+        && capture(renderer, frame, out + "/terrain_far_flat.ppm", {0, 1.62f, 250.f}, {0, 1.35f, -280.f}, 40.f,
+                   DBG_FLAT_SHADING);
     renderer.clearChunks();
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, context);
