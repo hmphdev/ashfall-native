@@ -352,13 +352,6 @@ void main() {
     if (uMode == 2 && alpha < 0.5) discard;
 #endif
     if (uMode == 3) alpha = vCol.a;
-    if ((uDebug & 8192) != 0 && uMode != 3 && uMode != 4) {  // probe: raw pixel cost, no shading
-        // Terrain: vCol is the splat weight and the layer tint, so show the TEXTURE alone. Everywhere
-        // else vCol is the vertex tint and multiplying it in is the useful view.
-        highp vec3 probe = (uMode == 5) ? tex.rgb : vCol.rgb * tex.rgb;
-        oColor = vec4(sqrt(probe), uMode == 1 ? alpha : 1.0);
-        return;
-    }
 
 #if FIXED_BLADE
     {  // blade: the vertex stage already lit it
@@ -493,6 +486,16 @@ void main() {
         rough = (uMode == 0) ? vPrm.x * tex.a : vPrm.x * 0.85;
         if (useNm && uMode != 3) nxy = texture(uNrm, vUVL).rg * 2.0 - 1.0;
     }
+    // Flat-shading probe, AFTER the fetches: it used to sit above the terrain branch, which meant it
+    // returned before anything had been sampled and the ground rendered as a constant. It reports the
+    // texture alone on terrain (vCol there is the splat weight and tint, not an albedo), and the
+    // vertex-tinted texture everywhere else.
+    if ((uDebug & 8192) != 0 && uMode != 3 && uMode != 4) {
+        highp vec3 probe = (uMode == 5) ? albedo / max(vCol.rgb, vec3(0.02)) : vCol.rgb * tex.rgb;
+        oColor = vec4(sqrt(clamp(probe, 0.0, 1.0)), uMode == 1 ? alpha : 1.0);
+        return;
+    }
+
     // The view vector and distance come after the texture fetches on purpose: computed at the top,
     // Mali-G52 kept the camera vector live across all four ground fetches (+11 registers on the
     // terrain program, which halved its occupancy). Same maths, later.
