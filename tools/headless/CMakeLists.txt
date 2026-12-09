@@ -23,3 +23,11 @@ target_include_directories(birch_preview SYSTEM PRIVATE ${GLES_INCLUDE})
 target_link_directories(birch_preview PRIVATE ${GL_LIB_DIR})
 target_link_libraries(birch_preview PRIVATE EGL GLESv2)
 set_target_properties(birch_preview PROPERTIES BUILD_RPATH "${GL_LIB_DIR}")
+
+# Painted grass cards on the real Plains atmosphere (tools/assets/grass_painted.py output).
+add_executable(grass_preview EXCLUDE_FROM_ALL grass_preview.cpp ${ENGINE_SRC})
+target_include_directories(grass_preview PRIVATE ${ENGINE_DIR})
+target_include_directories(grass_preview SYSTEM PRIVATE ${GLES_INCLUDE})
+target_link_directories(grass_preview PRIVATE ${GL_LIB_DIR})
+target_link_libraries(grass_preview PRIVATE EGL GLESv2)
+set_target_properties(grass_preview PROPERTIES BUILD_RPATH "${GL_LIB_DIR}")
