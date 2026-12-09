@@ -392,7 +392,21 @@ void main() {
         float w0 = vCol.a, w1 = vPrm.x, w2 = vPrm.y;
         float w3 = max(1.0 - w0 - w1 - w2, 0.0);
         highp vec3 u0 = vec3(uvw / uTerrainT.x, uTerrainL.x);
-        vec4 acc = texture(uTex, u0) * w0;
+        vec4 acc = texture(uTex, u0);
+        // Anti-tiling. Every layer repeats on its own fixed world grid, so one 2.6-4 m tile stamps the
+        // same plaid across a whole plain: from ~100 m out the eye reads the lattice, not the painting.
+        // Re-sample the chunk's dominant layer (slot 0, the strongest by world.cpp's ranking) at 0.18x
+        // the frequency and rotated 40 deg, and lerp it in. Two grids at 5.5x different pitch AND
+        // different angles never re-align on a legible repeat, which a scale-only pair still can.
+        // It is the same slice, so hue and mean brightness are untouched; roughness (a) is left alone.
+        // ONE extra fetch, and only on the dominant layer: doing this per layer takes the terrain
+        // program from 4 fetches to 8, and it is already the widest program in the frame. The coarse
+        // sample lands ~2.5 mips higher, so at distance it is soft painted patchiness, not a second
+        // texel grid. Tuning knobs: 0.18 (coarse scale) and 0.40 (blend weight).
+        highp vec2 cs = u0.xy * 0.18;
+        highp vec2 cr = vec2(cs.x * 0.7660 - cs.y * 0.6428, cs.x * 0.6428 + cs.y * 0.7660);
+        acc.rgb = mix(acc.rgb, texture(uTex, vec3(cr, u0.z)).rgb, 0.40);
+        acc *= w0;
         if (useNm) nxy = texture(uNrm, u0).rg * w0;
         if (w1 > 0.004) {
             highp vec3 u1 = vec3(uvw / uTerrainT.y, uTerrainL.y);
