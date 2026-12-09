@@ -192,7 +192,7 @@ private:
         GLint viewProj, model, model2, nrmMat, nrmMat2, skin, breath, rig, rigOn, fade, push, shadowVP, time, cam, sunDir,
             sunCol, hemiSky, hemiGround, plPos, plCol, fogCol, fogSunCol, skySunDir, shadowTexel, mode, fxAlpha,
             exposure, grade, invRes, tex, nrm, shadow, debug, shadowTaps, normalMap, terrain, terrainL, terrainT, haze,
-            glowCol, toon, outline, weather;
+            glowCol, toon, outline, weather, terrainBlend;
     };
     struct ChunkGpu {
         const World* w = nullptr;

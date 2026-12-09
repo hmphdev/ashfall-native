@@ -38,6 +38,7 @@ SOURCE = os.path.join(HERE, "src", "grass_sheet_source.png")
 LAYER = "grass_painted"   # layers are grass_painted0..3
 ATLAS = common.LAYER_SIZE  # the array is a fixed size; every layer is this
 MARGIN = 6                # px of air around the clump, so bilinear never samples past the edge
+SINK = 0.14               # metres the card base is buried, hiding the flat painted bottom edge
 
 
 # ---------------------------------------------------------------- keying
@@ -140,7 +141,13 @@ def build_layers():
 # ---------------------------------------------------------------- meshes
 
 def card_clump(name, layer, rect, height, seed, planes=3, wind_max=1.0):
-    """Crossed cards showing one atlas clump, `height` metres tall, base at y=0."""
+    """Crossed cards showing one painted clump, `height` metres tall.
+
+    The clump art is cut off flat at its base, so the card's own bottom edge is a straight line of
+    paint that shows as a flat wedge against the ground when the cards cross in the open. SINK buries
+    that edge: the base sits this far under the terrain, and the clump's painted base is thick enough
+    that the buried band is all root colour rather than a visible cut.
+    """
     rng = np.random.default_rng(seed)
     m = common.Mesh(name)
     u0, v0, u1, v1, aspect = rect
@@ -150,7 +157,7 @@ def card_clump(name, layer, rect, height, seed, planes=3, wind_max=1.0):
         d = np.array([np.cos(ang), 0.0, np.sin(ang)])
         pos, nrm, uv, wind, col = [], [], [], [], []
         for s, t in ((-0.5, 0.0), (0.5, 0.0), (0.5, 1.0), (-0.5, 1.0)):
-            pos.append(d * (w * s) + np.array([0.0, height * t - 0.03, 0.0]))
+            pos.append(d * (w * s) + np.array([0.0, height * t - SINK, 0.0]))
             # normals lean up and out: the clump shades like a little dome, not like flat cards
             nrm.append(np.array([d[0] * s * 0.6, 1.0, d[2] * s * 0.6]))
             uv.append((u0 + (u1 - u0) * (s + 0.5), v1 + (v0 - v1) * t))

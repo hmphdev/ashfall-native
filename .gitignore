@@ -10,3 +10,4 @@ local.properties
 tools/assets/.cache/
 __pycache__/
 .kotlin/
+dist/

@@ -442,6 +442,7 @@ bool Renderer::buildLit(int debug) {
         lp.tex = U("uTex"); lp.nrm = U("uNrm"); lp.shadow = U("uShadow"); lp.debug = U("uDebug");
         lp.shadowTaps = U("uShadowTaps"); lp.normalMap = U("uNormalMap"); lp.terrain = U("uTerrain");
         lp.glowCol = U("uGlowCol"); lp.toon = U("uToon"); lp.outline = U("uOutline"); lp.weather = U("uWeather");
+        lp.terrainBlend = U("uTerrainBlend");
         litStamp_[m] = 0;
     }
     lit_ = litVar_[0];
@@ -1392,8 +1393,8 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
     const Vec3 span = blade.tip - blade.base;
     const float len = length(span);
     if (len < 1e-4f) return;
-    Vec3 base = blade.base;
-    Mat4 rotation, sleeveModel[2], scabbardModel;
+    const Vec3 base = blade.base;
+    Mat4 swordPose, sleeveModel[2], scabbardModel;
     const bool held = player && f.playerDraw > 0.f;
     const float settle = smoothstep(.60f, 1.f, f.playerDraw);
     const Mat4 leftHand = Mat4::translation({0, -.13f, 0}) * Mat4::scale({-1, 1, 1});
@@ -1415,8 +1416,7 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
         // While turning, stay out in front of the camera even if the hilt has been pulled close.
         swordBase.z -= .40f * 4.f * settle * (1.f - settle);
         const Mat4 grip = Mat4::alignY(lerp(sheathAxis, normalize(vm.axis), settle));
-        rotation = toWorld * grip;
-        base = f.camPos + toWorld.dir(swordBase);
+        swordPose = toWorld * Mat4::translation(swordBase) * grip;
         for (int i = 0; held && i < 2; ++i) {
             Vec3 socket = i == 0 ? kWrist : leftHand.point(kWrist);
             socket.y *= len;
@@ -1431,10 +1431,10 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
         const float r = std::max(.19f * len, blade.radius);  // include the hilt beyond the base
         if (!visible({std::min(base.x, blade.tip.x) - r, std::min(base.y, blade.tip.y) - r, std::min(base.z, blade.tip.z) - r},
                      {std::max(base.x, blade.tip.x) + r, std::max(base.y, blade.tip.y) + r, std::max(base.z, blade.tip.z) + r})) return;
-        rotation = Mat4::alignY(span);
+        swordPose = Mat4::translation(base) * Mat4::alignY(span);
     }
     // Radius is a collision tolerance, not the thickness of the steel.
-    const Mat4 model = Mat4::translation(base) * rotation * Mat4::scale({1, len, 1});
+    const Mat4 model = swordPose * Mat4::scale({1, len, 1});
     const auto& p = swordProg_;
     otherProgram(p.id);
     glUniformMatrix4fv(p.vp, 1, GL_FALSE, viewProj.m);
@@ -1733,6 +1733,9 @@ void Renderer::render(const FrameParams& f) {
             glUniform4f(lit_.terrainL, (float)w.terrainLayers[0], (float)w.terrainLayers[1], (float)w.terrainLayers[2],
                         (float)w.terrainLayers[3]);
             glUniform4f(lit_.terrainT, w.terrainTile[0], w.terrainTile[1], w.terrainTile[2], w.terrainTile[3]);
+            // Anti-tiling: how much the coarse rotated re-sample replaces the fine tile. 0.75 measured
+            // clean on the rendered distance frame (0.4 left the 176 px lattice at 0.185 correlation).
+            glUniform1f(lit_.terrainBlend, 0.75f);
             glUniform4f(lit_.terrain, w.glowSlot >= 0 ? (float)w.glowSlot : -1.f, (float)w.glowLayer, w.glowStrength, 0.f);
             setVec3(lit_.glowCol, w.glowColor);
             drawCells(c->terrain, w.terrainCells, mode, 0.f, c->dist <= kShadowCull);

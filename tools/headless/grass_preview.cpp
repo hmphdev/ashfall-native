@@ -151,7 +151,9 @@ int main(int argc, char** argv) {
         // knees down: reads the paint, the ink edges and the silhouette
         && capture(renderer, frame, out + "/grass_close.ppm", {0.35f, 0.72f, -2.3f}, {0, 0.42f, 0}, 46.f)
         // out across the field: the terrain's far-field tiling, which the anti-tiling blend targets
-        && capture(renderer, frame, out + "/grass_distance.ppm", {0, 1.62f, 0}, {0, 1.30f, 120.f}, 40.f);
+        && capture(renderer, frame, out + "/grass_distance.ppm", {0, 1.62f, 0}, {0, 1.30f, 120.f}, 40.f)
+        // a bare field, no cards at all: the same distance view with nothing to mask the lattice
+        && capture(renderer, frame, out + "/terrain_far.ppm", {0, 1.62f, -400.f}, {0, 1.30f, -280.f}, 40.f);
     renderer.clearChunks();
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, context);
