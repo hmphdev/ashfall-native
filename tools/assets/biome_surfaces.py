@@ -49,10 +49,12 @@ def ground_mud():
     """Wet swamp mud: dark olive-brown in soft patches, green algae scum, glossy brown-teal puddles with a
     painted highlight rim, drowned sticks and reed stubs."""
     rng = np.random.default_rng(3101)
-    v = fbm(201, [(150, 0.55), (55, 0.3), (20, 0.15)])
-    v = warp(v, (noise(202, 70) - 0.5) * 34, (noise(203, 70) - 0.5) * 34)
-    b = bands(v, 4, 0.45)
-    alb = ramp(b, [(0, C(0.16, 0.13, 0.08)), (0.5, C(0.24, 0.20, 0.12)), (1, C(0.33, 0.28, 0.17))])
+    # Low contrast and a finer patch scale on purpose: this is a tiling ground layer, and big dark/light
+    # blocks (the old 0.16..0.33 ramp) stamped a chessboard across the swamp the moment it repeated.
+    v = fbm(201, [(84, 0.5), (33, 0.32), (12, 0.18)])
+    v = warp(v, (noise(202, 50) - 0.5) * 30, (noise(203, 50) - 0.5) * 30)
+    b = bands(v, 5, 0.5)
+    alb = ramp(b, [(0, C(0.20, 0.17, 0.10)), (0.5, C(0.24, 0.20, 0.12)), (1, C(0.29, 0.25, 0.15))])
     algae = bands(smoothstep(0.55, 0.68, noise(204, 100)), 2, 0.6)
     alb = mix(alb, ramp(b, [(0, C(0.17, 0.22, 0.10)), (1, C(0.28, 0.34, 0.15))]), algae * 0.3)
     pud_n = noise(205, 130) + 0.03 * (noise(206, 28) - 0.5)

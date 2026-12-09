@@ -7,6 +7,10 @@ on:
   push:
     paths:
       - "tools/assets/grass_painted.py"
+      - "tools/assets/rebuild_grounds.py"
+      - "tools/assets/stylized_surfaces.py"
+      - "tools/assets/biome_surfaces.py"
+      - "tools/assets/merge_pak.py"
       - "tools/assets/src/grass_sheet_source.png"
       - "tools/headless/grass_preview.cpp"
       - "tools/headless/CMakeLists.txt"
@@ -40,6 +44,9 @@ jobs:
           mkdir -p out/paks
           python tools/assets/grass_painted.py \
             app/src/main/assets/meshes.pak app/src/main/assets/textures.pak out/paks
+          # re-paint just the tiling ground layers into a second pair, so the preview shows the
+          # ground the player actually stares at and not the shipped one
+          python tools/assets/rebuild_grounds.py out/paks/meshes.pak out/paks/textures.pak out/paks2
       - name: build the preview
         run: |
           cmake -S tools/headless -B build/headless \
@@ -47,7 +54,7 @@ jobs:
           cmake --build build/headless --target grass_preview -j"$(nproc)"
       - name: render
         run: |
-          build/headless/grass_preview app/src/main/assets out/paks out
+          build/headless/grass_preview app/src/main/assets out/paks2 out
           python - <<'PY'
           from PIL import Image
           import glob, os

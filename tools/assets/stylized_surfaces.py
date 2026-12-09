@@ -482,10 +482,15 @@ def ground_grass():
     """Meadow green: soft painted patches, small radiating tufts, clover and flower dots. Harmonises with
     ground_forest (they are splat-blended) - both share the same dark olive base tone."""
     rng = np.random.default_rng(606)
-    v = fbm(31, [(150, 0.55), (60, 0.3), (22, 0.15)])
-    v = warp(v, (noise(32, 60) - 0.5) * 30, (noise(33, 60) - 0.5) * 30)
-    b = bands(v, 4, 0.45)
-    alb = ramp(b, [(0, C(0.27, 0.39, 0.17)), (0.45, C(0.36, 0.49, 0.20)), (1, C(0.47, 0.58, 0.25))])
+    # Patch scale and contrast are deliberately small and low: a ground layer repeats every ~2.6 m, and
+    # the eye reads a repeat in proportion to how much a tile differs from its neighbour across the frame.
+    # Big high-contrast blobs (the old 0.27..0.47 ramp over 150-texel noise) tiled into a plain chessboard
+    # over the meadow. Flatter, finer patching still gives the ground colour variation where the blades
+    # thin out, which is all this layer is for - the blades carry the detail.
+    v = fbm(31, [(88, 0.5), (34, 0.32), (13, 0.18)])
+    v = warp(v, (noise(32, 46) - 0.5) * 26, (noise(33, 46) - 0.5) * 26)
+    b = bands(v, 5, 0.5)
+    alb = ramp(b, [(0, C(0.31, 0.43, 0.18)), (0.5, C(0.36, 0.49, 0.20)), (1, C(0.42, 0.54, 0.24))])
     dry = smoothstep(0.58, 0.70, noise(34, 130))
     alb = mix(alb, alb * C(1.12, 1.04, 0.85), bands(dry, 2, 0.6) * 0.65)
     alb *= brush(35, 0.03, scale=4, length=3, angle=1.0)[..., None]
@@ -495,7 +500,7 @@ def ground_grass():
         x, y = rng.uniform(0, S), rng.uniform(0, S)
         local = alb[int(y) % S, int(x) % S]
         dark = i % 3 != 0
-        col = local * (0.78 if dark else 1.16) * (C(1, 1, 1) if dark else C(1.02, 1.03, 0.92))
+        col = local * (0.88 if dark else 1.06) * (C(1, 1, 1) if dark else C(1.02, 1.03, 0.92))
         nbl = int(rng.integers(3, 6))
         base_ang = rng.uniform(0, 2 * math.pi)
         for k in range(nbl):
@@ -536,11 +541,13 @@ def ground_grass():
 def ground_forest():
     """Forest floor: dark earthy brown-green with moss patches, painted fallen leaves, needles, twigs."""
     rng = np.random.default_rng(707)
-    v = fbm(41, [(140, 0.55), (50, 0.3), (18, 0.15)])
-    b = bands(v, 4, 0.45)
-    alb = ramp(b, [(0, C(0.21, 0.19, 0.13)), (0.5, C(0.30, 0.27, 0.17)), (1, C(0.37, 0.34, 0.21))])
-    moss = bands(smoothstep(0.58, 0.70, noise(42, 110)), 2, 0.6)
-    alb = mix(alb, ramp(b, [(0, C(0.25, 0.31, 0.16)), (1, C(0.33, 0.39, 0.19))]), moss * 0.7)
+    # Same reasoning as ground_grass: finer, flatter patching so the 2.6 m tile does not stamp a
+    # high-contrast camouflage print over the forest floor. The leaf litter below carries the detail.
+    v = fbm(41, [(80, 0.5), (32, 0.32), (12, 0.18)])
+    b = bands(v, 5, 0.5)
+    alb = ramp(b, [(0, C(0.25, 0.23, 0.16)), (0.5, C(0.29, 0.26, 0.17)), (1, C(0.33, 0.30, 0.19))])
+    moss = bands(smoothstep(0.58, 0.70, noise(42, 90)), 2, 0.6)
+    alb = mix(alb, ramp(b, [(0, C(0.27, 0.33, 0.17)), (1, C(0.31, 0.37, 0.18))]), moss * 0.5)
     alb *= brush(43, 0.035, scale=4, length=3, angle=0.6)[..., None]
     p, hp = Paint(), Paint(1)
     # needles and twigs first (under leaves)
@@ -579,34 +586,61 @@ def ground_forest():
 
 
 def path_dirt():
-    """Warm packed dirt with soft damp/dry patches and a few rounded pebbles."""
+    """Worn earth between the grass: warm ochre soil, a little grit, a few half-buried stones.
+
+    This layer covers more screen than any other - it is the whole ground wherever the splat pulls toward
+    B, which on the plains is most of the middle distance - and the old version tiled badly. Two things
+    were wrong with it, both visible in-game as a chessboard across the meadow:
+
+      * the patch value swung from 0.45 to 0.64 across blobs ~140-150 texels across, so on a 3 m tile the
+        same big light/dark blot landed every 3 m. Tiling is readable in proportion to how few tiles fit
+        in the eye's span, so big features BEAT SMALL ONES for looking wrong. The patching is now much
+        finer and much lower in contrast (0.50..0.62), which the eye reads as soil rather than as a pattern.
+      * 46 bright pebbles made a dot grid once the tile repeated. Grit is now drawn as many tiny, low
+        contrast specks that disappear into the surface, plus a handful of larger stones that are dull and
+        half-buried, and the pale footer streaks are gone - they were the horizontal lines in the lattice.
+
+    Kept warm and slightly variegated: flat single-hue brown is what made the far ground look dead.
+    """
     rng = np.random.default_rng(808)
-    v = fbm(51, [(150, 0.55), (55, 0.3), (20, 0.15)])
-    v = warp(v, (noise(52, 70) - 0.5) * 26, (noise(53, 70) - 0.5) * 26)
-    b = bands(v, 4, 0.45)
-    alb = ramp(b, [(0, C(0.45, 0.34, 0.23)), (0.5, C(0.55, 0.43, 0.29)), (1, C(0.64, 0.52, 0.36))])
-    alb *= brush(54, 0.03, scale=4, length=4, angle=0.0)[..., None]
+    # finer, low-contrast patch structure, warped so no blob has a readable outline
+    v = fbm(51, [(70, 0.5), (28, 0.32), (11, 0.18)])
+    v = warp(v, (noise(52, 46) - 0.5) * 30, (noise(53, 46) - 0.5) * 30)
+    b = bands(v, 5, 0.5)
+    alb = ramp(b, [(0, C(0.50, 0.41, 0.31)), (0.5, C(0.56, 0.47, 0.35)), (1, C(0.62, 0.53, 0.40))])
+    # Big, very soft hue drift: some earth is redder, some is greyer. Low frequency and low amplitude, so
+    # it varies the ground over tens of metres without introducing a repeat of its own.
+    warm = noise(55, 150)
+    alb = mix(alb, alb * C(1.10, 0.98, 0.86), smoothstep(0.45, 0.72, warm) * 0.55)
+    cool = noise(56, 120)
+    alb = mix(alb, alb * C(0.94, 0.97, 1.05), smoothstep(0.50, 0.75, cool) * 0.35)
+    alb *= brush(54, 0.022, scale=3, length=4, angle=0.0)[..., None]
     p, hp = Paint(), Paint(1)
-    # faint compacted streaks (foot traffic) along U
-    for _ in range(8):
-        y, x = rng.uniform(0, S), rng.uniform(0, S)
-        pts = [(x + t, y + math.sin(t / 60 + y) * 4) for t in np.linspace(0, rng.uniform(80, 200), 16)]
-        p.line(pts, C(0.58, 0.46, 0.32), rng.uniform(3, 6))
-    pc = [C(0.66, 0.62, 0.56), C(0.58, 0.54, 0.50), C(0.70, 0.62, 0.50), C(0.52, 0.48, 0.45)]
-    for i in range(46):
+    # Grit: many small, dull specks. They give the surface tooth at close range and mip into a soft
+    # mottle at distance, instead of resolving into a dot grid.
+    gcol = [C(0.60, 0.53, 0.43), C(0.46, 0.38, 0.29), C(0.66, 0.58, 0.46), C(0.52, 0.44, 0.34)]
+    for i in range(520):
         x, y = rng.uniform(0, S), rng.uniform(0, S)
-        r = rng.uniform(2.5, 6.5) if i % 5 else rng.uniform(7, 10)
+        r = rng.uniform(0.7, 1.9)
+        p.ellipse(x, y, r, r * rng.uniform(0.7, 1.0), gcol[int(rng.integers(len(gcol)))],
+                  rot=rng.uniform(0, math.pi), seg=6)
+    # A handful of larger stones, half buried: dark under-rim, dull grey-brown face, no white highlight.
+    sc = [C(0.58, 0.55, 0.50), C(0.50, 0.46, 0.41), C(0.54, 0.48, 0.40)]
+    for _ in range(11):
+        x, y = rng.uniform(0, S), rng.uniform(0, S)
+        r = rng.uniform(3.0, 6.0)
         rot = rng.uniform(0, math.pi)
-        col = pc[int(rng.integers(len(pc)))]
-        p.ellipse(x, y + 0.8, r + 1.3, r * 0.75 + 1.3, C(0.30, 0.22, 0.15), rot=rot, wobble=0.12, rng=rng, seg=14)
-        p.ellipse(x, y, r, r * 0.75, col, rot=rot, wobble=0.1, rng=rng, seg=14)
-        p.ellipse(x - r * 0.15, y - r * 0.15, r * 0.5, r * 0.35, col * 1.1, rot=rot, seg=10)
-        hp.ellipse(x, y, r, r * 0.75, 1.0, rot=rot, seg=12)
+        col = sc[int(rng.integers(len(sc)))]
+        p.ellipse(x, y + 0.9, r + 1.1, r * 0.7 + 1.1, C(0.34, 0.26, 0.19), rot=rot, wobble=0.14, rng=rng, seg=14)
+        p.ellipse(x, y, r, r * 0.7, col, rot=rot, wobble=0.12, rng=rng, seg=14)
+        p.ellipse(x - r * 0.2, y - r * 0.22, r * 0.45, r * 0.3, col * 1.06, rot=rot, seg=10)
+        hp.ellipse(x, y, r, r * 0.7, 0.55, rot=rot, seg=12)
     alb = over(alb, p)
     hr, _ = hp.get()
-    h = b * 0.7 + blur(hr[..., 0], 1.2) * 1.4
-    rough = 0.9 + 0.07 * (1 - b)
-    return finish("path_dirt", alb, rough, h, 2.5)
+    rough = 0.93 + 0.04 * (1 - b)
+    # Gentle: the old strength 2.5 over these blobs gave the ground enough relief to catch the low sun
+    # as a pattern, which is half of why the far field looked like a ploughed field.
+    return finish("path_dirt", alb, rough, b * 0.5 + blur(hr[..., 0], 1.0) * 0.7, 1.5)
 
 
 # =============================================================== bark (U around the trunk, V along it)
