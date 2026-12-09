@@ -15,8 +15,10 @@ same test rejects pink/iliac blade edges that leaked onto the backdrop, then tho
 un-premultiplied against magenta to get the true paint colour back and desaturated so nothing reads
 as a pink fringe against the ground.
 
-Layer:  grass_painted  1024 px cutout atlas, 2x2, v0 = blade tips, v1 = base (like anime_grass).
-Meshes: grass_painted0..3, crossed cards in the four variants, the family the plains scatter uses.
+Layers: grass_painted0..3, one 512 px cutout layer per clump (the world texture array is a fixed
+        512 px, so a clump gets its own slice rather than a quarter of a shared atlas - four times
+        the texels of a packed 2x2 sheet). v0 = blade tips, v1 = base, like anime_grass.
+Meshes:  grass_painted0..3, crossed cards, one per layer - the family the plains scatter uses.
 
   python3 grass_painted.py <meshes.pak in> <textures.pak in> <out dir>
 """
@@ -33,12 +35,9 @@ import common  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "src", "grass_sheet_source.png")
-LAYER = "grass_painted"
-ATLAS = 1024
-
-# Atlas rect per clump: (u0, v0, u1, v1, aspect). v0 = tips, v1 = base.
-# Filled in by build_layer() so the numbers always match the packed sheet.
-RECTS = []
+LAYER = "grass_painted"   # layers are grass_painted0..3
+ATLAS = common.LAYER_SIZE  # the array is a fixed size; every layer is this
+MARGIN = 6                # px of air around the clump, so bilinear never samples past the edge
 
 
 # ---------------------------------------------------------------- keying
@@ -83,64 +82,64 @@ def _tight(rgba, pad=8):
             min(xs.max() + pad, w), min(ys.max() + pad, h))
 
 
-def build_layer():
-    """Key the sheet, pack the four clumps into a 1024 atlas, return (Layer, rects)."""
+def build_layers():
+    """Key the sheet, cut the four clumps and fit each to its own 512 layer.
+
+    Returns [(name, Layer, rect)] with rect = (u0, v0, u1, v1, aspect) into that layer. A clump
+    keeps its aspect: the taller / wider ones just get more or less of the square.
+    """
     src = np.asarray(Image.open(SOURCE).convert("RGB")).astype(np.float32) / 255.0
     rgba = key_magenta(src)
 
     quads = [("A", 0, 0), ("B", 512, 0), ("C", 0, 512), ("D", 512, 512)]
-    boxes = {}
-    for name, x0, y0 in quads:
-        sub = rgba[y0:y0 + 512, x0:x0 + 512]
+    out = []
+    for i, (name, qx, qy) in enumerate(quads):
+        sub = rgba[qy:qy + 512, qx:qx + 512]
         bx0, by0, bx1, by1 = _tight(sub)
-        boxes[name] = (x0 + bx0, y0 + by0, x0 + bx1, y0 + by1)
+        crop = rgba[qy + by0:qy + by1, qx + bx0:qx + bx1]
+        ch, cw = crop.shape[:2]
+        aspect = cw / ch
 
-    canvas = np.zeros((ATLAS, ATLAS, 4), np.float32)
-    rows = [["A", "B"], ["C", "D"]]
-    rh = ATLAS // 2
-    rects = []
-    for r, row in enumerate(rows):
-        widths = [((boxes[n][2] - boxes[n][0]) / (boxes[n][3] - boxes[n][1])) * (rh - 8) for n in row]
-        scale = min(1.0, (ATLAS - 8 * len(row)) / sum(widths))
-        x = 0.0
-        for n, w in zip(row, widths):
-            x0, y0, x1, y1 = boxes[n]
-            ww, hh = w * scale, (rh - 8) * scale
-            yy = r * rh + (rh - 4 - hh)
-            cell = Image.fromarray((rgba[y0:y1, x0:x1] * 255).clip(0, 255).astype(np.uint8), "RGBA")
-            cell = cell.resize((max(int(round(ww)), 1), max(int(round(hh)), 1)), Image.LANCZOS)
-            ca = np.asarray(cell).astype(np.float32) / 255.0
-            ch, cw = ca.shape[:2]
-            yi0, xi0 = int(round(yy)), int(round(x + 4))
-            canvas[yi0:yi0 + ch, xi0:xi0 + cw] = ca
-            rects.append((xi0 / ATLAS, yi0 / ATLAS, (xi0 + cw) / ATLAS, (yi0 + ch) / ATLAS,
-                          (x1 - x0) / (y1 - y0)))
-            x += ww + 8
+        # Fit the clump inside the square, base pinned to the bottom edge so the card plants on the
+        # ground exactly where its geometry says it does.
+        side = ATLAS - 2 * MARGIN
+        ww = side if aspect >= 1.0 else side * aspect
+        hh = side / aspect if aspect >= 1.0 else side
+        img = Image.fromarray((crop * 255).clip(0, 255).astype(np.uint8), "RGBA")
+        img = img.resize((max(int(round(ww)), 1), max(int(round(hh)), 1)), Image.LANCZOS)
 
-    # Transparent texels must carry the nearby paint colour, or mips and bilinear filtering pull a
-    # dark halo onto the blades' edges.
-    alb = common.dilate_color(canvas[..., :3], canvas[..., 3])
-    alpha = canvas[..., 3]
+        canvas = np.zeros((ATLAS, ATLAS, 4), np.float32)
+        ca = np.asarray(img).astype(np.float32) / 255.0
+        nh, nw = ca.shape[:2]
+        xi0 = (ATLAS - nw) // 2
+        yi0 = ATLAS - MARGIN - nh
+        canvas[yi0:yi0 + nh, xi0:xi0 + nw] = ca
 
-    # Dome-ish normal from the alpha: blades and seed heads catch the light like the rounded clump
-    # they came from, rather than lying flat as a card.
-    height = ndimage.gaussian_filter(alpha, 3.0)
-    gy, gx = np.gradient(height)
-    nrm = np.stack([-gx, -gy], -1) * 12.0
-    mag = np.linalg.norm(nrm, axis=-1, keepdims=True)
-    nrm = nrm / np.maximum(1.0, mag / 0.45)
+        # Transparent texels must carry the nearby paint colour, or mips and bilinear pull a dark
+        # halo onto the blade edges.
+        alb = common.dilate_color(canvas[..., :3], canvas[..., 3])
+        alpha = canvas[..., 3]
 
-    layer = common.Layer(LAYER, alb, alpha, nrm, cutout=True)
-    print(f"grass_painted: atlas {ATLAS}px, opaque {float((alpha > 0.5).mean()):.3f}, "
-          f"{len(rects)} clumps")
-    for n, r in zip("ABCD", rects):
-        print(f"  {n}: ({r[0]:.4f}, {r[1]:.4f}, {r[2]:.4f}, {r[3]:.4f}, {r[4]:.2f})")
-    return layer, rects
+        # Dome-ish normal from the alpha: blades and seed heads catch the light like the rounded
+        # clump they were painted as, instead of lying flat as a card.
+        height = ndimage.gaussian_filter(alpha, 3.0)
+        gy, gx = np.gradient(height)
+        nrm = np.stack([-gx, -gy], -1) * 12.0
+        mag = np.linalg.norm(nrm, axis=-1, keepdims=True)
+        nrm = nrm / np.maximum(1.0, mag / 0.45)
+
+        name = f"{LAYER}{i}"
+        rect = (xi0 / ATLAS, yi0 / ATLAS, (xi0 + nw) / ATLAS, (yi0 + nh) / ATLAS, aspect)
+        out.append((name, common.Layer(name, alb, alpha, nrm, cutout=True), rect))
+        print(f"  {name}: {nw}x{nh} in {ATLAS}, aspect {aspect:.2f}, "
+              f"opaque {float((alpha > 0.5).mean()):.3f}, "
+              f"rect ({rect[0]:.4f}, {rect[1]:.4f}, {rect[2]:.4f}, {rect[3]:.4f})")
+    return out
 
 
 # ---------------------------------------------------------------- meshes
 
-def card_clump(name, rect, height, seed, planes=3, wind_max=1.0):
+def card_clump(name, layer, rect, height, seed, planes=3, wind_max=1.0):
     """Crossed cards showing one atlas clump, `height` metres tall, base at y=0."""
     rng = np.random.default_rng(seed)
     m = common.Mesh(name)
@@ -159,7 +158,7 @@ def card_clump(name, rect, height, seed, planes=3, wind_max=1.0):
             # root dark, tip bright, the same grade the blade shader assumes
             col.append([0.66 + 0.16 * t, 0.68 + 0.16 * t, 0.62 + 0.14 * t])
         m.add(np.array(pos), np.array(nrm), np.array(uv), np.array([0, 1, 2, 0, 2, 3]),
-              LAYER, color=np.array(col, np.float32), wind=np.array(wind, np.float32))
+              layer, color=np.array(col, np.float32), wind=np.array(wind, np.float32))
     return m
 
 
@@ -169,11 +168,12 @@ VARIANTS = [("A", 0.62, 3, 0.9), ("B", 0.42, 4, 0.75), ("C", 0.50, 3, 0.8), ("D"
 
 
 def build():
-    layer, rects = build_layer()
+    cut = build_layers()
     meshes = []
-    for i, (key, height, planes, wmax) in enumerate(VARIANTS):
-        meshes.append(card_clump(f"{LAYER}{i}", rects[i], height, 3100 + i, planes=planes, wind_max=wmax))
-    return meshes, [layer]
+    for (name, layer, rect), (key, height, planes, wmax) in zip(cut, VARIANTS):
+        meshes.append(card_clump(name, name, rect, height, 3100 + len(meshes),
+                                 planes=planes, wind_max=wmax))
+    return meshes, [layer for _, layer, _ in cut]
 
 
 if __name__ == "__main__":

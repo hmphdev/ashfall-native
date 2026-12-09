@@ -67,7 +67,7 @@ int main(int argc, char** argv) {
     // The merged textures.pak carries every stock layer plus grass_painted, so it is the one to load:
     // loading the stock pak instead leaves the new layer unresolved and the cards draw as flat white.
     if (!textures.load("textures.pak")) return fail("merged texture pack missing");
-    if (textures.find("grass_painted") < 0) return fail("merged texture pack has no grass_painted layer");
+    if (textures.find("grass_painted0") < 0) return fail("merged texture pack has no grass_painted layers");
     if (!pack.load("meshes.pak", textures)) return fail("merged mesh pack missing");
     AssetSource::setDirectory(argv[1]);
     if (!sky[0].load("sky_" + plains.sky + ".sky")) return fail("stock sky missing");
