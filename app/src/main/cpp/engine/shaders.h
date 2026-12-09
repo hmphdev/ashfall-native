@@ -443,8 +443,17 @@ void main() {
         albedo *= mix(1.0, 0.78, grassy);
         if (grassy > 0.0) {
             highp vec2 gp = vWorld.xz;
+            // Two crossed waves, as a flat plane wave each. One alone is a grating: at a grazing angle
+            // its straight parallel crests converge into radial streaks over the whole far field, and
+            // the ground reads as furrows rather than a meadow. The cross wave breaks the parallel
+            // structure without adding a fetch. (Measured: with the texture and shadows ruled out -
+            // the far ground is fully mipped to one colour, and the no-shadow frame is byte-identical -
+            // these streaks were the only thing left in the frame.)
             float gw = sin(dot(gp, vec2(0.16, 0.05)) - uTime * 1.1)
                      + 0.55 * sin(dot(gp, vec2(0.07, -0.11)) - uTime * 0.7 + 1.7);
+            float gw2 = sin(dot(gp, vec2(-0.063, 0.118)) - uTime * 0.83 + 2.6)
+                      + 0.52 * sin(dot(gp, vec2(0.121, 0.077)) - uTime * 1.19 + 0.4);
+            gw = (gw + gw2 * 0.62) * 0.62;  // keep the old peak amplitude
             albedo *= 1.0 + grassy * gw * 0.07;
             nxy += grassy * vec2(gw, gw * 0.6) * 0.25;
             // Grain on the ground itself, so the meadow does not read as flat blocks where the
