@@ -55,7 +55,7 @@ void Engine::resetCombat(bool restoreHealth) {
         cancelCombat(it->second.combat);
         it->second.speed = 0.f;
     }
-    if (restoreHealth) playerCombat_ = {};
+    if (restoreHealth) playerCombat_ = Combatant();  // explicit: GCC 13 rejects `= {}` on the aggregate members
     else cancelCombat(playerCombat_);
     duelKey_.clear();
     hitstopFrames_ = 0;
