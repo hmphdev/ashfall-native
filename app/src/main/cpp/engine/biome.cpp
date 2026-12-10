@@ -24,13 +24,19 @@ std::vector<Biome> makeBiomes() {
     p.skySat = 1.7f;                    // the preview's deep cyan-blue sky
     p.sunElevationDeg = 40;
     p.skySunLiftDeg = 4;
-    p.sunColor = {1.0f, 0.9f, 0.74f};   // golden, like the MegaKit preview
-    p.sunIntensity = 3.9f;              // more sun, less fill: the preview's contrast
-    p.ambientSky = 0.95f;
-    p.ambientGround = 0.42f;
-    p.groundBounce = {0.22f, 0.24f, 0.14f};
-    p.exposure = 1.25f;
-    p.grade = {1.04f, 1.0f, 0.88f};      // warm
+    // Warm and lower than it was. At sunColor * 1.0/0.9/0.74 with intensity 3.9 and exposure 1.25 the
+    // chain was clipping the meadow: measured in the lit frame, a dirt albedo of (0.27,0.18,0.10) came
+    // out at (0.66,0.61,0.25), i.e. green gained 3.4x against red's 2.5x and blue's 2.6x. Brown earth
+    // through that ratio is yellow-olive no matter how it is painted, which is why the ground read as
+    // sickly rather than as soil. Less intensity, a bluer sun and a gentler grade keep the warm cast
+    // without driving all three channels into the same clipped highlight.
+    p.sunColor = {1.0f, 0.955f, 0.89f};
+    p.sunIntensity = 3.1f;
+    p.ambientSky = 1.05f;
+    p.ambientGround = 0.46f;
+    p.groundBounce = {0.22f, 0.24f, 0.16f};
+    p.exposure = 1.12f;
+    p.grade = {1.03f, 1.0f, 0.94f};      // warm
     p.groundA = "ground_grass";         // painted turf, with the same patch colours as the blades
     p.groundB = "path_dirt";            // worn trails and occasional exposed soil
     p.tileA = 2.6f;
