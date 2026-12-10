@@ -662,12 +662,14 @@ std::vector<Biome> makeBiomes() {
         // region_moss_ has NO meshes in the pak (`scatterFamily` silently drops a family that resolves
         // to nothing), so this rule has never placed one object. Kept as rock_moss_ which exists.
         {"rock_moss_", 14, 9, 42, 0.6f, 1.2f, 0.68f, 1.4f, 0.12f, 0.5f, {0.88f, 0.95f, 0.82f}, {1.0f, 1.05f, 0.96f}, 0.1f, 0, false, true},
-        // Image-generated card art (tools/assets/build_cards.py + SWAMP_CARD_PROMPTS.md). These read as
-        // painted clumps instead of procedural blade fans, which is what the swamp's silhouette needed.
-        // keepOut matters here in a way it does not for grass: these cards are 1.5-4 m tall, and a
-        // 1.5 m reed clump spawning on the camera fills the whole screen. Grass at 0.6 m gets away
-        // with keepOut 0; these get 2.2-3.5 m so they frame the view instead of blocking it.
-        {"card_deadtree", 40, 8, 55, 0.7f, 1.1f, 0.05f, 3.5f, 0, 0.5f, {0.62f, 0.66f, 0.60f}, {0.82f, 0.86f, 0.78f}},
+        // Snags are 3D procedural dead trees (stylized_vegetation.deadtree, bark_charred) - the image card
+        // was flat baked-lit art and read as a weird billboard, so the swamp takes the wastes' real mesh
+        // family (deadtree_0..2 + deadtree_far_ for far chunks) with a murk-grey tint. Like the card rule
+        // it keeps keepOut 3.5: a snag on the camera fills the screen; this one frames the view instead.
+        {"deadtree_", 40, 8, 55, 0.7f, 1.1f, 0.05f, 3.5f, 0.05f, 0.45f, {0.62f, 0.66f, 0.60f}, {0.82f, 0.86f, 0.78f}},
+        // Reed/fern image cards (tools/assets/build_cards.py) stay: thin painted plants read fine as
+        // flat cutouts, and the keepOut 2.2 keeps a 1.5 m clump off the camera (a clump in your face
+        // fills the screen; framed at distance they make the reed walls).
         {"card_reed", 420, 3, 40, 0.8f, 1.3f, 0, 2.2f, 0.07f, 0.45f, {0.62f, 0.78f, 0.54f}, {0.88f, 0.98f, 0.70f}},
         nearWater({"card_reed", 700, 1, 60, 0.9f, 1.4f, 0, 0.2f, 0, 0.5f, {0.62f, 0.78f, 0.54f}, {0.88f, 0.98f, 0.70f}}, 6.f),
         {"bush_", 60, 5, 45, 0.7f, 1.2f, 0.4f, 0.8f, 0.1f, 0.45f, {0.55f, 0.7f, 0.45f}, {0.8f, 0.9f, 0.6f}},

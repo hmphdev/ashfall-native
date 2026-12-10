@@ -472,7 +472,8 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     for (auto& lp : litVar_) lp.id = 0;
     if (!buildLit(0)) return false;
     shadowProg_ = linkProgram(shaders::kShadowVS, shaders::kShadowFS);
-    shadowCutProg_ = linkProgram(shaders::kShadowVS, shaders::kShadowCutFS);
+    // cutout casters: the same program with the leaf-dab billboarding compiled in (dabs face the light)
+    { std::string vs = shaders::kShadowVS; vs.insert(vs.find('\n') + 1, "#define FIXED_DAB 1\n"); shadowCutProg_ = linkProgram(vs, shaders::kShadowCutFS); }
     skyProg_ = linkProgram(shaders::kSkyVS, std::string(shaders::kSkyFSHead) + shaders::kFinalize + shaders::kSkyFSBody);
     for (int v = 0; v < 2; ++v) {
         std::string fs = shaders::kFxaaFS;

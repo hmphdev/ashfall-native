@@ -336,13 +336,19 @@ def thin_cards(prim, keep, seed=0, grow=1.2):
 
 
 def tree_mesh(gltf_path, name, bark_layer, leaf_layer, scale=1.0, bark_tris=None, leaf_keep=None,
-              leaf_grow=1.2):
+              leaf_grow=1.2, leaf_dabs=None, dab_seed=0, dab_budget=2000):
     """One Mesh, one part per primitive, with the engine's tree conventions.
 
     Bark keeps the glTF normals and gets an ink outline; leaves get crown-blend normals, no
     outline, and the handoff's wind ramp. Both parts are matte (rough = 1). `scale` normalises
     the height so a family's near variants stay close to its far meshes' height (LOD pop).
-    """
+
+    leaf_dabs=("anime_leaf_dab", "anime_mass_dab") replaces the near tree's leaf cards with a
+    cloud of camera-billboarded leaf dabs: the leaf prim vertices are samples of the crown
+    volume, so `dab_budget` of them (2 each if the model is sparse) are scattered with a small
+    jitter and an outward, surface-biased push from their k-means clump, plus one big soft mass
+    dab per clump for the interior. Mid/far variants stay on the photo leaf cards."""
+    import stylized_vegetation as SV  # _dab + SUN_PAINT live with the other tree conventions
     prims = load_gltf(gltf_path)
     if not prims:
         raise ValueError(f"{gltf_path}: no primitives")
@@ -367,10 +373,52 @@ def tree_mesh(gltf_path, name, bark_layer, leaf_layer, scale=1.0, bark_tris=None
         C = centres.mean(0)
         trunk_top = float(leaf_pos[:, 1].min())
         Rc = 0.32 * H
+        clump_r = np.array([np.linalg.norm(leaf_pos[labels == k] - centres[k], axis=1).mean()
+                            for k in range(len(centres))])  # mean radius per clump
         at = 0
         for p in leaves:
             leaf_start[id(p)] = at
             at += len(p["pos"])
+    if leaf_dabs and not leaves:
+        leaf_dabs = None  # nothing to scatter from
+
+    if leaf_dabs:  # the dab cloud replaces every leaf primitive (one batched part per prim)
+        dabs, mass = leaf_dabs
+        rng = np.random.default_rng(dab_seed)
+        # sample the crown volume up to the budget: 2 marks per leaf vertex when the model is
+        # sparse, else `dab_budget` vertex samples (a dab is 2 tris; the old cards were ~5.4k)
+        n_d = min(2 * len(leaf_pos), dab_budget)
+        sel = rng.choice(len(leaf_pos), size=n_d, replace=n_d > len(leaf_pos))
+        P = leaf_pos[sel].astype(np.float64)
+        own = labels[sel]
+        clump = centres[own]
+        nrm = _unit(0.6 * _unit(P - clump) + 0.4 * _unit(P - C) + np.array([0.0, 0.08, 0.0]))
+        # the prim's mean colour tint keeps the MegaKit palette (baked AO where present)
+        prim_of = np.repeat(np.arange(len(leaves)), [len(p["pos"]) for p in leaves])[sel]
+        tints = np.array([(_vertex_color(p).mean(0) if _vertex_color(p) is not None else np.ones(3))
+                          for p in leaves])
+        tint = tints[prim_of]
+        # a small jitter (0.15-0.3 m) plus an outward push, stronger the closer the sample
+        # already is to its clump's surface (small-magic clumps)
+        outward = _unit(P - clump)
+        surf = 0.25 + 0.75 * np.clip(np.linalg.norm(P - clump, axis=1)
+                                      / np.maximum(clump_r[own], 1e-3), 0, 1)
+        jit = rng.normal(0.0, 1.0, (n_d, 3))
+        jit = _unit(jit) * rng.uniform(0.15, 0.30, (n_d, 1))
+        dp = P + jit + outward * (rng.uniform(0.05, 0.28, (n_d, 1)) * surf[:, None])
+        # its own green: lighter the more it faces the sun and the sky (small-magic clump tones)
+        radial = np.hypot(dp[:, 0], dp[:, 2])
+        wind = 0.18 + 0.5 * np.minimum(radial / (Rc * 1.4), 1.0) \
+            + 0.3 * np.clip((dp[:, 1] - trunk_top) / (H - trunk_top), 0.0, 1.0)
+        tone = 0.55 + 0.45 * (nrm @ SV.SUN_PAINT * 0.5 + 0.5) + 0.30 * (nrm[:, 1] * 0.5 + 0.5) \
+            + rng.uniform(-0.12, 0.12, n_d)
+        col = tint * np.clip(0.72 + 0.42 * tone, 0.55, 1.25)[:, None]
+        SV._dab(m, dp, rng.uniform(0.07, 0.13, n_d), nrm, dabs,
+                rng.uniform(0.1, 0.25, n_d), col)
+        for k, c in enumerate(centres):  # one big soft mass per clump fills the interior
+            nc = _unit(_unit(c - C) + np.array([0.0, 0.08, 0.0]))
+            SV._dab(m, c[None, :], min(clump_r[k] * 0.8, 0.5), nc[None, :], mass, 0.0,
+                    tints.mean(0)[None, :] * 0.55)
 
     for prim in prims:
         pos = prim["pos"].astype(np.float64)
@@ -378,6 +426,8 @@ def tree_mesh(gltf_path, name, bark_layer, leaf_layer, scale=1.0, bark_tris=None
         radial = np.hypot(pos[:, 0], pos[:, 2])
         color = _vertex_color(prim)
         if _is_leaf(prim):
+            if leaf_dabs:
+                continue  # already replaced by the dab cloud above
             # split the shared cluster assignment back onto this primitive
             start = leaf_start[id(prim)]
             own = labels[start:start + len(pos)]
@@ -554,17 +604,24 @@ def build():
     flowers = make_layer("mk_flowers", os.path.join(SRC, "Flowers.png"), cutout=True)
     small_leaves = make_layer("mk_leaves", os.path.join(SRC, "Leaves.png"), cutout=True)
     pathrocks = make_layer("mk_pathrocks", os.path.join(SRC, "PathRocks_Diffuse.png"))
+    # the painted dab layers the near oaks' crowns use (meshes from here, paint from
+    # stylized_vegetation.py, so the pak merge picks them up with the rest)
+    import stylized_vegetation as SV
+    leaf_dab, mass_dab = SV.paint_leaf_dab(), SV.paint_mass_dab()
 
     # bark decimated (texture-aware) from 4345 / 1705 / 1882 tris: most of it is branch detail
     # hidden in the canopy, and at 90 oaks a plains view it was the bulk of the near-chunk cost
+    # near oaks: photo leaf cards replaced by the painted leaf-dab cloud (the small-magic dab
+    # system; mid/far keep the photoreal cards, leaf_keep already thins those)
+    dabs = ("anime_leaf_dab", "anime_mass_dab")
     mesh = tree_mesh(os.path.join(SRC, "CommonTree_1.gltf"), "mk_oak_0",
-                     bark.name, leaves.name, bark_tris=900)
+                     bark.name, leaves.name, bark_tris=900, leaf_dabs=dabs, dab_seed=10)
     # three variants per family: variety, and a lower average cost (CommonTree_3/5 are lighter).
     # mk_oak_1 is scaled to ~7 m so it matches the far meshes (mk_oak_far_* are CommonTree_1 stats).
     mesh3 = tree_mesh(os.path.join(SRC, "CommonTree_3.gltf"), "mk_oak_1",
-                      bark.name, leaves.name, scale=7.0 / 9.18, bark_tris=600)
+                      bark.name, leaves.name, scale=7.0 / 9.18, bark_tris=600, leaf_dabs=dabs, dab_seed=11)
     mesh5 = tree_mesh(os.path.join(SRC, "CommonTree_5.gltf"), "mk_oak_2",
-                      bark.name, leaves.name, bark_tris=600)
+                      bark.name, leaves.name, bark_tris=600, leaf_dabs=dabs, dab_seed=12)
     far = [far_oak("mk_oak_far_0", 1), far_oak("mk_oak_far_1", 2)]
     # mid versions for the 40-80 m band (World::CHUNK_MID): same shapes, quarter of the cards
     far += [tree_mesh(os.path.join(SRC, g + ".gltf"), f"mk_oak_mid_{i}", bark.name, leaves.name,
@@ -586,7 +643,8 @@ def build():
     pebbles = [pebble_mesh(os.path.join(SRC, f + ".gltf"), f"pebble_{i}")
                for i, f in enumerate(("Pebble_Round_1", "Pebble_Round_2",
                                       "Pebble_Square_1"))]
-    return [mesh, mesh3, mesh5] + far + plants + pebbles, [bark, leaves, flowers, small_leaves, pathrocks]
+    return [mesh, mesh3, mesh5] + far + plants + pebbles, \
+        [bark, leaves, flowers, small_leaves, pathrocks, leaf_dab, mass_dab]
 
 
 def _bbox(m):
@@ -633,9 +691,17 @@ def main():
 
     leaf_parts = [v for v, _ in meshes[0].parts
                   if _is_leaf({"material": meshes[0].layers[int(v["layer"][0])], "base_color": ""})]
-    assert all(np.all(v["n"][:, 3] == 0) for v in leaf_parts), "leaf parts must have no ink outline"
+    for v in leaf_parts:  # dab leaf parts carry n.w = half-size bytes 1..127; card parts 0
+        nw = v["n"][:, 3]
+        print(f"  leaf part nw: {nw.min()}..{nw.max()} ({len(set(nw.tolist()))} values)"
+              f" dabs={len(nw) // 4}")
+    assert all(np.all(v["n"][:, 3] >= 0) for v in leaf_parts), "leaf parts: n.w must be 0 or a dab size"
+    assert all(np.all(v["n"][:, 3] <= 127) for v in leaf_parts), "leaf parts: n.w overflows int8"
+    for v, _ in meshes[0].parts:  # bark keeps its full ink outline (leaf dabs must not have it)
+        if not _is_leaf({"material": meshes[0].layers[int(v["layer"][0])], "base_color": ""}):
+            assert np.all(v["n"][:, 3] == 127), "bark parts must keep the ink outline"
     assert all(np.all(v["rough"] == 255) for v, _ in meshes[0].parts), "all parts must be rough=1.0"
-    assert meshes[0].tris() <= 3000, meshes[0].tris()
+    assert meshes[0].tris() <= 6000, meshes[0].tris()  # was 6265 on the old leaf cards
 
 
 if __name__ == "__main__":

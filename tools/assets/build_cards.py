@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Turn image-generated card art into engine-ready cutout layers + crossed-card meshes.
 
-The swamp's card families (reeds, ferns, dead trees, lily pads, bushes) are drawn by an image model
+The swamp's thin-plant card families (reeds, ferns) are drawn by an image model
 rather than painted procedurally, because a card is drawn ONCE and never repeats - its job is art, not
 tiling. The tiling ground layers stay procedural: a generated texture would show its edge as a
-chessboard every 2.8 m.
+chessboard every 2.8 m. Structural things (dead trees) are NOT cards: a 3D form flattened to one
+baked-lit billboard reads as a sticker, so snags use the procedural stylized_vegetation.deadtree
+meshes instead.
 
 Input: one PNG per family in tools/assets/src/cards/, with a native alpha channel (Nano Banana
 produces one when asked). Falls back to keying a flat solid magenta background if the PNG is opaque.
@@ -36,7 +38,7 @@ SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "src", "cards")
 CARDS = {
     "card_reed":     ("reeds.png",    1.55, 3, 0.95, 0.10, 11),
     "card_fern":     ("fern.png",     0.72, 3, 0.55, 0.06, 23),
-    "card_deadtree": ("deadtree.png", 4.00, 3, 0.25, 0.12, 37),
+    # card_deadtree was cut: snags are 3D procedural deadtree_ meshes now (see biome.cpp swamp).
 }
 
 MARGIN = 6      # texels of padding around the sprite inside its 512 slice
@@ -162,7 +164,7 @@ def _card_mesh(name, height, planes, wind, sink, aspect):
         dx, dzz = math.cos(a), math.sin(a)
         side = np.array([-dzz, 0, dx])
         lean = rng.uniform(-0.06, 0.06)
-        # UV convention, same as grass_painted: v=0 is the TIP (top of the image) and v=1 is the BASE
+        # UV convention: v=0 is the TIP (top of the image) and v=1 is the BASE
         # (bottom). _fit_slice pins the art's cut base to the bottom of the slice, so a quad vertex at
         # t=1 (top of the card) must sample v=0. This was inverted, which stood every card upside down.
         quad = [(-half_w, 0.0, 1.0), (half_w, 0.0, 1.0), (half_w, 1.0, 0.0), (-half_w, 1.0, 0.0)]

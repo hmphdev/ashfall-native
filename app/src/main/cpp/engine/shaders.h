@@ -182,6 +182,28 @@ void main() {
         vBlade = aCol.rgb * aCol.rgb * Ld * 0.31830989;  // 1/pi
     }
 #endif
+#if !defined(FIXED_MODE) || (FIXED_MODE >= 1 && FIXED_MODE <= 2) || FIXED_MODE == 7 || FIXED_MODE == 8
+    // ---- leaf dabs ---- (cutout programs only: trunks/cards in the other modes carry their ink
+    // outline width in aNrm.w, and must never be billboarded)
+    // aNrm.w is 0 for every card; a dab quad marks itself with its half-size there (byte/127 * 0.508 m).
+    // The crown normal (aNrm.xyz) lights it as the round mass it belongs to, and the four corners
+    // share the dab's centre position, so the wind above moves the whole touch.
+    // Billboarding is cylindrical in world space: no view/projection uniform split needed, and it
+    // comes out upright (cameras and leaves both live under steep angles).
+    if (aNrm.w > 0.0) {
+        highp vec3 toCam = uCam - wp.xyz;
+        // upright cylindrical billboard; swap the reference axis when the view is near-vertical
+        highp vec3 ref = abs(normalize(toCam).y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        highp vec3 bR = normalize(cross(ref, toCam));
+        highp vec3 bU = normalize(cross(toCam, bR));
+        // stable per-dab spin (all four corners hash the same centre)
+        highp float hsh = fract(sin(dot(wp.xz + wp.y, vec2(12.9898, 78.233))) * 43758.5453);
+        highp float ba = hsh * 6.2832, cs = cos(ba), sn = sin(ba);
+        highp vec2 c = aUV * 2.0 - 1.0;
+        c = vec2(c.x * cs - c.y * sn, c.x * sn + c.y * cs);
+        wp.xyz += (bR * c.x + bU * c.y) * (aNrm.w * 0.508);
+    }
+#endif
     gl_Position = uViewProj * wp;
     if (uFade.y > 0.0 && aCol.a > 0.0 && length(uCam - wp.xyz) > aCol.a * 510.0 * uFade.x)
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
@@ -789,6 +811,7 @@ void main() {
 
 inline const char* kShadowVS = R"(#version 300 es
 layout(location = 0) in highp vec3 aPos;
+layout(location = 1) in mediump vec4 aNrm;
 layout(location = 3) in highp vec2 aUV;
 layout(location = 4) in mediump vec4 aPrm;
 uniform highp mat4 uLightVP;
@@ -796,7 +819,27 @@ uniform highp mat4 uModel;
 out highp vec3 vUVL;
 void main() {
     vUVL = vec3(aUV, floor(aPrm.x * 255.0 + 0.5));
-    gl_Position = uLightVP * (uModel * vec4(aPos, 1.0));
+    highp vec4 wp = uModel * vec4(aPos, 1.0);
+#ifdef FIXED_DAB
+    // leaf dabs (aNrm.w = half-size): face the LIGHT so a crown's shadow is the mass of marks it
+    // would show the light, not a row of edge-on slivers. Cylindrical: light directions are steep.
+    // (cutout casters only: opaque ones carry their ink outline width in aNrm.w)
+    if (aNrm.w > 0.0) {
+        // the light's eye: reconstruct its viewing direction from the view-projection rows
+        // (third row of an ortho VP is the scaled back-vector; sign is irrelevant - the cutout
+        // shadow pass is two-sided and the projected area is the same either way)
+        highp vec3 lDir = vec3(uLightVP[0][2], uLightVP[1][2], uLightVP[2][2]);
+        highp vec3 ref = abs(normalize(lDir).y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        highp vec3 bR = normalize(cross(ref, lDir));
+        highp vec3 bU = normalize(cross(lDir, bR));
+        highp float hsh = fract(sin(dot(wp.xz + wp.y, vec2(12.9898, 78.233))) * 43758.5453);
+        highp float ba = hsh * 6.2832, cs = cos(ba), sn = sin(ba);
+        highp vec2 c = aUV * 2.0 - 1.0;
+        c = vec2(c.x * cs - c.y * sn, c.x * sn + c.y * cs);
+        wp.xyz += (bR * c.x + bU * c.y) * (aNrm.w * 0.508);
+    }
+#endif
+    gl_Position = uLightVP * wp;
 }
 )";
 

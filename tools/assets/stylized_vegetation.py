@@ -375,6 +375,75 @@ def paint_leaf_blade(name="anime_leaf_blade"):
                      edge_px=1.5)
     return pt.layer(name, normal_strength=0.3, blur=4.0)
 
+def paint_leaf_dab(name="anime_leaf_dab", ramp=None):
+    """A leaf dab: a fan of three overlapping leaves, each pointed at both ends and a little bent
+    (small-magic's kind-0 touch), filling most of the quad so a crown of dabs reads as leafy
+    marks, not dots. Back leaves first, the fat front leaf last, painted edge where they overlap.
+    One whole leaf card for a dab's uv 0..1; vertex tone picks the brightness per dab."""
+    LEAFR = ramp or LEAF
+    pt = _Paint(P, P)
+    rng = np.random.default_rng(71)
+    marks = []  # (ang, base_x, base_y, L, W, val0, lobes) painted back to front
+    for k, (da, bx, by, Lk, val0) in enumerate(((-0.95, 0.80, 0.83, 0.68, 0.30),   # back right
+                                                (0.85, 0.21, 0.87, 0.62, 0.33))):  # back left
+        L, W = Lk * P, Lk * 0.78 * P
+        marks.append((-math.pi / 2 + da, bx * P, by * P, L, W, val0, 3))
+    marks.append((-math.pi / 2 + 0.14, 0.49 * P, 0.90 * P, 0.86 * P, 0.60 * P, 0.44, 4))  # front
+    for ang, bx, by, L, W, val0, lobes in marks:
+        fn, bb = _leaf_blade(bx, by, L, W, ang, lobes, float(rng.uniform(0.18, 0.30)))
+
+        def shade(lu, lv, val0=val0):
+            return val0 + 0.34 * lu - 0.10 * np.abs(lv) + 0.10 * np.exp(-((lv * 2.4) ** 2)) * lu
+        pt.shape(fn, bb, shade, LEAFR, height=0.55, edge=0.20, outer=0.08, edge_px=4.5, bands=4)
+    return pt.layer(name, normal_strength=0.35, blur=2.5)
+
+def paint_mass_dab(name="anime_mass_dab", ramp=None):
+    """A mass dab: one big soft round mass with a scalloped leafy rim (a mini paint_leaf, but
+    softer and feathered), for the big marks that fill a crown's interior (small-magic's kind 2)."""
+    LEAFR = ramp or LEAF
+    pt = _Paint(P, P)
+    rng = np.random.default_rng(81)
+    cx, cy, R = 0.5 * P, 0.5 * P, 0.40 * P
+    for k in range(8):  # scallop: pointed leaves around the rim, tips out
+        a = k / 8 * 2 * math.pi + rng.uniform(-0.2, 0.2)
+        L = R * float(rng.uniform(0.30, 0.40))
+        fn, bb = _tuft(cx + math.cos(a) * R * 0.70, cy + math.sin(a) * R * 0.70, a, L, L * 1.15,
+                       round_base=0.7)
+        pt.shape(fn, bb, lambda lu, lv: 0.34 + 0.12 * lu, LEAFR, height=0.5, edge=0.10, outer=0.05, edge_px=6)
+    fn, bb = _ellipse(cx, cy, R * 0.92, R * 0.86, rng.uniform(0, 3))
+    pt.shape(fn, bb, lambda lu, lv: 0.26 + 0.16 * (lu - 0.5) - 0.05 * lv * lv, LEAFR, height=1.0,
+             edge=0.10, outer=0.04, edge_px=10)
+    from scipy import ndimage
+    pt.a = np.minimum(ndimage.gaussian_filter(pt.a, 0.045 * P, mode="wrap"), 1.0) * 0.94  # soft, ~0.9 in the middle
+    return pt.layer(name, normal_strength=0.25, blur=6.0)
+
+def paint_needle_dab(name="anime_needle_dab", ramp=None):
+    """A needle dab: nine needles fanning off a twig that runs up the middle (small-magic's
+    kind-1 spray), so a conifer tier reads as a scatter of needle marks along its rim."""
+    PINER = ramp or PINE
+    pt = _Paint(P, P)
+    rng = np.random.default_rng(91)
+    cx, cy = 0.5 * P, 0.51 * P
+    ty0, ty1 = 0.88 * P, 0.14 * P
+    # twig up the middle
+    fn, bb = _tuft(cx, ty0, -math.pi / 2, ty0 - ty1, 0.05 * P, round_base=0.15)
+    pt.shape(fn, bb, lambda lu, lv: 0.14 + 0.18 * lu - 0.10 * np.abs(lv), PINER, height=0.3,
+             edge=0.0, outer=0.0, edge_px=2.5)
+    for fi in range(9):
+        at = -0.85 + fi * 0.2                       # position along the twig, -1..1 dab space
+        side = -1 if fi % 2 else 1
+        by = cy - at * 0.5 * (ty0 - ty1)
+        dx = side * (0.75 + 0.3 * rng.uniform(0, 1))
+        dy = 0.55 + 0.3 * rng.uniform(0, 1)         # outward and down
+        ang = math.atan2(dy, dx)                    # image space: y down
+        ln = (0.62 + 0.25 * rng.uniform(0, 1)) * 0.5 * P
+        fn, bb = _tuft(cx + side * 0.02 * P, by, ang, ln, ln * 0.30, round_base=0.12)
+
+        def shade(lu, lv):
+            return 0.30 + 0.34 * lu - 0.05 * np.abs(lv)
+        pt.shape(fn, bb, shade, PINER, height=0.55, edge=0.14, outer=0.08, edge_px=4)
+    return pt.layer(name, normal_strength=0.35, blur=2.0)
+
 
 # grass atlas rects: (u0, v0, u1, v1, aspect) with v0 at the blade tips and v1 at the base
 GRASS_RECTS = [(0.0, 0.02, 0.5, 0.49, 1.06), (0.5, 0.02, 1.0, 0.49, 1.06),
@@ -483,7 +552,8 @@ def paint_fern():
 
 def build_layers():
     return {l.name: l for l in (paint_pine(), paint_pine("anime_pine_snow", PINE_SNOW), paint_leaf(), paint_grass(),
-                                paint_fern(), paint_leaf_blade())}
+                                paint_fern(), paint_leaf_blade(), paint_leaf_dab(), paint_mass_dab(),
+                                paint_needle_dab(), paint_needle_dab("anime_needle_snow_dab", PINE_SNOW))}
 
 
 # ================================================================ mesh helpers
@@ -491,6 +561,38 @@ def build_layers():
 def _unit(v):
     v = np.asarray(v, np.float64)
     return v / max(np.linalg.norm(v), 1e-9)
+
+# the painting sun (world-space): dab tones bake a little sun-facing value variation into vertex
+# colours the same way small-magic's clump() does (world.js); the engine's own light adds the rest
+SUN_PAINT = _unit((0.58, 0.54, 0.61))
+
+def _dab(m, p, half, crown_normal, layer, wind, color=(1, 1, 1)):
+    """Leaf dabs: tiny camera-billboarded marks (the engine's dab system). All 4 corners of a quad
+    sit at the same centre p; n.w carries the dab half-size (the shader scales it by byte/127 *
+    0.508 m and offsets the corners toward the camera), aUV spans the full 0..1 quad (the shader
+    maps it to the -1..+1 corners and spins it by a hash of the centre), and n.xyz is the crown
+    normal so the dab lights as part of the round mass it belongs to.
+    p: (N,3) centres; half: (N,) metres in 1/127..0.508 (bigger is clamped; n.w saturates at 127);
+    crown_normal: (N,3) or one for all; wind: scalar or (N,); color: (3,) or (N,3).
+    Mesh.add stores one outline width per part, so the half-size bytes are patched per vertex
+    on the part it just created (all dabs of a call batch into ONE add()).
+    """
+    p = np.atleast_2d(np.asarray(p, np.float64))
+    n = np.asarray(crown_normal, np.float64)
+    n = np.broadcast_to(n, p.shape) if n.ndim == 1 else n
+    half = np.broadcast_to(np.asarray(half, np.float64), (len(p),))
+    wind = np.broadcast_to(np.asarray(wind, np.float64), (len(p),))
+    col = np.asarray(color, np.float64)
+    col = np.broadcast_to(col, (len(p), 3)) if col.ndim == 1 else col
+    k = len(p)
+    pos = np.repeat(p, 4, axis=0)
+    uv = np.tile(np.array([(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], np.float32), (k, 1))
+    idx = (np.arange(k)[:, None] * 4 + np.array([0, 1, 2, 0, 2, 3], np.int64)).reshape(-1)
+    m.add(pos, np.repeat(n, 4, axis=0), uv, idx, layer, color=np.repeat(col, 4, axis=0),
+          wind=np.repeat(wind, 4), outline=0.0)
+    ob = np.repeat(np.round(np.clip(half / 0.508, 1.0 / 127.0, 1.0) * 127.0), 4)
+    m.parts[-1][0]["n"][:, 3] = ob.astype(np.int8)  # per-vertex dab half-size bytes
+    return m
 
 
 def _grid_card(m, center, right, up, w, h, rect, layer, normal_fn, wind_fn, color=(1, 1, 1), nu=1, nv=1,
@@ -560,12 +662,20 @@ def _icosphere(m, c, r, layer, normal_fn, wind_fn, uv_center=(0.5, 0.52), uv_r=0
 # ================================================================ conifers
 
 def conifer(name, seed, height=11.0, lod=0, fir=False, bark="bark_pine", needles="anime_pine_clump",
-            trunk_k=0.022, crown_frac=None, rmax_k=None, tiers=None, flare=1.3):
+            trunk_k=0.022, crown_frac=None, rmax_k=None, tiers=None, flare=1.3,
+            needle_dabs=None):
     """Stacked-tier conifer. Each tier: a drooping skirt ring whose hem is the painted tuft strip,
-    with bough cards lying on it. lod=1: very cheap distant version (<200 tris).
+    with needle dabs scattered along it (the small-magic dab system; lod=1 keeps bough cards).
+    lod=1: very cheap distant version (<200 tris).
     trunk_k: trunk radius / height; crown_frac: where the crown starts (fraction of the height);
     rmax_k: widest tier radius / height; flare: root flare at the base (redwoods: a big buttress)."""
     rng = np.random.default_rng(seed)
+    # Needle dabs are opt-in. Measured against the tiered skirts (preview pine_new_vs_old): the
+    # skirts give a denser, more solid conifer at 2.5x fewer triangles; the dabs read looser and
+    # moth-eaten. Broadleaf crowns are where dabs win (see oak()).
+    if needle_dabs is None:
+        needle_dabs = False
+    nd_layer = "anime_needle_snow_dab" if needle_dabs and needles == "anime_pine_snow" else "anime_needle_dab"
     m = Mesh(name)
     H = height
     lean = rng.normal(0, 0.01, 2)
@@ -650,6 +760,29 @@ def conifer(name, seed, height=11.0, lod=0, fir=False, bark="bark_pine", needles
             ao = 0.70 + 0.30 * t ** 0.7
             cols.append(tint * ao * (0.86 + 0.14 * hf))
         _strip(m, rows, needles, cols)
+        # needle dabs scattered along the tier (lod 0): the surface-weighted clump scatter of
+        # small-magic, mapped onto the tier's conical shell so the rim reads as fanned sprays
+        if needle_dabs:
+            r_edge, y_hem = prof(1.0)
+            n = int(max(30, round(2 * math.pi * r_edge / 0.16)))
+            au = rng.uniform(0, 2 * math.pi, n)
+            ar = rng.uniform(0, 1, n)
+            ak = 0.35 + 0.65 * np.cbrt(rng.uniform(0, 1, n))
+            af = rng.uniform(0.0, 1.0, n)
+            rt = np.clip(af * 0.98 + 0.02, 0.03, 1.12)
+            rr, yy = np.empty(n), np.empty(n)
+            inside = af <= 1.0
+            rr[inside], yy[inside] = prof(rt[inside])
+            rr[~inside] = r_edge * (1.0 + (rt[~inside] - 1.0) * 0.35)
+            yy[~inside] = y_hem + (y_hem - prof(0.9)[1]) * (rt[~inside] - 1.0) * 0.4
+            rr = rr * (0.92 + 0.16 * ak)
+            pp = c + np.column_stack([rr * np.cos(au), yy - ya, rr * np.sin(au)])
+            nrm = np.array([normal(p, *prof_n(0.9), a) for p, a in zip(pp, au)])
+            col = tint[None, :] * (0.74 + 0.16 * hf) * (0.72 + 0.40 * (nrm @ SUN_PAINT))[:, None] \
+                * rng.uniform(0.93, 1.07, (n, 1))
+            _dab(m, pp, rng.uniform(0.06, 0.11, n) * np.where(af > 0.92, 0.88, 1.0), nrm, nd_layer,
+                 rng.uniform(0.08, 0.25, n), col)
+            continue
         # bough cards lying on the tier (slightly above the skirt), tips past the hem
         nbk = nb if not top else (2 if lod == 0 else 0)
         for b in range(nbk):
@@ -708,8 +841,14 @@ def _limb(m, p0, p1, r0, r1, layer, rng, steps=3, segs=5, wobble=0.12, wind=None
 
 
 def oak(name, seed, height=7.5, bark="bark_oak", leaves="anime_leaf_clump", nclumps=6, spread=1.0, lod=0,
-        tint_mul=(1.0, 1.0, 1.0), lean_k=0.05, droop=0.0):
-    """Broadleaf: short trunk, a few limbs, crown of big rounded clumps (core sphere + domed cards)."""
+        tint_mul=(1.0, 1.0, 1.0), lean_k=0.05, droop=0.0, leaf_dabs=None, mass_dabs=None, dab_dens=110):
+    """Broadleaf: short trunk, a few limbs, crown of clumps. Each clump is a dark core sphere, a few
+    big rim cards (the silhouette) and a scatter of camera-billboarded leaf dabs denser at its
+    surface (small-magic clumps), plus soft mass dabs filling the interior. Non-default `leaves`
+    layers (cherry, far LODs) keep the old all-cards crown."""
+    leaf_dabs = leaf_dabs if leaf_dabs is not None else \
+        ("anime_leaf_dab" if leaves == "anime_leaf_clump" and lod == 0 else None)
+    mass_dabs = mass_dabs if mass_dabs is not None else ("anime_mass_dab" if leaf_dabs else None)
     rng = np.random.default_rng(seed)
     m = Mesh(name)
     H = height
@@ -747,7 +886,7 @@ def oak(name, seed, height=7.5, bark="bark_oak", leaves="anime_leaf_clump", nclu
         shade = 0.84 + 0.16 * np.clip((c[1] - C[1] + Rc * 0.3) / (Rc * 0.8), 0, 1)
         tint = np.array(tint_mul) * shade * rng.uniform(0.95, 1.04, 3) ** 0.3
         _icosphere(m, c, r * 0.74, leaves, nfun, wind_fn, color=tint * 0.9)
-        ncard = 7 if lod == 0 else 2
+        ncard = (3 if lod == 0 else 2) if leaf_dabs else (7 if lod == 0 else 2)
         dirs = _fib_dirs(ncard, rng)
         for d in dirs:
             if d[1] < -0.75:
@@ -763,6 +902,28 @@ def oak(name, seed, height=7.5, bark="bark_oak", leaves="anime_leaf_clump", nclu
             size = r * rng.uniform(1.45, 1.65)
             _grid_card(m, c + d * r * 0.5, right, up, size, size, (0.0, 0.0, 1.0, 1.0), leaves, nfun, wind_fn,
                        color=tint, nu=2 if lod == 0 else 1, nv=2 if lod == 0 else 1, bulge=r * 0.09, back=d)
+        if leaf_dabs:
+            # leaf dabs inside the clump, denser at its surface (surface-weighted radii like
+            # small-magic), plus an edge pass poking out past the rim for the silhouette
+            n = max(24, int(dab_dens * r * r))
+            u = rng.uniform(-1, 1, n)
+            a = rng.uniform(0, 2 * math.pi, n)
+            s = np.sqrt(1 - u * u)
+            edge = rng.uniform(0, 1, n) < 0.3
+            k = np.where(edge, 0.95 + 0.32 * rng.uniform(0, 1, n), 0.4 + 0.6 * np.cbrt(rng.uniform(0, 1, n)))
+            dp = np.column_stack([c[0] + np.cos(a) * s * r * k, c[1] + u * r * 0.8 * k, c[2] + np.sin(a) * s * r * k])
+            nrm = np.array([nfun(p) for p in dp])
+            # its own green: lighter the more it faces the sun and the sky (small-magic clump tones)
+            tone = 0.2 + 0.5 * (nrm @ SUN_PAINT * 0.5 + 0.5) + 0.22 * (nrm[:, 1] * 0.5 + 0.5) \
+                + 0.2 * (rng.uniform(-0.5, 0.5, n)) + np.where(edge, 0.05, 0.0)
+            col = tint[None, :] * np.clip(0.70 + 0.45 * tone, 0, 1.12)[:, None] * rng.normal(1.0, 0.03, (n, 3))
+            _dab(m, dp, rng.uniform(0.06, 0.12, n) * np.where(edge, 0.85, 1.0), nrm, leaf_dabs,
+                 rng.uniform(0.1, 0.25, n), col)
+            # a few big soft masses in the clump's interior (wind still: they are the crown body)
+            nm = int(rng.integers(2, 4))
+            mp = c[None, :] + rng.normal(0, 0.22 * r, (nm, 3)) * np.array([1, 0.6, 1])
+            _dab(m, mp, np.minimum(0.5 * r, 0.5) * rng.uniform(0.8, 1.05, nm), np.array([nfun(p) for p in mp]),
+                 mass_dabs, 0.0, tint[None, :] * rng.uniform(0.60, 0.72, (nm, 1)))
     return m
 
 
@@ -1047,13 +1208,29 @@ PREVIEW_DIR = "/tmp/claude-0/ashfall_wf/vegetation"
 
 _VS = """#version 330
 uniform mat4 uVP; uniform vec3 uOff; uniform float uOutline; uniform vec3 uCam; uniform float uTime;
-in vec3 aPos; in vec3 aNrm; in vec4 aCol; in vec2 aUV; in vec4 aPrm;
+in vec3 aPos; in vec4 aNrm; in vec4 aCol; in vec2 aUV; in vec4 aPrm;
 out vec3 vN; out vec3 vW; out vec4 vCol; out vec3 vUVL; out vec3 vPrm;
 void main(){
   vec3 p = aPos + uOff;
   float dist = length(uCam - p);
-  p += aNrm * uOutline * dist;
-  vN = aNrm; vW = p; vCol = aCol; vUVL = vec3(aUV, floor(aPrm.x * 255.0 + 0.5));
+  if (aNrm.w > 0.0) {
+    // leaf dabs, as in the engine's kLitVS: all four corners sit at the dab's centre; billboard
+    // cylindrically toward the camera, spin by a hash of the centre, offset by the half-size
+    vec3 toCam = uCam - p;
+    vec3 ref = abs(normalize(toCam).y) < 0.95 ? vec3(0,1,0) : vec3(1,0,0);
+    vec3 bR = normalize(cross(ref, toCam));
+    vec3 bU = normalize(cross(toCam, bR));
+    float hsh = fract(sin(dot(p.xz + p.y, vec2(12.9898, 78.233))) * 43758.5453);
+    float ba = hsh * 6.2832, cs = cos(ba), sn = sin(ba);
+    vec2 c = aUV * 2.0 - 1.0;
+    c = vec2(c.x * cs - c.y * sn, c.x * sn + c.y * cs);
+    p += (bR * c.x + bU * c.y) * (aNrm.w * 0.508);
+  } else {
+    // ink outline growth, as in the engine: aNrm.w is the outline width (0 = none). MegaKit bark
+    // carries 1.0 and the procedural trunks 0 (build_assets sets it to 127 for BARK layers).
+    p += aNrm.xyz * uOutline * dist * (aNrm.w > 0.0 ? aNrm.w : 1.0);
+  }
+  vN = aNrm.xyz; vW = p; vCol = aCol; vUVL = vec3(aUV, floor(aPrm.x * 255.0 + 0.5));
   vPrm = vec3(aPrm.y, aPrm.z, aPrm.w);
   gl_Position = uVP * vec4(p, 1.0);
 }"""
@@ -1179,16 +1356,17 @@ class _Preview:
             tri = tri[sel[tri[:, 0]]]
             if not len(tri):
                 continue
-            data = np.zeros(len(v), [("p", "f4", 3), ("n", "f4", 3), ("c", "f4", 4), ("uv", "f4", 2), ("prm", "f4", 4)])
+            data = np.zeros(len(v), [("p", "f4", 3), ("n", "f4", 4), ("c", "f4", 4), ("uv", "f4", 2), ("prm", "f4", 4)])
             data["p"] = v["p"]
-            data["n"] = v["n"][:, :3] / 127.0
+            data["n"][:, :3] = v["n"][:, :3] / 127.0
+            data["n"][:, 3] = v["n"][:, 3] / 127.0  # dab half-size (or 0: ink outline width)
             data["c"][:, :3] = v["c"][:, :3] / 255.0
             data["uv"] = v["uv"]
             data["prm"] = np.column_stack([lay / 255.0, v["rough"] / 255.0, v["emis"] / 255.0,
                                            (0 if char else 1) * v["wind"] / 255.0])
             vbo = self.ctx.buffer(data.tobytes())
             ibo = self.ctx.buffer(tri.astype("u4").tobytes())
-            vao = self.ctx.vertex_array(self.prog, [(vbo, "3f 3f 4f 2f 4f", "aPos", "aNrm", "aCol", "aUV", "aPrm")], ibo)
+            vao = self.ctx.vertex_array(self.prog, [(vbo, "3f 4f 4f 2f 4f", "aPos", "aNrm", "aCol", "aUV", "aPrm")], ibo)
             out.append((want, vao))
         return out
 

@@ -75,14 +75,11 @@ Avoid the two failure modes we measured in the current procedural art:
 
 ---
 
-## 5. Mossy dead-tree snag  → replaces `deadtree_*`
+## 5. Dead-tree snag  → CUT
 
-> [style block]
-> A single **dead standing tree**, bare and broken, 4 m tall. Grey-brown bark split into long
-> vertical plates, a snapped trunk with a jagged top, 3–4 bare branches at irregular angles.
-> **Thick moss** growing up the shaded side in soft blue-green patches, and a few small bracket
-> fungi in dull amber. Trunk near-black in the shadow side, mid grey-brown in the light.
-> Solid trunk silhouette, no leaves. Transparent background.
+> The image card was a flattened, baked-lit billboard and read as a weird sticker in the cel-shaded
+> world. Swamp snags now use the procedural 3D `deadtree_` family (stylized_vegetation.deadtree,
+> charred bark, real geometry and real shading); no prompt for it.
 
 ---
 
@@ -109,8 +106,8 @@ Avoid the two failure modes we measured in the current procedural art:
 ## Notes for the pipeline
 
 - One clump per PNG is deliberate. The world texture array is a fixed 512 px per layer, so a single
-  clump gets a whole slice (4× the texels of packing four into a 2×2 sheet). `grass_painted.py`
-  already does exactly this for the grass and can be copied per family.
+  clump gets a whole slice (4× the texels of packing four into a 2×2 sheet).
 - v0 = tips, v1 = base — matches `anime_grass`, so the existing card mesh code works unchanged.
-- Keep the **flat cut base**: `SINK = 0.14` buries the bottom 14 cm so the straight edge reads as
-  root, not as a cut.
+- Keep the **flat cut base**: `SINK` buries the bottom band so the straight edge reads as
+  root, not as a cut. (The old `grass_painted.py` that this pipeline replaced was cut with the
+  image-gen grass: the swamp uses procedural `grass_` blade tufts.)
