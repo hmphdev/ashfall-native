@@ -442,6 +442,18 @@ void main() {
         if (useNm) nxy = nxy / wsum * 2.0 - 1.0;
         albedo = vCol.rgb * acc.rgb;
         rough = acc.a;
+        // THE far-field fix. Past ~80 m one tile is a handful of pixels, a mip of a tiling image is
+        // still that image, and the eye resolves the repeat as a diagonal lattice no matter how the UV
+        // is warped - displacement hides a repeat only while the displaced detail is still visible.
+        // So fade the tile's own variation out with distance and keep only its mean colour, then put
+        // a little variation back from world-space noise that has no tile and no period. This is the
+        // one thing Minecraft's ground actually does: at range the surface is a colour, not a texture.
+        highp float tFade = smoothstep(70.0, 260.0, distance(uCam, vWorld));
+        if (tFade > 0.001) {
+            highp vec3 fg = sin(vWorld.xz * vec2(0.0861, 0.0713) + vec2(0.0, 1.7))
+                          * sin(vWorld.xz * vec2(-0.0647, 0.0931) + vec2(3.1, 0.0));
+            albedo = mix(albedo, albedo * (1.0 + fg * 0.10), tFade);
+        }
         // A field reads as grass from a distance because of the wind rolling over it, not because you
         // can count blades. Reuse the blade wind field on the ground itself (same directions and
         // speeds as the vertex stage) so the waves and the blade sway are one movement.
