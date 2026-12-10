@@ -448,12 +448,18 @@ void main() {
         // So fade the tile's own variation out with distance and keep only its mean colour, then put
         // a little variation back from world-space noise that has no tile and no period. This is the
         // one thing Minecraft's ground actually does: at range the surface is a colour, not a texture.
-        highp float tFade = smoothstep(70.0, 260.0, distance(uCam, vWorld));
-        if (tFade > 0.001) {
-            highp vec2 fg = sin(vWorld.xz * vec2(0.0861, 0.0713) + vec2(0.0, 1.7))
-                          * sin(vWorld.xz * vec2(-0.0647, 0.0931) + vec2(3.1, 0.0));
-            albedo = mix(albedo, albedo * (1.0 + (fg.x * fg.y) * 0.10), tFade);
-        }
+        highp float dGround = distance(uCam, vWorld);
+        highp float tFade = smoothstep(70.0, 260.0, dGround);
+        // Two non-periodic world waves, also used near the camera: a tile that has been flattened enough
+        // not to read as a grid reads as one flat colour, so the variation has to come from something
+        // that has no tile at all. Different pitches per axis so the product is not separable into a
+        // grid the eye can lock onto.
+        highp vec2 fg = sin(vWorld.xz * vec2(0.0861, 0.0713) + vec2(0.0, 1.7))
+                      * sin(vWorld.xz * vec2(-0.0647, 0.0931) + vec2(3.1, 0.0));
+        highp vec2 fg2 = sin(vWorld.xz * vec2(0.2317, -0.1709) + vec2(5.2, 0.9))
+                       * sin(vWorld.xz * vec2(0.1409, 0.2877) + vec2(0.0, 2.3));
+        albedo *= 1.0 + (fg.x * fg.y) * 0.10 + (fg2.x * fg2.y) * 0.045;
+        albedo = mix(albedo, albedo * (1.0 + (fg.x * fg.y) * 0.10), tFade);
         // A field reads as grass from a distance because of the wind rolling over it, not because you
         // can count blades. Reuse the blade wind field on the ground itself (same directions and
         // speeds as the vertex stage) so the waves and the blade sway are one movement.
