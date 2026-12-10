@@ -41,7 +41,11 @@ std::vector<Biome> makeBiomes() {
     p.groundB = "path_dirt";            // worn trails and occasional exposed soil
     p.tileA = 2.6f;
     p.tileB = 3.0f;
-    p.tintA = {0.80f, 0.93f, 0.60f};     // closer to blade roots than to the bright tips
+    // Was (0.80,0.93,0.60) - a 1.55:1 green-over-red tilt, and it is applied to every ground layer in
+    // the blend, dirt included, not just the grass. That is what dragged brown soil to olive. The blade
+    // palette already carries the meadow's green; the shared terrain tint only needs to lean slightly
+    // toward the blade roots.
+    p.tintA = {0.90f, 0.97f, 0.78f};
     p.tintB = {0.96f, 0.93f, 0.82f};
     p.blendScale = 0.06f;
     p.blendBias = 0.74f;
