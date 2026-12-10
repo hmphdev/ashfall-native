@@ -127,7 +127,7 @@ def _fit_slice(rgb, alpha):
 
     out_a = ndimage.gaussian_filter(out_a, FEATHER)
     out_a[out_a < 0.05] = 0.0
-    return out_rgb, np.clip(out_a, 0, 1)
+    return out_rgb, np.clip(out_a, 0, 1), w / float(h)
 
 
 def _normal_from_alpha(alpha, strength=2.2):
@@ -142,8 +142,12 @@ def _normal_from_alpha(alpha, strength=2.2):
     return n[..., :2].astype(np.float32)
 
 
-def _card_mesh(name, height, planes, wind, sink):
+def _card_mesh(name, height, planes, wind, sink, aspect):
     """Crossed tapered cards, v0 = tip / v1 = base, with a root-dark -> tip-bright gradient.
+
+    `aspect` is the SPRITE's own width/height (from its alpha bounds), so a 4 m dead snag gets a 4 m
+    tall card that is ~0.9 m wide instead of a 3.4 m wide billboard. A square quad on tall art is what
+    put metre-wide tree trunks in the middle of the swamp.
 
     The flat painted base is BURIED (sink) rather than alpha-faded: the art's bottom edge is thick
     root colour, so a buried band reads as root, not as a cut-off.
@@ -151,8 +155,6 @@ def _card_mesh(name, height, planes, wind, sink):
     import math
     rng = np.random.default_rng(hash(name) & 0xffff)
     m = Mesh(name)
-    # the sprite is square in the slice; its own aspect decides how wide the card is
-    aspect = 1.0
     half_w = height * aspect * 0.5
     pos, nrm, uv, idx, col, wnd = [], [], [], [], [], []
     for k in range(planes):
@@ -190,14 +192,16 @@ def main(argv):
             print(f"  SKIP {name}: {path} not found")
             continue
         rgb, alpha = _load_card(path)
-        rgb, alpha = _fit_slice(rgb, alpha)
+        rgb, alpha, aspect = _fit_slice(rgb, alpha)
         nrm = _normal_from_alpha(alpha)
-        # cards never tile, so a neutral roughness: matte, with a little sheen on wet leaves
-        rough = np.full((LAYER_SIZE, LAYER_SIZE), 0.62, np.float32)
-        layers.append(Layer(name, rgb, rough, nrm, cutout=True))
-        meshes.append(_card_mesh(name, height, planes, wind, sink))
+        # Layer(name, albedo, ALPHA, normal, cutout): the third argument is coverage, not roughness.
+        # Passing a roughness ramp there made every card fully opaque, so each one drew as a solid
+        # pale rectangle behind its leaves.
+        layers.append(Layer(name, rgb, alpha, nrm, cutout=True))
+        meshes.append(_card_mesh(name, height, planes, wind, sink, aspect))
         cov = float((alpha > 0.5).mean())
-        print(f"  {name:14s} {fn:16s} coverage {100 * cov:4.1f}%  height {height:.2f} m  planes {planes}")
+        print(f"  {name:14s} {fn:16s} coverage {100 * cov:4.1f}%  height {height:.2f} m  "
+              f"width {height * aspect:.2f} m  planes {planes}")
 
     if not layers:
         print("nothing to build")
