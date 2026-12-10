@@ -859,9 +859,16 @@ void main() {
     col = max(mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, uSkySat), 0.0);
     float s = max(dot(vec3(d), uSkySunDir), 0.0);
     col += uSunDiscCol * (pow(s, 900.0) * 6.0 + pow(s, 60.0) * 0.35);
-    // the horizon melts into the same fog the distant terrain uses, so hills never cut a hard edge
-    float haze = 1.0 - smoothstep(-0.02, 0.22, d.y);
-    col = mix(col, mix(uFogCol, uFogSunCol, pow(s, 6.0)), haze * haze * 0.9);
+    // The horizon melts into the same fog the distant terrain uses, so hills never cut a hard edge.
+    //
+    // This was the white wall. `smoothstep(-0.02, 0.22, d.y)` fades over elevation 0 to 12.7 deg, which
+    // at a 62 deg fov is the ENTIRE band the eye rests on: measured 86% fog at the horizon, 68% at 2
+    // deg, still 42% at 4 deg. So the sky above the treeline was not sky, it was fog colour - and the
+    // measured frame has 42% of its pixels above V 0.80 with chroma 0.06, against day's 0.15. Narrowed
+    // to 0-7.4 deg and squared harder, so the haze is a lip at the horizon line and the painted sky -
+    // which is where murk's whole design lives - is actually visible above it.
+    float haze = 1.0 - smoothstep(-0.02, 0.13, d.y);
+    col = mix(col, mix(uFogCol, uFogSunCol, pow(s, 6.0)), haze * haze * haze * 0.9);
     if (uOvercast.a > 0.0) {
         // a grey deck rolls over: the painted clouds still show through as soft value shapes
         float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));

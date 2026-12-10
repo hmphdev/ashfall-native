@@ -625,6 +625,11 @@ std::vector<Biome> makeBiomes() {
     sw.grade = {1.04f, 1.0f, 0.93f};
     sw.skySat = 1.25f;              // murk's near-grey horizon: a little saturation buys the mood back
     sw.fogTint = {0.74f, 0.82f, 0.84f};  // cool, tinted haze instead of an achromatic white wall
+    // Haze closes in early here. At the 190 m default the whole gradient sat inside 0.13 deg of screen,
+    // so it graded nothing; at 45 m the midground actually separates from the far treeline and the rot
+    // feels like it surrounds you. hazeEnd stays at 235, inside the 256 m stream radius.
+    sw.hazeStart = 45.f;
+    sw.hazeEnd = 235.f;
     sw.groundA = "ground_mud";
     sw.groundB = "ground_forest";
     sw.tileA = 2.8f;

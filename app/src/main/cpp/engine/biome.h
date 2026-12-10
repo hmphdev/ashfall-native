@@ -67,6 +67,12 @@ struct Biome {
     float ambientSky = 1.4f, ambientGround = 0.5f;
     Vec3 groundBounce{0.24f, 0.19f, 0.14f};
     Vec3 fogTint{1, 1, 1};
+    // Distance haze, per biome: fog is mood, not a constant. A swamp wants it early (the rot closes in),
+    // a plain wants it late (you came for the vista). These used to be two globals in Atmosphere set to
+    // 190/245, which at eye height 1.68 m puts the whole fog gradient inside 0.13 deg of screen - so it
+    // never graded anything at all, it only hid the edge of the streamed world.
+    // hazeEnd must stay inside the 256 m stream radius (9 x 9 chunks of 16 m) or you see the ground stop.
+    float hazeStart = 190.f, hazeEnd = 245.f;
     float exposure = 1.55f;
     Vec3 grade{1.015f, 1.0f, 0.965f};
     float toon = 1.0f;            // cel lighting on the environment (characters are always fully toon)

@@ -1197,6 +1197,7 @@ void Engine::updateAtmosphere(float dt, bool snap) {
     a.sunColor = {0, 0, 0};
     a.groundBounce = a.fogTint = a.grade = a.waterShallow = a.waterDeep = {0, 0, 0};
     a.ambientSky = a.ambientGround = a.exposure = a.toon = a.sunElevation = 0;
+    a.hazeStart = a.hazeEnd = 0;
     float skyScale = 0, skyLift = 0;
     a.skySat = 0;
     float skyW[16] = {};
@@ -1211,6 +1212,8 @@ void Engine::updateAtmosphere(float dt, bool snap) {
         a.groundBounce = a.groundBounce + b.groundBounce * w;
         a.fogTint = a.fogTint + b.fogTint * w;
         a.exposure += b.exposure * w;
+        a.hazeStart += b.hazeStart * w;
+        a.hazeEnd += b.hazeEnd * w;
         a.grade = a.grade + b.grade * w;
         a.toon += b.toon * w;
         a.waterShallow = a.waterShallow + b.waterShallow * w;

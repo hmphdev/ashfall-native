@@ -1357,7 +1357,10 @@ void Renderer::lighting(const Atmosphere& a) {
         fogCol_ = Vec3{l, l, l} + (fogCol_ - Vec3{l, l, l}) * a.skySat;
         fogCol_ = Vec3{std::max(fogCol_.x, 0.f), std::max(fogCol_.y, 0.f), std::max(fogCol_.z, 0.f)};
     }
-    fogSunCol_ = Vec3{fogCol_.x * 1.7f, fogCol_.y * 1.2f, fogCol_.z * 0.8f};
+    // Warm face of the haze, toward the sun. Was (1.7, 1.2, 0.8), which pulled a cool fog all the way
+    // back to warm: on the swamp's new tinted fog the B/R fell to 0.87. Gentle, so a cool biome keeps
+    // its cool haze and a warm one still reads warm.
+    fogSunCol_ = Vec3{fogCol_.x * 1.35f, fogCol_.y * 1.15f, fogCol_.z * 0.95f};
     float intensity = std::max(0.001f, std::max({a.sunColor.x, a.sunColor.y, a.sunColor.z}) / 1.f);
     sunDisc_ = a.sunColor * (1.6f / std::max(1.f, intensity));
     Vec3 hz = hor * scale;

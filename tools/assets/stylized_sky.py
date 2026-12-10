@@ -241,16 +241,23 @@ STYLES = {
         cloud_top="#e2e8f6", cloud_haze=0.4, under_light=0.1, bands=(0.40, 0.62),
     ),
     "murk": dict(  # swamp: a low, heavy, green-grey stratus deck with a pale smeared sun
-        sun_az=0.0, sun_el=26.0,
-        sun_side=[(-12, "#7c8a80"), (-3, "#a4b0a0"), (0, "#c8d0bc"), (5, "#bcc8b8"), (15, "#a0b4b4"),
-                  (30, "#869ea8"), (55, "#6c8898"), (90, "#5c7890")],
-        away_side=[(-12, "#74827a"), (-3, "#98a69c"), (0, "#b8c4b6"), (6, "#aab8b2"), (18, "#92a8ae"),
-                   (36, "#7c94a2"), (55, "#6a8496"), (90, "#5c7890")],
+        # sun_el must track Biome::sunElevationDeg (biome.cpp): the renderer re-aligns the sky's AZIMUTH
+        # to the biome's sun but never its elevation, so a mismatch here paints the glow in the wrong
+        # place. Was 26, the biome is now 32.
+        sun_az=0.0, sun_el=32.0,
+        # The horizon was near-achromatic (B/R 1.02, chroma 0.135) which is why the same band read as a
+        # neutral white wall once fog and exposure lifted it. Same luminances, real chroma: the horizon
+        # now leans green-teal toward the sun and cool slate away from it. A swamp horizon is algae and
+        # wet haze, not milk.
+        sun_side=[(-12, "#6f8578"), (-3, "#9cb49c"), (0, "#c2d4b4"), (5, "#b2c6b4"), (15, "#94b2b6"),
+                  (30, "#7c9aaa"), (55, "#64849c"), (90, "#547494")],
+        away_side=[(-12, "#6a8076"), (-3, "#8fa698"), (0, "#b0c2ae"), (6, "#a0b4ac"), (18, "#88a4ac"),
+                   (36, "#7290a4"), (55, "#628498"), (90, "#547494")],
         glow=[("#f6f2d8", 3.5, 0.5), ("#e4e6c4", 13.0, 0.35), ("#cfd8c2", 36.0, 0.2)],
         wash=0.04,
         cloud_away=("#6c7a80", "#92a0a4", "#c4ceca", "#e4eae4"),
         cloud_near=("#78827c", "#a0aaa2", "#d8dcc8", "#f2f2dc"),
-        cloud_top="#a8b8bc", cloud_haze=0.7, under_light=0.05, bands=(0.42, 0.64),
+        cloud_top="#a8b8bc", cloud_haze=0.35, under_light=0.05, bands=(0.42, 0.64),
     ),
 }
 
@@ -550,7 +557,10 @@ COMPOSE = {
     "golden": lambda: _fair_clouds(800, 10, 6, 5),
     "tropic": lambda: _fair_clouds(900, 9, 5, 3, low_h=(6, 10)),
     "blossom": lambda: _fair_clouds(1000, 7, 7, 4, low_h=(4, 7)),
-    "murk": lambda: _fair_clouds(1100, 2, 4, 16, low_h=(3, 5), deck=16),
+    # The 16-cloud deck sat at elevation 7-12 deg, which the sky shader's horizon haze used to erase
+    # entirely (it reached 12.7 deg). The haze band is now 0-7.4 deg, so the deck is lifted and spread
+    # to 4-18 deg where it can actually be seen.
+    "murk": lambda: _fair_clouds(1100, 6, 10, 10, low_h=(4, 7), deck=18),
 }
 
 
