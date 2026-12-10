@@ -524,7 +524,10 @@ void main() {
 
     float emis = uMode == 5 ? 0.0 : vPrm.y;
     // rain: ground and up-facing surfaces darken as they soak (characters and foliage barely)
-    if (uMode == 0 || uMode == 5) albedo *= 1.0 - uWeather.x * 0.32 * clamp(N.y + 0.3, 0.0, 1.0);
+    // Rain darkens the diffuse a little (wet surfaces scatter less) - but only a little: it used to be
+    // 32%, and combined with a dark albedo that just made the ground look dirty. Real wetness reads as
+    // a DARKENED diffuse plus a strong specular, and the specular is added separately above.
+    if (uMode == 0 || uMode == 5) albedo *= 1.0 - uWeather.x * 0.14 * clamp(N.y + 0.3, 0.0, 1.0);
     vec3 col;
     if (uMode == 6) {
         // ink: a dark, slightly warm version of the surface colour, lit only by the ambient
@@ -540,8 +543,16 @@ void main() {
 #else
         vec3 f0 = mix(vec3(0.04), albedo, metal);
 #endif
-        // specular only on smooth materials: on matte ones (most of the world) it's invisible but costly
-        bool spec = FIXED_SPEC == 1 && (uDebug & 64) == 0 && rough < 0.75;
+        // WET GROUND. The ground was a pure matte surface: f0 is the 0.04 dielectric constant and the
+        // `spec` gate below also requires rough < 0.75, while mud is painted at 0.92 - so the wettest
+        // biome in the game had no specular at all, at exactly the angles (looking down at a puddle)
+        // where water is supposed to say something. A water film raises f0 toward 0.33 and the gloss
+        // has to be allowed through the roughness gate, or a wet surface still shades like dry clay.
+        float wetK = (uMode == 5) ? clamp(uWeather.x, 0.0, 1.0) : 0.0;
+        f0 = mix(f0, f0 + (1.0 - f0) * 0.30, wetK);
+        // specular only on smooth materials: on matte ones (most of the world) it's invisible but costly.
+        // Wet ground is the exception - it is matte in roughness but glossy in reality.
+        bool spec = FIXED_SPEC == 1 && (uDebug & 64) == 0 && (rough < 0.75 || wetK > 0.25);
 
         vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
         vec3 Ls = vec3(0.0);

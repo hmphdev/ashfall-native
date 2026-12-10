@@ -605,20 +605,34 @@ std::vector<Biome> makeBiomes() {
     sw.temp = 0.62f; sw.moist = 0.93f;
     sw.mapColor = {0.28f, 0.36f, 0.2f};
     sw.sky = "murk";
-    sw.sunElevationDeg = 26;
     sw.skySunLiftDeg = 5;
-    sw.sunColor = {0.96f, 0.9f, 0.72f};
-    sw.sunIntensity = 2.4f;
-    sw.ambientSky = 1.5f;
-    sw.ambientGround = 0.6f;
-    sw.groundBounce = {0.14f, 0.18f, 0.12f};
-    sw.exposure = 1.35f;
-    sw.grade = {0.98f, 1.02f, 0.96f};
+    // The swamp was the darkest biome lit the dimmest. Its ground albedo is the lowest in the game
+    // (linear 0.056 vs plains grass 0.089) and it was the only biome with no `tintA` at all, while also
+    // sitting below every other biome's exposure - so the dimmest light landed on the darkest surface.
+    // Measured on the rendered frames: murk-sky swamp frames come out at mean luma 0.266 against forest
+    // 0.395, and a close-up of the ground lands at V p50 0.106 with 82% of pixels under 0.15. That is
+    // not moody, that is broken. Raised light and a warmer, higher sun so the rot has something to
+    // sculpt; the darkness is now in the colour, which is where it belongs.
+    sw.sunElevationDeg = 32;
+    sw.sunColor = {1.0f, 0.86f, 0.64f};
+    sw.sunIntensity = 3.1f;
+    sw.ambientSky = 1.7f;
+    // ambientGround 0.6 was the highest in the file applied to the darkest bounce, so shadowed mud got
+    // almost no fill from above and the whole biome read as one flat dark value.
+    sw.ambientGround = 0.44f;
+    sw.groundBounce = {0.20f, 0.24f, 0.15f};
+    sw.exposure = 1.62f;
+    sw.grade = {1.04f, 1.0f, 0.93f};
+    sw.skySat = 1.25f;              // murk's near-grey horizon: a little saturation buys the mood back
+    sw.fogTint = {0.74f, 0.82f, 0.84f};  // cool, tinted haze instead of an achromatic white wall
     sw.groundA = "ground_mud";
     sw.groundB = "ground_forest";
     sw.tileA = 2.8f;
     sw.tileB = 3.0f;
-    sw.tintB = {0.75f, 0.88f, 0.62f};
+    // tintA unset meant pure white, i.e. no lift on the darkest layer. tintB was also pushing green
+    // (g/r 1.05) which is what turned brown earth olive.
+    sw.tintA = {0.98f, 1.02f, 0.86f};
+    sw.tintB = {0.85f, 0.86f, 0.66f};
     sw.blendScale = 0.05f;
     sw.blendBias = 0.62f;
     sw.hillAmp = 1.5f;             // flat, with lots of low basins: ask worldgen for many lakes / low base
@@ -628,17 +642,27 @@ std::vector<Biome> makeBiomes() {
     sw.rockHi = 12.f;
     sw.waterShallow = {0.2f, 0.34f, 0.22f};
     sw.waterDeep = {0.04f, 0.12f, 0.10f};
-    sw.rainChance = 0.6f;
+    // 0.6 made the swamp overcast ~60% of the time (overcast = smoothstep(0,0.6,rain)), and wet ground
+    // also darkens its diffuse - two multiplicative darkenings on the darkest albedo in the game.
+    sw.rainChance = 0.40f;
     sw.fireflies = true;
     sw.scatter = {
-        {"willow_", 26, 8, 55, 0.9f, 1.3f, 0.06f, 4.0f, 0.04f, 0.45f, {0.9f, 0.95f, 0.85f}, {1.05f, 1.05f, 1.0f}},
-        {"region_moss_", 10, 9, 42, 0.6f, 1.2f, 0.68f, 1.4f, 0.12f, 0.5f, {0.88f, 0.95f, 0.82f}, {1.0f, 1.05f, 0.96f}, 0.1f, 0, false, true},
-        {"deadtree_", 8, 8, 55, 0.7f, 1.1f, 0.05f, 2.0f, 0, 0.5f, {0.6f, 0.62f, 0.55f}, {0.8f, 0.8f, 0.7f}},
-        {"reed_", 110, 3, 40, 0.8f, 1.3f, 0, 0.3f, 0.07f, 0.45f, {0.6f, 0.75f, 0.5f}, {0.85f, 0.95f, 0.65f}},
-        nearWater({"reed_", 160, 1, 60, 0.9f, 1.4f, 0, 0.2f, 0, 0.5f, {0.6f, 0.75f, 0.5f}, {0.85f, 0.95f, 0.65f}}, 5.f),
-        {"bush_", 26, 5, 45, 0.7f, 1.2f, 0.4f, 0.8f, 0.1f, 0.45f, {0.55f, 0.7f, 0.45f}, {0.8f, 0.9f, 0.6f}},
-        {"fern_", 80, 3, 40, 0.7f, 1.2f, 0, 0.3f, 0.1f, 0.4f, {0.7f, 0.85f, 0.6f}, {0.9f, 1.0f, 0.8f}},
-        {"grass_", 6000, 2.5f, 38, 1.0f, 1.85f, 0, 0.15f, 0.1f, 0.4f, {0.55f, 0.65f, 0.4f}, {0.8f, 0.9f, 0.55f}},
+        // DENSITY IS STRUCTURE. The old counts made this a meadow with trees, not a swamp: willows at
+        // 26 per 110 m map are one per 357 m2, i.e. ~19 m apart, deadtrees one per 1160 m2, and 6000
+        // grass tufts at 1.33/m2 carpeting everything. Reed beds at one per 45 m2 are barely there.
+        // A swamp reads as a swamp because water and reed walls DOMINATE and the trees stand IN it, so
+        // reeds go up ~5x, willows up 3.5x, deadtrees up 5x, and the lawn comes down - the grass was
+        // also the thing covering the ground texture the player is supposed to see.
+        {"willow_", 90, 8, 55, 0.9f, 1.3f, 0.06f, 4.0f, 0.06f, 0.45f, {0.9f, 0.95f, 0.85f}, {1.05f, 1.05f, 1.0f}},
+        // region_moss_ has NO meshes in the pak (`scatterFamily` silently drops a family that resolves
+        // to nothing), so this rule has never placed one object. Kept as rock_moss_ which exists.
+        {"rock_moss_", 14, 9, 42, 0.6f, 1.2f, 0.68f, 1.4f, 0.12f, 0.5f, {0.88f, 0.95f, 0.82f}, {1.0f, 1.05f, 0.96f}, 0.1f, 0, false, true},
+        {"deadtree_", 40, 8, 55, 0.7f, 1.1f, 0.05f, 2.0f, 0, 0.5f, {0.6f, 0.62f, 0.55f}, {0.8f, 0.8f, 0.7f}},
+        {"reed_", 600, 3, 40, 0.8f, 1.3f, 0, 0.3f, 0.07f, 0.45f, {0.6f, 0.75f, 0.5f}, {0.85f, 0.95f, 0.65f}},
+        nearWater({"reed_", 700, 1, 60, 0.9f, 1.4f, 0, 0.2f, 0, 0.5f, {0.6f, 0.75f, 0.5f}, {0.85f, 0.95f, 0.65f}}, 6.f),
+        {"bush_", 60, 5, 45, 0.7f, 1.2f, 0.4f, 0.8f, 0.1f, 0.45f, {0.55f, 0.7f, 0.45f}, {0.8f, 0.9f, 0.6f}},
+        {"fern_", 220, 3, 40, 0.7f, 1.2f, 0, 0.3f, 0.1f, 0.4f, {0.7f, 0.85f, 0.6f}, {0.9f, 1.0f, 0.8f}},
+        {"grass_", 2500, 2.5f, 38, 1.0f, 1.85f, 0, 0.15f, 0.1f, 0.4f, {0.55f, 0.65f, 0.4f}, {0.8f, 0.9f, 0.55f}},
         {"log", 8, 8, 45, 0.8f, 1.2f, 0.3f, 1.0f, 0, 0.5f, {0.6f, 0.62f, 0.5f}, W, 0.05f, 0, false, true},
     };
     out.push_back(sw);

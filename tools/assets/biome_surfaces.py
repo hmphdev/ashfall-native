@@ -51,37 +51,51 @@ def ground_mud():
     rng = np.random.default_rng(3101)
     # Low contrast and a finer patch scale on purpose: this is a tiling ground layer, and big dark/light
     # blocks (the old 0.16..0.33 ramp) stamped a chessboard across the swamp the moment it repeated.
+    # BRIGHTNESS IS THE FIX HERE, not contrast. Measured end to end: this layer's albedo mean luma is
+    # 53 sRGB, and after the murk hemisphere light, the sun, exposure 1.35 and ACES it lands on screen at
+    # about 44 - against 120 for ground_grass and 141 for path_dirt through the identical pipeline. Real
+    # wet earth reads at 90-140. The layer was not "dark and moody", it was almost black with an olive
+    # cast, which is the whole difference between a swamp that looks rotten and one that looks broken.
+    # The 84/33/12 patch scales and the 5 bands stay: the chessboard came from 120-150 px blobs, not
+    # from amplitude at these scales, so lifting the ramp costs nothing in tiling.
     v = fbm(201, [(84, 0.5), (33, 0.32), (12, 0.18)])
     v = warp(v, (noise(202, 50) - 0.5) * 30, (noise(203, 50) - 0.5) * 30)
     b = bands(v, 5, 0.5)
-    alb = ramp(b, [(0, C(0.20, 0.17, 0.10)), (0.5, C(0.24, 0.20, 0.12)), (1, C(0.29, 0.25, 0.15))])
+    # Hue moved from 44 deg (olive/mustard) to about 33 deg (wet earth brown). 44 is a green-yellow
+    # push that reads as sick, not wet.
+    alb = ramp(b, [(0, C(0.32, 0.26, 0.18)), (0.5, C(0.40, 0.33, 0.23)), (1, C(0.48, 0.40, 0.29))])
     algae = bands(smoothstep(0.55, 0.68, noise(204, 100)), 2, 0.6)
-    alb = mix(alb, ramp(b, [(0, C(0.17, 0.22, 0.10)), (1, C(0.28, 0.34, 0.15))]), algae * 0.3)
+    alb = mix(alb, ramp(b, [(0, C(0.24, 0.30, 0.14)), (1, C(0.36, 0.42, 0.20))]), algae * 0.30)
     pud_n = noise(205, 130) + 0.03 * (noise(206, 28) - 0.5)
     pud = smoothstep(0.62, 0.74, pud_n)
     rim = smoothstep(0.58, 0.64, pud_n) * (1 - pud)
-    alb = mix(alb, alb * C(0.88, 0.95, 0.97), pud * 0.6)  # cool dark water
-    alb = mix(alb, alb * C(1.25, 1.2, 1.1), rim * 0.55)                        # wet lip
+    # Puddles go DARK and cool instead of nudging sideways: standing water reads as water because it
+    # is a dark mirror, and 4% darker than the mud was never going to say that.
+    alb = mix(alb, C(0.16, 0.14, 0.10), pud * 0.85)
+    alb = mix(alb, alb * C(1.45, 1.40, 1.25), rim * 0.60)                        # wet lip
     alb *= brush(207, 0.035, scale=4, length=3, angle=0.5)[..., None]
     p, hp = Paint(), Paint(1)
     for _ in range(7):  # drowned sticks
         x, y = rng.uniform(0, S), rng.uniform(0, S)
         tw = walk(rng, x, y, rng.uniform(0, 2 * math.pi), 6, 8, 0.18)
-        p.line(tw, C(0.10, 0.08, 0.05), 3.6)
-        p.line(tw, C(0.30, 0.22, 0.14), 2.0)
+        p.line(tw, C(0.14, 0.11, 0.07), 3.6)
+        p.line(tw, C(0.45, 0.35, 0.24), 3.0)
         hp.line(tw, 1.0, 3.0)
     for _ in range(46):  # cut reed stubs: little pale rings with a dark centre
         x, y = rng.uniform(0, S), rng.uniform(0, S)
-        r = rng.uniform(1.8, 3.2)
-        p.ellipse(x, y + 0.5, r + 1.2, r * 0.8 + 1.2, C(0.09, 0.09, 0.05), seg=10)
-        p.ellipse(x, y, r, r * 0.8, C(0.52, 0.50, 0.30), seg=10)
-        p.ellipse(x, y, r * 0.45, r * 0.35, C(0.22, 0.24, 0.12), seg=8)
+        r = rng.uniform(3.0, 5.0)
+        p.ellipse(x, y + 0.5, r + 1.2, r * 0.8 + 1.2, C(0.13, 0.11, 0.07), seg=10)
+        p.ellipse(x, y, r, r * 0.8, C(0.72, 0.68, 0.44), seg=10)
+        p.ellipse(x, y, r * 0.45, r * 0.35, C(0.30, 0.32, 0.16), seg=8)
         hp.ellipse(x, y, r, r * 0.8, 1.0, seg=8)
     alb = over(alb, p)
     hr, _ = hp.get()
-    h = b * 0.6 + hr[..., 0] * 0.8 - pud * 0.35
+    # The normal was nearly flat: |n.xy| p95 measured 0.055, eight times flatter than ground_forest's
+    # 0.45, so the cel terminator never broke across the mud and it shaded as one dead value. Mud is
+    # lumpy; the relief is most of what makes a wet surface catch the light.
+    h = b * 0.9 + hr[..., 0] * 1.0 - pud * 0.5
     rough = 0.92 - 0.38 * pud  # puddles are glossy
-    return finish("ground_mud", alb, rough, h, 2.2)
+    return finish("ground_mud", alb, rough, h, 7.5)
 
 
 # =============================================================== savanna
