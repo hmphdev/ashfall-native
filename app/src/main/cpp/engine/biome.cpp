@@ -662,11 +662,13 @@ std::vector<Biome> makeBiomes() {
         // region_moss_ has NO meshes in the pak (`scatterFamily` silently drops a family that resolves
         // to nothing), so this rule has never placed one object. Kept as rock_moss_ which exists.
         {"rock_moss_", 14, 9, 42, 0.6f, 1.2f, 0.68f, 1.4f, 0.12f, 0.5f, {0.88f, 0.95f, 0.82f}, {1.0f, 1.05f, 0.96f}, 0.1f, 0, false, true},
-        {"deadtree_", 40, 8, 55, 0.7f, 1.1f, 0.05f, 2.0f, 0, 0.5f, {0.6f, 0.62f, 0.55f}, {0.8f, 0.8f, 0.7f}},
-        {"reed_", 600, 3, 40, 0.8f, 1.3f, 0, 0.3f, 0.07f, 0.45f, {0.6f, 0.75f, 0.5f}, {0.85f, 0.95f, 0.65f}},
-        nearWater({"reed_", 700, 1, 60, 0.9f, 1.4f, 0, 0.2f, 0, 0.5f, {0.6f, 0.75f, 0.5f}, {0.85f, 0.95f, 0.65f}}, 6.f),
+        // Image-generated card art (tools/assets/build_cards.py + SWAMP_CARD_PROMPTS.md). These read as
+        // painted clumps instead of procedural blade fans, which is what the swamp's silhouette needed.
+        {"card_deadtree", 40, 8, 55, 0.7f, 1.1f, 0.05f, 2.0f, 0, 0.5f, {0.62f, 0.66f, 0.60f}, {0.82f, 0.86f, 0.78f}},
+        {"card_reed", 420, 3, 40, 0.8f, 1.3f, 0, 0.3f, 0.07f, 0.45f, {0.62f, 0.78f, 0.54f}, {0.88f, 0.98f, 0.70f}},
+        nearWater({"card_reed", 700, 1, 60, 0.9f, 1.4f, 0, 0.2f, 0, 0.5f, {0.62f, 0.78f, 0.54f}, {0.88f, 0.98f, 0.70f}}, 6.f),
         {"bush_", 60, 5, 45, 0.7f, 1.2f, 0.4f, 0.8f, 0.1f, 0.45f, {0.55f, 0.7f, 0.45f}, {0.8f, 0.9f, 0.6f}},
-        {"fern_", 220, 3, 40, 0.7f, 1.2f, 0, 0.3f, 0.1f, 0.4f, {0.7f, 0.85f, 0.6f}, {0.9f, 1.0f, 0.8f}},
+        {"card_fern", 220, 3, 40, 0.7f, 1.2f, 0, 0.3f, 0.1f, 0.4f, {0.72f, 0.88f, 0.62f}, {0.92f, 1.02f, 0.82f}},
         {"grass_", 2500, 2.5f, 38, 1.0f, 1.85f, 0, 0.15f, 0.1f, 0.4f, {0.55f, 0.65f, 0.4f}, {0.8f, 0.9f, 0.55f}},
         {"log", 8, 8, 45, 0.8f, 1.2f, 0.3f, 1.0f, 0, 0.5f, {0.6f, 0.62f, 0.5f}, W, 0.05f, 0, false, true},
     };

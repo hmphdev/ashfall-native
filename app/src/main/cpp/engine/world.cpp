@@ -77,6 +77,7 @@ constexpr size_t countOf(const T (&)[N]) { return N; }
 bool isSmall(const std::string& f) {
     for (const char* p : {"grass_", "snowgrass_", "fern_", "tallgrass_", "reed_", "beachgrass_", "monstera_", "giantfern_",
                           "flower", "clover_",   // MegaKit flower/clover patches: grass-batch cutout clumps
+                          "card_",               // image-generated card art (build_cards.py): reeds, fern, snags
                           "mkfern_", "mkplant_", "mushroom_", "mkgrass"})  // MegaKit undergrowth
         if (startsWith(f, p)) return true;
     return false;
