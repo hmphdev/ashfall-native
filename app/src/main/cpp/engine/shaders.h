@@ -1042,14 +1042,27 @@ void main() {
     // sun glint: hard-edged toon sparkle
     float glint = smoothstep(0.986, 0.993, dot(R, uSunDir)) * (1.0 - uOvercast.a);
     col += uSunCol * glint * (1.5 + 2.0 * a.r);
-    // shore foam: a solid band hugging the edge and a thin second line that breathes in and out
+    // Shore foam: a solid band hugging the edge and a thin second line that breathes in and out.
+    //
+    // These distances were tuned on a lake and they are far too wide for shallow water. The swamp sits
+    // at base -0.6 with the sea at 0, so its puddles are 5-25 cm deep - which put the 0.08-0.12 m foam
+    // band AND the 0.28 m second line over the whole of every puddle, so the water rendered as an
+    // unbroken grey-white sheet instead of water. Depth-scaled instead of fixed: a puddle 10 cm deep
+    // gets a foam lip only in its last centimetre, a lake still gets a visible band. The second line is
+    // suppressed entirely below 0.45 m, where it has no room to be a ring inside the puddle.
     float wob = (a.g - 0.5) * 0.12;
-    float foam = 1.0 - smoothstep(0.08, 0.12, depth + wob);
-    float line2 = 1.0 - smoothstep(0.0, 0.035, abs(depth - 0.28 - 0.06 * sin(uTime * 1.3 + a.g * 6.0) + wob));
+    float foamW = min(0.10, max(0.015, depth * 0.45));
+    float foam = 1.0 - smoothstep(foamW * 0.6, foamW, depth + wob);
+    float line2 = (1.0 - smoothstep(0.0, 0.035,
+                       abs(depth - 0.28 - 0.06 * sin(uTime * 1.3 + a.g * 6.0) + wob)))
+                * smoothstep(0.45, 0.70, depth);
     float fm = max(foam, line2 * 0.85);
     vec3 foamCol = (uHemiSky * 0.35 + uSunCol * 0.3) * 0.9 + 0.05;
     col = mix(col, foamCol, fm);
-    float alpha = mix(0.6, 0.94, smoothstep(0.0, 1.0, depth));
+    // Shallow water has to be SEE-THROUGH, or a 10 cm puddle over mud reads as a solid grey slab.
+    // smoothstep(0,1,depth) put a 10 cm puddle at 0.61 opacity, which over dark swamp mud is most of
+    // why the water looked like paint. Clear at the edge, opaque only where it is genuinely deep.
+    float alpha = mix(0.30, 0.92, smoothstep(0.0, 1.5, depth));
     alpha = max(alpha, fm) * smoothstep(-0.02, 0.04, depth);
     float hz = smoothstep(uHaze.x, uHaze.y, length(uCam - vWorld));
     col = mix(col, uFogCol, hz);
