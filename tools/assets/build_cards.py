@@ -162,7 +162,10 @@ def _card_mesh(name, height, planes, wind, sink, aspect):
         dx, dzz = math.cos(a), math.sin(a)
         side = np.array([-dzz, 0, dx])
         lean = rng.uniform(-0.06, 0.06)
-        quad = [(-half_w, 1.0, 1.0), (half_w, 1.0, 1.0), (half_w, 0.0, 0.0), (-half_w, 0.0, 0.0)]
+        # UV convention, same as grass_painted: v=0 is the TIP (top of the image) and v=1 is the BASE
+        # (bottom). _fit_slice pins the art's cut base to the bottom of the slice, so a quad vertex at
+        # t=1 (top of the card) must sample v=0. This was inverted, which stood every card upside down.
+        quad = [(-half_w, 0.0, 1.0), (half_w, 0.0, 1.0), (half_w, 1.0, 0.0), (-half_w, 1.0, 0.0)]
         base = len(pos)
         for (sx, v, t) in quad:
             p = np.array([side[0] * sx + dx * lean * height, height * t - sink, side[2] * sx + dzz * lean * height])
