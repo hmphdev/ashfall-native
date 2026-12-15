@@ -62,9 +62,9 @@ std::vector<Biome> makeBiomes() {
     // where it was (the WORLDTEST scatter-budget gate pins the list sum; the affinity pass below and
     // the cores add back the ~9% taken out here).
     p.scatter = {
-        {"mk_oak_", 66, 14, 60, 0.9f, 1.25f, 0.06f, 2.5f, 0.04f, 0.45f, {0.92f, 1.0f, 0.68f}, {1.16f, 1.1f, 0.74f}},  // MegaKit oak (was procedural "oak_"), ~4x, softer glades, warm/cool tints
+        {"af_oak_", 66, 14, 60, 0.9f, 1.25f, 0.06f, 2.5f, 0.04f, 0.45f, {0.92f, 1.0f, 0.68f}, {1.16f, 1.1f, 0.74f}},  // softer glades, warm/cool tints
         {"bush_", 34, 6, 50, 0.7f, 1.2f, 0.4f, 0.8f, 0.07f, 0.5f},
-        {"pine_", 14, 14, 60, 0.9f, 1.2f, 0.05f, 2.5f, 0.05f, 0.6f},
+        {"af_pine_", 14, 14, 60, 0.9f, 1.2f, 0.05f, 2.5f, 0.05f, 0.6f},
         {"rock_set_", 16, 10, 50, 0.6f, 1.3f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
         {"boulder", 9, 15, 55, 0.7f, 1.5f, 0.6f, 1.5f, 0, 0.5f, {0.85f, 0.85f, 0.82f}, W, 0.2f, 0, false, true},
         {"grass_l", 12000, 2.5f, 44, 0.7f, 1.25f, 0, 0.15f, 0.08f, 0.2f, {0.92f, 0.95f, 0.85f}, {1.08f, 1.06f, 1.0f}},  // wide lime blades (grass_lush.py), knee-high
@@ -121,11 +121,11 @@ std::vector<Biome> makeBiomes() {
         {"flower3_", 2, 3.0f, 0.f, 1.0f, 1.8f, 6.f},
         {"flower4_", 2, 3.0f, 0.f, 1.0f, 1.8f, 6.f},
         {"clover_", 2, 2.5f, 0.f, 1.0f, 1.8f, 6.f},
-        {"mk_oak_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
+        {"af_oak_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
         {"mkred_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
         {"mkorange_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
         {"mkgold_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
-        {"pine_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
+        {"af_pine_", 3, 2.0f, 3.5f, 0.f, 0.f, 0.f},
         {"mkbush_", 3, 2.0f, 0.f, 0.6f, 2.0f, 7.f},
         {"mkbushau_", 3, 2.0f, 0.f, 0.6f, 2.0f, 7.f},
         {"bush_", 3, 2.0f, 0.f, 0.6f, 2.0f, 7.f},
@@ -225,7 +225,7 @@ std::vector<Biome> makeBiomes() {
     m.rainChance = 0.4f;
     m.shrine = true;
     m.scatter = {
-        {"pine_", 70, 14, 60, 0.8f, 1.2f, 0.05f, 2.2f, 0.05f, 0.45f, {0.9f, 0.9f, 0.9f}, {1.05f, 1.05f, 1.0f}},
+        {"af_pine_", 70, 14, 60, 0.8f, 1.2f, 0.05f, 2.2f, 0.05f, 0.45f, {0.9f, 0.9f, 0.9f}, {1.05f, 1.05f, 1.0f}},
         {"fir_", 40, 14, 60, 0.9f, 1.2f, 0.05f, 2.2f, 0.05f, 0.45f},
         {"rock_set_", 40, 8, 60, 0.6f, 1.5f, 0.6f, 1.0f, 0, 0.5f, {0.8f, 0.82f, 0.85f}, W, 0.15f, 0, false, true},
         {"boulder", 22, 10, 60, 0.8f, 2.2f, 0.6f, 1.5f, 0, 0.5f, {0.8f, 0.82f, 0.85f}, W, 0.2f, 0, false, true},
@@ -317,10 +317,10 @@ std::vector<Biome> makeBiomes() {
     f.rainChance = 0.45f;
     f.shrine = true;
     f.scatter = {
-        {"mk_oak_", 22, 9, 55, 0.9f, 1.3f, 0.06f, 2.0f, 0, 0.5f, {0.88f, 0.92f, 0.85f}, {1.05f, 1.05f, 1.0f}},  // MegaKit oak; unclustered, so count stays low (6265 tris each)
-        {"pine_", 70, 12, 60, 0.85f, 1.25f, 0.05f, 2.2f, 0, 0.5f, {0.88f, 0.9f, 0.88f}, {1.05f, 1.05f, 1.0f}},
+        {"af_oak_", 22, 9, 55, 0.9f, 1.3f, 0.06f, 2.0f, 0, 0.5f, {0.88f, 0.92f, 0.85f}, {1.05f, 1.05f, 1.0f}},  // unclustered, so count stays low
+        {"af_pine_", 70, 12, 60, 0.85f, 1.25f, 0.05f, 2.2f, 0, 0.5f, {0.88f, 0.9f, 0.88f}, {1.05f, 1.05f, 1.0f}},
         {"fir_", 30, 14, 60, 0.9f, 1.2f, 0.05f, 2.2f},
-        {"region_wind_oak_", 7, 16, 56, 0.82f, 1.2f, 0.58f, 3.0f, 0.04f, 0.5f},
+        {"af_oak_", 7, 16, 56, 0.82f, 1.2f, 0.58f, 3.0f, 0.04f, 0.5f},
         {"bush_", 70, 5, 45, 0.7f, 1.3f, 0.4f, 0.8f, 0.09f, 0.45f},
         {"rock_moss_", 30, 8, 45, 0.5f, 1.2f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
         {"region_moss_", 12, 10, 48, 0.65f, 1.25f, 0.7f, 1.4f, 0.10f, 0.50f, {0.9f, 0.96f, 0.88f}, {1.05f, 1.05f, 1.0f}, 0.12f, 0, false, true},
@@ -365,7 +365,7 @@ std::vector<Biome> makeBiomes() {
     r.shrine = true;
     r.scatter = {
         {"redwood_", 40, 12, 70, 0.85f, 1.25f, 0.25f, 4.0f, 0, 0.5f, {0.92f, 0.9f, 0.88f}, {1.05f, 1.02f, 1.0f}, 0, 0.4f},
-        {"region_wind_oak_", 9, 18, 68, 0.88f, 1.25f, 0.62f, 3.0f, 0.05f, 0.5f},
+        {"af_oak_", 9, 18, 68, 0.88f, 1.25f, 0.62f, 3.0f, 0.05f, 0.5f},
         {"fir_", 20, 10, 50, 0.6f, 0.9f, 0.05f, 1.5f},
         {"bush_", 30, 5, 45, 0.7f, 1.2f, 0.4f, 0.8f, 0.09f, 0.45f},
         {"rock_moss_", 20, 8, 45, 0.5f, 1.2f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
@@ -590,7 +590,7 @@ std::vector<Biome> makeBiomes() {
     ch.fireflies = true;           // optional: drifting petals particle would suit it even better
     ch.scatter = {
         {"cherry_", 32, 7, 55, 0.9f, 1.3f, 0.06f, 3.5f, 0.05f, 0.45f, {0.97f, 0.97f, 0.97f}, {1.05f, 1.03f, 1.03f}},
-        {"mk_oak_", 6, 14, 55, 0.9f, 1.2f, 0.06f, 2.5f, 0.04f, 0.55f, {0.95f, 1.0f, 0.9f}, {1.05f, 1.05f, 1.0f}},
+        {"af_oak_", 6, 14, 55, 0.9f, 1.2f, 0.06f, 2.5f, 0.04f, 0.55f, {0.95f, 1.0f, 0.9f}, {1.05f, 1.05f, 1.0f}},
         {"bush_", 24, 5, 45, 0.7f, 1.1f, 0.4f, 0.8f, 0.07f, 0.5f},
         {"grass_", 9000, 2.5f, 40, 1.0f, 2.25f, 0, 0.15f, 0.08f, 0.35f, {0.9f, 1.0f, 0.85f}, {1.05f, 1.1f, 0.95f}},
         {"fern_", 30, 4, 40, 0.7f, 1.1f, 0, 0.4f, 0.12f, 0.5f},

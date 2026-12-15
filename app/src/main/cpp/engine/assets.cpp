@@ -1,6 +1,7 @@
 #include "assets.h"
 
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -24,14 +25,14 @@ struct Reader {
     template <typename T>
     T get() {
         T v{};
-        if (p + sizeof(T) > end) { ok = false; return v; }
+        if (!ok || (size_t)(end - p) < sizeof(T)) { ok = false; return v; }
         std::memcpy(&v, p, sizeof(T));
         p += sizeof(T);
         return v;
     }
     std::string str() {
         uint8_t n = get<uint8_t>();
-        if (p + n > end) { ok = false; return {}; }
+        if (!ok || (size_t)(end - p) < n) { ok = false; return {}; }
         std::string s((const char*)p, n);
         p += n;
         return s;
@@ -102,83 +103,181 @@ bool AssetMap::open(const std::string& name) {
     return true;
 }
 
-bool TexturePak::load(const std::string& file) {
-    if (!blob.open(file)) return false;
-    auto t0 = std::chrono::steady_clock::now();
-    Reader r{blob.data(), blob.data() + blob.size()};
+namespace {
+struct ParsedTextures {
+    int size = 0, levels = 0;
+    std::vector<TextureLayerData> layers;
+    std::unordered_map<std::string, int> index;
+};
+
+// ASHT v1 has no upfront layer count: the directory ends at the first albedo offset.
+// Parse both base and supplemental packs into temporary tables before publishing pointers.
+bool parseTextures(const AssetMap& map, const std::string& file, const TexturePak* base, ParsedTextures& out) {
+    auto bad = [&](const char* reason) {
+        ASH_LOGE("bad texture pak %s: %s", file.c_str(), reason);
+        return false;
+    };
+    if (map.size() < 16) return bad("truncated header");
+    const uint8_t* const data = map.data();
+    Reader r{data, data + map.size()};
     char magic[4];
     for (char& c : magic) c = (char)r.get<uint8_t>();
-    if (std::memcmp(magic, "ASHT", 4) != 0 || r.get<uint32_t>() != 1) { ASH_LOGE("bad texture pak"); return false; }
-    size = (int)r.get<uint32_t>();
-    levels = (int)r.get<uint32_t>();
-    // the header doesn't store the layer count up front: entries run until the first data offset
-    uint32_t firstData = UINT32_MAX;
-    while (r.ok && (uint32_t)(r.p - blob.data()) < firstData) {
-        TextureLayerData L;
-        L.name = r.str();
-        uint32_t flags = r.get<uint32_t>();
-        r.get<uint32_t>();
-        uint32_t ao = r.get<uint32_t>(), al = r.get<uint32_t>(), no = r.get<uint32_t>(), nl = r.get<uint32_t>();
-        if (!r.ok || ao + al > blob.size() || no + nl > blob.size()) { ASH_LOGE("bad texture pak entry"); return false; }
-        firstData = std::min(firstData, ao);
-        L.cutout = flags & 1;
-        // split the mip chains: ETC2 RGBA8 is 16 bytes and EAC RG11 is 16 bytes per 4x4 block
-        uint32_t offA = ao, offN = no;
-        for (int m = 0; m < levels; ++m) {
-            int s = std::max(1, size >> m);
-            uint32_t blocks = (uint32_t)((s + 3) / 4) * (uint32_t)((s + 3) / 4);
-            L.albedoMips.push_back(blob.data() + offA);
-            L.albedoSizes.push_back(blocks * 16);
-            L.normalMips.push_back(blob.data() + offN);
-            L.normalSizes.push_back(blocks * 16);
-            offA += blocks * 16;
-            offN += blocks * 16;
-        }
-        if (offA != ao + al || offN != no + nl) { ASH_LOGE("texture pak size mismatch for %s", L.name.c_str()); return false; }
-        index[L.name] = (int)layers.size();
-        layers.push_back(std::move(L));
+    const uint32_t version = r.get<uint32_t>();
+    const uint32_t packSize = r.get<uint32_t>(), packLevels = r.get<uint32_t>();
+    if (!r.ok || std::memcmp(magic, "ASHT", 4) != 0 || version != 1) return bad("header or version");
+    if (!packSize || packSize > INT_MAX || !packLevels || packLevels > 32) return bad("invalid dimensions or mip levels");
+    if (base && (packSize != (uint32_t)base->size || packLevels != (uint32_t)base->levels))
+        return bad("dimensions or mip levels differ from base");
+    out.size = (int)packSize;
+    out.levels = (int)packLevels;
+
+    // ETC2 RGBA8 and EAC RG11 each use 16 bytes per 4x4 block. Compute the
+    // chain in wide arithmetic before constructing any pointers into the map.
+    uint64_t chainSize = 0;
+    std::vector<uint32_t> mipSizes;
+    for (uint32_t m = 0; m < packLevels; ++m) {
+        const uint64_t s = std::max<uint32_t>(1, packSize >> m);
+        const uint64_t blocks = (s + 3) / 4;
+        const uint64_t bytes = blocks * blocks * 16;
+        chainSize += bytes;
+        if (chainSize > UINT32_MAX) return bad("mip chain too large");
+        mipSizes.push_back((uint32_t)bytes);
     }
+
+    const size_t baseCount = base ? base->layers.size() : 0;
+    size_t firstData = map.size();
+    while ((size_t)(r.p - data) < firstData) {
+        TextureLayerData layer;
+        layer.name = r.str();
+        const uint32_t flags = r.get<uint32_t>();
+        r.get<uint32_t>();  // reserved, as in the original loader
+        const uint32_t ao = r.get<uint32_t>(), al = r.get<uint32_t>();
+        const uint32_t no = r.get<uint32_t>(), nl = r.get<uint32_t>();
+        if (!r.ok) return bad("truncated directory");
+        if (layer.name.empty()) return bad("empty layer name");
+        if ((base && base->index.count(layer.name)) || out.index.count(layer.name)) return bad("duplicate layer name");
+        if (baseCount + out.layers.size() >= 256) return bad("more than 256 layers");
+        if (al != chainSize || nl != chainSize) return bad("mip chain size mismatch");
+        if ((size_t)ao > map.size() || (size_t)al > map.size() - ao ||
+            (size_t)no > map.size() || (size_t)nl > map.size() - no)
+            return bad("mip chain outside file");
+        firstData = std::min(firstData, (size_t)ao);
+        if ((size_t)(r.p - data) > firstData) return bad("directory overlaps texture data");
+        layer.cutout = flags & 1;
+        size_t offA = ao, offN = no;
+        for (uint32_t bytes : mipSizes) {
+            layer.albedoMips.push_back(data + offA);
+            layer.albedoSizes.push_back(bytes);
+            layer.normalMips.push_back(data + offN);
+            layer.normalSizes.push_back(bytes);
+            offA += bytes;
+            offN += bytes;
+        }
+        out.index.emplace(layer.name, (int)(baseCount + out.layers.size()));
+        out.layers.push_back(std::move(layer));
+    }
+    if (out.layers.empty() || (size_t)(r.p - data) != firstData) return bad("empty or invalid directory");
+    for (const auto& layer : out.layers) {
+        if ((size_t)(layer.normalMips[0] - data) < firstData) return bad("normal data overlaps directory");
+    }
+    return true;
+}
+}  // namespace
+
+bool TexturePak::load(const std::string& file) {
+    if (baseOpened) { ASH_LOGE("cannot reopen base texture pak %s", file.c_str()); return false; }
+    if (!blob.open(file)) return false;
+    baseOpened = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    ParsedTextures parsed;
+    if (!parseTextures(blob, file, nullptr, parsed)) return false;
+    size = parsed.size;
+    levels = parsed.levels;
+    layers = std::move(parsed.layers);
+    index = std::move(parsed.index);
     ASH_LOGI("textures: %zu layers of %d px (%.1f MB, parse %.0f ms)", layers.size(), size, blob.size() / 1e6,
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-    return r.ok;
+    return true;
 }
 
-bool MeshPak::load(const std::string& file, const TexturePak& tex) {
+bool TexturePak::append(const std::string& file) {
+    if (!baseOpened || size <= 0 || levels <= 0 || levels > 32 || layers.empty() || layers.size() > 256) {
+        ASH_LOGE("cannot append texture pak %s without a valid base", file.c_str());
+        return false;
+    }
+    auto map = std::make_unique<AssetMap>();
+    if (!map->open(file)) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    ParsedTextures parsed;
+    if (!parseTextures(*map, file, this, parsed)) return false;
+
+    // Nothing in the existing table or its mappings changes until the whole pack is valid.
+    supplementalBlobs.push_back(std::move(map));
+    layers.reserve(layers.size() + parsed.layers.size());
+    for (auto& layer : parsed.layers) layers.push_back(std::move(layer));
+    index.insert(parsed.index.begin(), parsed.index.end());
+    ASH_LOGI("textures: appended %zu layers from %s (%zu total, %.0f ms)", parsed.layers.size(), file.c_str(), layers.size(),
+             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return true;
+}
+
+bool MeshPak::load(const std::string& file, const TexturePak& tex, bool strict) {
     AssetMap map;
     if (!map.open(file)) return false;
+    if (map.size() < 16) { ASH_LOGE("bad mesh pak %s: truncated header", file.c_str()); return false; }
     auto t0 = std::chrono::steady_clock::now();
     Reader r{map.data(), map.data() + map.size()};
     char magic[4];
     for (char& c : magic) c = (char)r.get<uint8_t>();
-    if (std::memcmp(magic, "ASHM", 4) != 0 || r.get<uint32_t>() != 1) { ASH_LOGE("bad mesh pak"); return false; }
+    if (std::memcmp(magic, "ASHM", 4) != 0 || r.get<uint32_t>() != 1) { ASH_LOGE("bad mesh pak %s", file.c_str()); return false; }
     uint32_t count = r.get<uint32_t>(), names = r.get<uint32_t>();
+    if (!r.ok || names > 256 || names > (size_t)(r.end - r.p) || (strict && count == 0)) {
+        ASH_LOGE("bad mesh pak %s: invalid counts", file.c_str()); return false;
+    }
     std::vector<int> remap;
     std::vector<bool> cut;
     for (uint32_t i = 0; i < names; ++i) {
         std::string n = r.str();
+        if (!r.ok) { ASH_LOGE("bad mesh pak %s: truncated texture names", file.c_str()); return false; }
         int slice = tex.find(n);
-        if (slice < 0) { ASH_LOGE("mesh pak references missing texture %s", n.c_str()); slice = 0; }
+        if (slice < 0) {
+            ASH_LOGE("mesh pak %s references missing texture %s", file.c_str(), n.c_str());
+            if (strict || tex.layers.empty()) return false;
+            slice = 0;
+        }
         remap.push_back(slice);
         cut.push_back(tex.layers[slice].cutout);
     }
-    for (uint32_t i = 0; i < count && r.ok; ++i) {
+    std::vector<PakMesh> added;
+    for (uint32_t i = 0; i < count; ++i) {
         PakMesh m;
         m.name = r.str();
         uint32_t nv = r.get<uint32_t>(), ni = r.get<uint32_t>();
         m.lo = {r.get<float>(), r.get<float>(), r.get<float>()};
         m.hi = {r.get<float>(), r.get<float>(), r.get<float>()};
-        if (r.p + (size_t)nv * sizeof(Vertex) + (size_t)ni * 4 > r.end) { ASH_LOGE("truncated mesh pak"); return false; }
+        const uint64_t vertexBytes = (uint64_t)nv * sizeof(Vertex), indexBytes = (uint64_t)ni * 4;
+        if (!r.ok || vertexBytes + indexBytes > (size_t)(r.end - r.p) ||
+            (nv && remap.empty()) || (strict && (m.name.empty() || !nv || !ni))) {
+            ASH_LOGE("bad or truncated mesh pak %s", file.c_str()); return false;
+        }
         m.verts.resize(nv);
-        std::memcpy(m.verts.data(), r.p, (size_t)nv * sizeof(Vertex));
-        r.p += (size_t)nv * sizeof(Vertex);
+        if (vertexBytes) std::memcpy(m.verts.data(), r.p, (size_t)vertexBytes);
+        r.p += (size_t)vertexBytes;
         m.idx.resize(ni);
-        std::memcpy(m.idx.data(), r.p, (size_t)ni * 4);
-        r.p += (size_t)ni * 4;
+        if (indexBytes) std::memcpy(m.idx.data(), r.p, (size_t)indexBytes);
+        r.p += (size_t)indexBytes;
         for (auto& v : m.verts) {
+            if (strict && v.layer >= remap.size()) { ASH_LOGE("bad texture index in mesh %s", m.name.c_str()); return false; }
             int l = v.layer < remap.size() ? v.layer : 0;
             m.cutout = m.cutout || cut[l];
             v.layer = (uint8_t)remap[l];
         }
+        if (strict) for (uint32_t vertex : m.idx) {
+            if (vertex >= nv) { ASH_LOGE("bad vertex index in mesh %s", m.name.c_str()); return false; }
+        }
+        added.push_back(std::move(m));
+    }
+    for (auto& m : added) {
         auto existing = index.find(m.name);
         if (existing == index.end()) {
             index[m.name] = (int)meshes.size();
@@ -187,9 +286,9 @@ bool MeshPak::load(const std::string& file, const TexturePak& tex) {
             meshes[existing->second] = std::move(m);
         }
     }
-    ASH_LOGI("meshes: %zu (parse %.0f ms)", meshes.size(),
+    ASH_LOGI("meshes: %zu after %s (parse %.0f ms)", meshes.size(), file.c_str(),
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
-    return r.ok;
+    return true;
 }
 
 namespace {

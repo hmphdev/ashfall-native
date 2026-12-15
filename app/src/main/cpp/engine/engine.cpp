@@ -153,7 +153,10 @@ Quality Engine::qualityFor(int level) {
 bool Engine::loadAssets() {
     if (assetsLoaded_) return true;
     auto t0 = std::chrono::steady_clock::now();
-    if (!textures_.load("textures.pak") || !meshes_.load("meshes.pak", textures_)) return false;
+    if (!textures_.load("textures.pak")) { ASH_LOGE("required textures.pak failed to load"); return false; }
+    if (!textures_.append("tree_textures.pak")) { ASH_LOGE("required tree_textures.pak failed to load"); return false; }
+    if (!meshes_.load("meshes.pak", textures_)) { ASH_LOGE("required meshes.pak failed to load"); return false; }
+    if (!meshes_.load("tree_meshes.pak", textures_, true)) { ASH_LOGE("required tree_meshes.pak failed to load"); return false; }
     meshes_.load("regions.pak", textures_);  // Optional regional Blender-built houses and scenery.
     if (!meshes_.loadRigs("rig.json")) ASH_LOGE("rig.json missing or unreadable: tails stay still");
     // every sky some biome uses, in a fixed order

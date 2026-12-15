@@ -1,0 +1,152 @@
+name: Private tree integration (APK and native GLES)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    if: github.event.repository.private == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev
+          python -m pip install numpy Pillow etcpak
+      - name: Verify reproducible tree packs and rigs
+        run: |
+          python -B tools/assets/replacement_trees/verify.py --build --out-dir /tmp/ashfall-tree-rebuilt
+          cmp /tmp/ashfall-tree-rebuilt/tree_meshes.pak app/src/main/assets/tree_meshes.pak
+          # ETC2 encoding may vary by host; verify.py validates the texture's
+          # decoded source contract and compares a same-host rebuild.
+          python tools/verify_rig.py --assets app/src/main/assets > /tmp/rig-check.log
+          tail -3 /tmp/rig-check.log
+      - name: Compile and run focused native tests
+        run: |
+          mkdir -p /tmp/ashfall-tree-tests
+          g++ -std=c++17 -O1 -g -fsanitize=undefined -fno-omit-frame-pointer \
+            -Iapp/src/main/cpp/engine tools/headless/assets_append_test.cpp \
+            app/src/main/cpp/engine/assets.cpp -o /tmp/ashfall-tree-tests/assets
+          /tmp/ashfall-tree-tests/assets app/src/main/assets app/src/main/assets
+          g++ -std=c++17 -O2 -ffunction-sections -fdata-sections \
+            tools/headless/scatter_lod_test.cpp app/src/main/cpp/engine/assets.cpp \
+            app/src/main/cpp/engine/biome.cpp -Wl,--gc-sections -o /tmp/ashfall-tree-tests/scatter
+          /tmp/ashfall-tree-tests/scatter
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -iquote app/src/main/cpp/engine \
+            tools/headless/combat_test.cpp app/src/main/cpp/engine/combat.cpp -o /tmp/ashfall-tree-tests/combat
+          /tmp/ashfall-tree-tests/combat
+      - name: Build actual headless game renderer
+        run: |
+          cmake -S tools/headless -B build/headless \
+            -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+          cmake --build build/headless -j2
+      - name: Engine smoke and real-world tree renders
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          LP_NUM_THREADS: '4'
+          ASH_ASSETS: app/src/main/assets
+          ASH_ANISO: '1'
+        run: |
+          mkdir -p out
+          ASH_SELFTEST=1 build/headless/headless out > out/rig-smoke.log 2>&1
+          ASH_AUDIOTEST=1 build/headless/headless out > out/audio-smoke.log 2>&1
+          ASH_STREAMTEST=1 build/headless/headless out 320 200 > out/stream-smoke.log 2>&1
+          ASH_TIME=12 ASH_WEATHER=1 ASH_SHOTS='@plains:0:0:0:0.08:0.4;@forest:0:0:0.4:0.08:0.4;@mountains:0:0:0.8:0.08:0.4' \
+            build/headless/headless out 960 540 > out/game-shots.log 2>&1
+          cat out/game-shots.log | tail -100
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageStat
+          import re
+          p=Path('out')
+          log=(p/'game-shots.log').read_text(errors='replace')
+          assert 'appended 1 layers from tree_textures.pak' in log, 'supplemental bark was not loaded'
+          assert 'tree_meshes.pak' in log, 'tree mesh pack was not loaded'
+          assert not re.search(r'(mesh pak references missing texture|references missing texture|bad texture pak|bad mesh pak)', log, re.I)
+          shots=list(p.glob('*.ppm'))
+          assert len(shots)>=3, [f.name for f in shots]
+          for f in shots:
+              im=Image.open(f).convert('RGB')
+              assert im.size==(960,540), (f,im.size)
+              assert sum(ImageStat.Stat(im).stddev)>3, f'blank image: {f}'
+              im.save(f.with_suffix('.png'))
+              f.unlink()
+          print('Non-blank real-engine screenshots:', [f.name for f in p.glob('*.png')])
+          PY
+      - name: Upload private smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-tree-smoke
+          path: |
+            out/*.png
+            out/*.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  android:
+    if: github.event.repository.private == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android build tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+      - name: JVM tests
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+      - name: Build arm64 debug APK
+        run: ./gradlew --no-daemon :app:assembleDebug -Pashfall.onlyAbi=arm64-v8a
+      - name: Verify packaged assets and signature
+        run: |
+          mkdir -p out
+          APK=$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)
+          test -n "$APK"
+          APK="$APK" python - <<'PY'
+          import hashlib, os, zipfile
+          from pathlib import Path
+          apk=Path(os.environ['APK'])
+          with zipfile.ZipFile(apk) as z:
+              for name in ('meshes.pak','textures.pak','regions.pak','tree_meshes.pak','tree_textures.pak','rig.json'):
+                  local=Path('app/src/main/assets') / name
+                  item=z.getinfo('assets/'+name)
+                  assert item.compress_type==zipfile.ZIP_STORED or name=='rig.json', name
+                  actual=hashlib.sha256(z.read(item)).hexdigest()
+                  expected=hashlib.sha256(local.read_bytes()).hexdigest()
+                  assert actual==expected, name
+                  print(name, actual)
+              assert any(i.filename.startswith('lib/arm64-v8a/') and i.filename.endswith('.so') for i in z.infolist())
+          PY
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK" | tee out/apk-signature.txt
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$APK" | head -4 | tee out/apk-info.txt
+          sha256sum "$APK" | tee out/apk-sha256.txt
+      - name: Upload APK and metadata privately
+        uses: actions/upload-artifact@v4
+        with:
+          name: game-tree-apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            out/apk-*.txt
+          if-no-files-found: error
+          retention-days: 7

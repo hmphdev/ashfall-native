@@ -1372,14 +1372,21 @@ bool World::placeScatterItem(BuildContext& c, const ScatterRule& r, const Scatte
                              float farU) {
     const std::string& f = r.family;
     const bool small = sf.small, clut = sf.clutter, blade = sf.blade;
+    const bool matchedTree = f == "af_oak_" || f == "af_pine_";
     const bool useFar = !sf.far.empty() && (lod > 0 || blade);
-    const PakMesh& m = useFar ? *sf.far[(uint32_t)(farU * 1000) % sf.far.size()]
-                              : *sf.full[pick % sf.full.size()];
-    // in the 40-80 m band a tree draws its "<family>mid_<n>" version when there is one (same
-    // shape, a quarter of the leaf cards); placement still uses the full mesh, so a tree stays
-    // exactly where it was when its chunk changes detail
+    // These trees use the same full variant for placement and footprint at every detail level.
+    // Other families retain their independent far pick (and far footprint).
+    const PakMesh& m = useFar && !matchedTree ? *sf.far[(uint32_t)(farU * 1000) % sf.far.size()]
+                                              : *sf.full[pick % sf.full.size()];
     const PakMesh* drawM = &m;
-    if (detail == CHUNK_MID && !useFar && !small && !clut) {
+    if (matchedTree && (lod > 0 || detail == CHUNK_MID)) {
+        const std::string base = f.back() == '_' ? f : f + "_";
+        if (m.name.size() > base.size() && m.name.compare(0, base.size(), base) == 0 &&
+            m.name.find_first_not_of("0123456789", base.size()) == std::string::npos)
+            if (const PakMesh* mm = c.meshes.find(base + (lod > 0 ? "far_" : "mid_") + m.name.substr(base.size())))
+                drawM = mm;
+    } else if (detail == CHUNK_MID && !useFar && !small && !clut) {
+        // Existing mid-detail selection for all other trees stays unchanged.
         const std::string base = f.back() == '_' ? f : f + "_";
         if (m.name.size() > base.size() && m.name.compare(0, base.size(), base) == 0)
             if (const PakMesh* mm = c.meshes.find(base + "mid_" + m.name.substr(base.size()))) drawM = mm;
@@ -1413,8 +1420,8 @@ bool World::placeScatterItem(BuildContext& c, const ScatterRule& r, const Scatte
         ~Restore() { w.cutoutTarget_ = &w.foliage; w.opaqueTarget_ = &w.opaque; }
     } restore{*this};
     if (lod > 0) {
-        if (sf.far.empty()) return false;
-        place(m, Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot) * Mat4::scale({s, s, s}), c.L, tint,
+        if (!matchedTree && sf.far.empty()) return false;
+        place(*drawM, Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot) * Mat4::scale({s, s, s}), c.L, tint,
               r.wind);
         return true;
     }
@@ -1476,7 +1483,7 @@ void World::placeSiteCores(BuildContext& c, const std::vector<VistaSite>& sites)
     static const Kind kClover[] = {{"clover_", 1.0f, 1.8f, 0.f}, {"grass_", 1.1f, 1.7f, 0.f}};
     static const Kind kBush[] = {{"mkbush_", 0.8f, 1.3f, 0.f}, {"mkbushau_", 0.8f, 1.3f, 0.f},
                                  {"bush_", 1.0f, 1.6f, 0.f}, {"scrub_", 0.7f, 1.1f, 0.f}};
-    static const Kind kGroveGreen[] = {{"mk_oak_", 1.0f, 1.35f, 0.7f}, {"oak_", 0.85f, 1.15f, 0.7f},
+    static const Kind kGroveGreen[] = {{"af_oak_", 1.0f, 1.35f, 0.7f}, {"oak_", 0.85f, 1.15f, 0.7f},
                                        {"acacia_", 0.7f, 0.95f, 0.7f}};
     static const Kind kGroveColour[] = {{"mkred_", 0.95f, 1.2f, 0.7f}, {"mkorange_", 0.95f, 1.2f, 0.7f},
                                         {"mkgold_", 0.95f, 1.2f, 0.7f}, {"cherry_", 0.9f, 1.2f, 0.7f}};

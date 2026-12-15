@@ -2,6 +2,7 @@
 // meshes.pak (meshes in the engine vertex layout) and sky_<name>.sky (equirect skies).
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -42,21 +43,26 @@ private:
 struct TextureLayerData {
     std::string name;
     bool cutout = false;
-    std::vector<const uint8_t*> albedoMips, normalMips;  // pointers into TexturePak::blob
+    std::vector<const uint8_t*> albedoMips, normalMips;  // pointers into the owning texture pack maps
     std::vector<uint32_t> albedoSizes, normalSizes;
 };
 
 struct TexturePak {
     int size = 0, levels = 0;
     AssetMap blob;
+    std::vector<std::unique_ptr<AssetMap>> supplementalBlobs;  // keep appended mip pointers alive
     std::vector<TextureLayerData> layers;
     std::unordered_map<std::string, int> index;  // layer name -> array slice
 
     bool load(const std::string& file);
+    bool append(const std::string& file);
     int find(const std::string& name) const {
         auto it = index.find(name);
         return it == index.end() ? -1 : it->second;
     }
+
+private:
+    bool baseOpened = false;  // reopening blob would invalidate mip pointers
 };
 
 struct PakMesh {
@@ -119,8 +125,9 @@ struct MeshPak {
     std::unordered_map<std::string, int> index;
     std::unordered_map<std::string, PakRig> rigs;  // by mesh name; empty without rig.json
 
-    bool load(const std::string& file, const TexturePak& tex);
     // Additional packs may extend or replace mesh names while sharing the same texture table.
+    // Strict loading rejects unresolved textures and invalid mesh references instead of falling back.
+    bool load(const std::string& file, const TexturePak& tex, bool strict = false);
     // rig.json; optional (without it nothing animates beyond the idle). Entries whose vertex count doesn't
     // match their pack mesh are dropped.
     bool loadRigs(const std::string& file);
