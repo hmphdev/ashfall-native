@@ -222,6 +222,7 @@ struct Layout {
             p.a = s.x + lerpf(ax, bx, t1);
             p.b = s.z + lerpf(az, bz, t1);
             p.c = half;
+            p.d = len * t0;  // continuous dirt UV phase across the 8 m streaming pieces
             p.flag = cobbles;
         }
     }
@@ -1213,6 +1214,39 @@ void layoutStructure(const Structure& s, const WorldGen& gen, std::vector<Piece>
 // ---------------------------------------------------------------- piece helpers
 
 namespace {
+thread_local bool structureBudget = false;
+
+// At skyline distance keep every merlon, slit, roof and flag in its original position.
+// Only the centimetre-scale bevels are invisible. In particular, do NOT put the whole
+// tower in GEO_SIMPLE: that would halve the sides of its cone and change the roofline.
+struct CastleBox {
+    explicit CastleBox(const World& w) : square(structureBudget && w.detail == World::CHUNK_FAR) {}
+    bool square;
+    Geo operator()(float w, float h, float d, float r, int bands = 2) const {
+        return square ? geoBox(w, h, d) : geoRoundedBox(w, h, d, r, bands);
+    }
+};
+}  // namespace
+
+StructureBudgetScope::StructureBudgetScope(bool enabled) : prev_(structureBudget) { structureBudget = enabled; }
+StructureBudgetScope::~StructureBudgetScope() { structureBudget = prev_; }
+
+Geo structureWindowBar(float width, float height, float depth) {
+    if (!structureBudget || geoDetail() != GEO_SIMPLE) return geoBox(width, height, depth);
+    // This frame lies against glass. Keep the original box's visible +Z face, including
+    // the slight depth difference where vertical and horizontal bars overlap.
+    Geo g;
+    const float x = width / 2, y = height / 2, z = depth / 2;
+    const Vec3 n{0, 0, 1};
+    g.addVertex({-x, -y, z}, n, {0, 0});
+    g.addVertex({ x, -y, z}, n, {1, 0});
+    g.addVertex({ x,  y, z}, n, {1, 1});
+    g.addVertex({-x,  y, z}, n, {0, 1});
+    g.tri(0, 1, 2); g.tri(0, 2, 3);
+    return g;
+}
+
+namespace {
 
 Geo pu(Geo g, float tile, bool rot90 = false) { planarUV(g, tile, rot90); return g; }
 
@@ -1230,6 +1264,7 @@ void aoCol(Geo& g, float hh, float lo = 0.68f, float reach = 1.2f) {
 // A round tower. variant 0 plain, 1 church spire with a cross, 2 broken stump.
 void drawTower(World& w, BuildContext& c, float x, float z, float r, float h, bool cone, uint32_t stoneTint, uint32_t roofTint,
                int variant, float rot) {
+    const CastleBox castleBox(w);
     const float y = w.height(x, z);
     const Material stone = mat(variant == 2 ? c.L.ruin : c.L.stone, stoneTint);
     const float topH = variant == 2 ? h * 0.62f : h;
@@ -1254,21 +1289,21 @@ void drawTower(World& w, BuildContext& c, float x, float z, float r, float h, bo
                 // belfry louvres
                 for (int i = 0; i < 4; ++i) {
                     float a = i * PI / 2 + rot;
-                    w.opaque.add(geoRoundedBox(1.0f, 2.2f, 0.16f, 0.03f),
+                    w.opaque.add(castleBox(1.0f, 2.2f, 0.16f, 0.03f),
                                  Mat4::translation({x + std::cos(a) * r * 1.0f, y + h - 2.1f, z + std::sin(a) * r * 1.0f}) * Mat4::rotY(PI / 2 - a),
                                  mat(c.L.flat, 0x171b1e, 0.3f, 0, 0, 0.5f));
                 }
             } else {
                 const Material iron = mat(c.L.flat, 0x2a2a2a, 0.5f, 0.6f);
                 w.opaque.add(geoCylinder(0.035f, 0.035f, 1.6f, 6), Mat4::translation({x, top + 0.7f, z}), iron);
-                w.opaque.add(geoRoundedBox(0.9f, 0.45f, 0.03f, 0.01f), Mat4::translation({x + 0.46f, top + 1.25f, z}) * Mat4::rotY(rot),
+                w.opaque.add(castleBox(0.9f, 0.45f, 0.03f, 0.01f), Mat4::translation({x + 0.46f, top + 1.25f, z}) * Mat4::rotY(rot),
                              mat(c.L.linen, roofTint ? roofTint : 0xb23a30, 1.f, 0.f, 0.f, 0.5f));
             }
         } else {
             const Material st2 = mat(c.L.stone, stoneTint);
             for (int i = 0; i < 12; ++i) {
                 float a = i * PI / 6;
-                Geo mg = geoRoundedBox(0.7f, 0.95f, 0.55f, 0.04f, 1);
+                Geo mg = castleBox(0.7f, 0.95f, 0.55f, 0.04f, 1);
                 w.opaque.add(planarUV(mg, 1.6f), Mat4::translation({x + std::cos(a) * (r * 1.1f), y + h + 0.45f + 0.3f, z + std::sin(a) * (r * 1.1f)}) * Mat4::rotY(-a + PI / 2), st2);
             }
         }
@@ -1276,7 +1311,7 @@ void drawTower(World& w, BuildContext& c, float x, float z, float r, float h, bo
         for (int i = 0; i < 3; ++i) {
             float a = rot + i * 2.1f + 0.4f;
             Vec3 wp{x + std::cos(a) * r * 1.03f, y + h * (i % 2 ? 0.7f : 0.45f), z + std::sin(a) * r * 1.03f};
-            w.opaque.add(geoRoundedBox(0.26f, 1.0f, 0.1f, 0.02f), Mat4::translation(wp) * Mat4::rotY(PI / 2 - a),
+            w.opaque.add(castleBox(0.26f, 1.0f, 0.1f, 0.02f), Mat4::translation(wp) * Mat4::rotY(PI / 2 - a),
                          mat(c.L.flat, 0xffb466, 0.3f, 0, 1.15f, 0.f));
         }
     } else {
@@ -1284,12 +1319,12 @@ void drawTower(World& w, BuildContext& c, float x, float z, float r, float h, bo
         for (int i = 0; i < 10; ++i) {
             float a = i * PI / 5 + rot;
             float hh = c.rand(0.4f, h * 0.38f);
-            Geo mg = geoRoundedBox(r * 0.62f, hh, 0.9f, 0.06f, 1);
+            Geo mg = castleBox(r * 0.62f, hh, 0.9f, 0.06f, 1);
             w.opaque.add(planarUV(mg, 1.8f), Mat4::translation({x + std::cos(a) * r * 0.9f, y + topH + hh / 2 - 0.1f, z + std::sin(a) * r * 0.9f}) * Mat4::rotY(PI / 2 - a), stone);
         }
         for (int i = 0; i < 5; ++i) {
             float a = c.rand(0, 6.28f), d = r + c.rand(0.6f, 2.0f), s2 = c.rand(0.3f, 0.6f);
-            Geo bg = geoRoundedBox(s2 * 1.5f, s2, s2, 0.06f, 1);
+            Geo bg = castleBox(s2 * 1.5f, s2, s2, 0.06f, 1);
             w.opaque.add(planarUV(bg, 1.8f), Mat4::translation({x + std::cos(a) * d, w.height(x + std::cos(a) * d, z + std::sin(a) * d) + s2 * 0.3f, z + std::sin(a) * d}) * Mat4::rotY(c.rand(0, 3)), stone);
         }
     }
@@ -1305,7 +1340,7 @@ void houseWindow(World& w, BuildContext& c, const Mat4& A, float wx, float wy, f
     const float bars[6][4] = {{wx, wy + 0.5f, 1.04f, 0.09f}, {wx, wy - 0.5f, 1.04f, 0.09f}, {wx - 0.5f, wy, 0.09f, 1.04f},
                               {wx + 0.5f, wy, 0.09f, 1.04f},  {wx, wy, 0.06f, 0.92f},        {wx, wy, 0.92f, 0.06f}};
     for (auto& b : bars) {
-        Geo bar = geoBox(b[2], b[3], b[3] > b[2] ? 0.07f : 0.08f);
+        Geo bar = structureWindowBar(b[2], b[3], b[3] > b[2] ? 0.07f : 0.08f);
         w.opaque.add(planarUV(bar, 1.4f), at({b[0], b[1], faceZ + 0.1f}), beam);
     }
     Geo sill = geoRoundedBox(1.16f, 0.08f, 0.22f, 0.02f);
@@ -1401,6 +1436,7 @@ void buildAdobe(World& w, BuildContext& c, const Piece& p) {
 // ---------------------------------------------------------------- pieces
 
 void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
+    const CastleBox castleBox(*this);
     const float y = height(p.x, p.z);
     switch (p.type) {
         case Piece::HOUSE: {
@@ -1492,7 +1528,12 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
                     float wob = (fbm(q0.x * 0.6 + k * 3.1, q0.z * 0.6) - 0.5f) * 0.5f;
                     Vec3 q = q0 + side * (offs[k] + (k == 0 ? -wob : k == 3 ? wob : 0));
                     q.y = height(q.x, q.z) + 0.03f;
-                    g.addVertex(q, {0, 1, 0}, {q.x / 2.4f, q.z / 2.4f});
+                    // Paved streets keep their original stone. On dirt lanes keep the packed
+                    // centre and litter shoulders aligned with the road, as on wilderness trails.
+                    const Vec2 uv = p.flag ? Vec2{q.x / 2.4f, q.z / 2.4f}
+                                           : Vec2{0.5f + offs[k] / (2.f * (half + 0.4f)),
+                                                  (p.d + len * ((float)i / segs)) / kPackedTrailTile};
+                    g.addVertex(q, {0, 1, 0}, uv);
                     g.alpha.push_back(alph[k] * 0.95f);
                 }
             }
@@ -1503,7 +1544,7 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
                     g.tri(ia, ib, ic);
                 }
             decals.add(g, Mat4::identity(), p.flag ? mat(c.L.stone, 0xd8d0c8, 1.f, 0.f, 0.f, 0.f)
-                                                   : mat(c.L.path, 0xffffff, 1.f, 0.f, 0.f, 0.f));
+                                                   : mat(c.L.trail, 0xffffff, 1.f, 0.f, 0.f, 0.f));
             break;
         }
         case Piece::RUIN_WALL: makeRuinWall(c, {p.x, 0, p.z}, {p.a, 0, p.b}, p.c > 0 ? p.c : 2.f, p.d > 0 ? p.d : 0.6f, p.x * 0.31f); break;
@@ -1520,22 +1561,22 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
             // which side faces away from the middle of the structure
             const float outward = ((std::cos(yaw)) * (mid.x - s.x) + (-std::sin(yaw)) * (mid.z - s.z)) >= 0 ? 1.f : -1.f;
             const Mat4 W = Mat4::translation({mid.x, gy, mid.z}) * Mat4::rotY(yaw);
-            Geo g = geoRoundedBox(t, h + 0.4f, len + 0.1f, 0.06f, 1);
+            Geo g = castleBox(t, h + 0.4f, len + 0.1f, 0.06f, 1);
             aoCol(g, h + 0.4f, 0.72f, 1.f);
             opaque.add(planarUV(g, 2.2f), W * Mat4::translation({0, (h + 0.4f) / 2, 0}), stone);
-            Geo pl = geoRoundedBox(t + 0.5f, 1.3f, len + 0.1f, 0.06f, 1);
+            Geo pl = castleBox(t + 0.5f, 1.3f, len + 0.1f, 0.06f, 1);
             opaque.add(planarUV(pl, 2.2f), W * Mat4::translation({0, 0.5f, 0}), stone);
-            Geo band = geoRoundedBox(t + 0.16f, 0.24f, len + 0.1f, 0.05f, 1);
+            Geo band = castleBox(t + 0.16f, 0.24f, len + 0.1f, 0.05f, 1);
             opaque.add(planarUV(band, 2.2f), W * Mat4::translation({0, h + 0.4f - 1.1f, 0}), stone);
             if (p.flag) {  // a parapet walk: merlons outside, a low rail inside
                 const float top = h + 0.4f;
                 int m = std::max(1, (int)(len / 1.5f));
                 for (int i = 0; i < m; ++i) {
                     float tt = (i + 0.5f) / m - 0.5f;
-                    Geo mg = geoRoundedBox(0.6f, 1.0f, 0.78f, 0.05f, 1);
+                    Geo mg = castleBox(0.6f, 1.0f, 0.78f, 0.05f, 1);
                     opaque.add(planarUV(mg, 1.6f), W * Mat4::translation({outward * (t / 2 - 0.3f), top + 0.5f, tt * len}), stone);
                 }
-                Geo rail = geoRoundedBox(0.3f, 0.55f, len + 0.1f, 0.04f, 1);
+                Geo rail = castleBox(0.3f, 0.55f, len + 0.1f, 0.04f, 1);
                 opaque.add(planarUV(rail, 1.6f), W * Mat4::translation({-outward * (t / 2 - 0.15f), top + 0.27f, 0}), stone);
             }
             addSegment(a.x, a.z, b.x, b.z, t * 0.5f + 0.1f);
@@ -1556,20 +1597,20 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
             }
             // the span over the gate, and piers beside the passage
             const float top = wh + 0.4f;
-            Geo span = geoRoundedBox(2 * xc, top - gateH, depth, 0.06f, 1);
+            Geo span = castleBox(2 * xc, top - gateH, depth, 0.06f, 1);
             aoCol(span, top - gateH, 0.8f, 1.f);
             opaque.add(planarUV(span, 2.2f), G * Mat4::translation({0, (top + gateH) / 2, 0}), stone);
             for (float sx : {-1.f, 1.f}) {
-                Geo pier = geoRoundedBox(xc - pass / 2, gateH + 0.3f, depth - 0.1f, 0.05f, 1);
+                Geo pier = castleBox(xc - pass / 2, gateH + 0.3f, depth - 0.1f, 0.05f, 1);
                 opaque.add(planarUV(pier, 2.2f), G * Mat4::translation({sx * (pass / 2 + (xc - pass / 2) / 2), gateH / 2 - 0.15f, 0}), stone);
                 // jamb blocks and a corbel that fakes the arch shoulder
-                opaque.add(pu(geoRoundedBox(0.5f, gateH, depth + 0.3f, 0.05f), 2.f), G * Mat4::translation({sx * (pass / 2 + 0.05f), gateH / 2, 0}), stone);
-                opaque.add(pu(geoRoundedBox(0.7f, 0.7f, depth + 0.3f, 0.06f), 2.f), G * Mat4::translation({sx * (pass / 2 - 0.35f), gateH - 0.3f, 0}) * Mat4::rotZ(PI / 4), stone);
+                opaque.add(pu(castleBox(0.5f, gateH, depth + 0.3f, 0.05f), 2.f), G * Mat4::translation({sx * (pass / 2 + 0.05f), gateH / 2, 0}), stone);
+                opaque.add(pu(castleBox(0.7f, 0.7f, depth + 0.3f, 0.06f), 2.f), G * Mat4::translation({sx * (pass / 2 - 0.35f), gateH - 0.3f, 0}) * Mat4::rotZ(PI / 4), stone);
             }
             for (int fr = 0; fr < 2; ++fr) {  // an arch frame on each face
                 const float fz = (fr ? -1.f : 1.f) * (depth / 2 + 0.1f);
-                opaque.add(pu(geoRoundedBox(pass + 1.4f, 0.5f, 0.3f, 0.05f), 2.f), G * Mat4::translation({0, gateH + 0.1f, fz}), stone);
-                opaque.add(pu(geoRoundedBox(pass + 0.2f, 0.28f, 0.35f, 0.04f), 1.4f), G * Mat4::translation({0, gateH - 0.2f, fz * 0.97f}), beam);
+                opaque.add(pu(castleBox(pass + 1.4f, 0.5f, 0.3f, 0.05f), 2.f), G * Mat4::translation({0, gateH + 0.1f, fz}), stone);
+                opaque.add(pu(castleBox(pass + 0.2f, 0.28f, 0.35f, 0.04f), 1.4f), G * Mat4::translation({0, gateH - 0.2f, fz * 0.97f}), beam);
             }
             opaque.add(pu(geoBox(pass + 0.4f, 0.3f, depth - 0.2f), 1.4f), G * Mat4::translation({0, gateH - 0.2f, 0}), beam);
             // the portcullis, raised into the arch (or down)
@@ -1586,16 +1627,16 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
                 const float fz = (face ? -1.f : 1.f) * (depth / 2 - 0.3f);
                 const int m = std::max(2, (int)(2 * xc / 1.5f));
                 for (int i = 0; i < m; ++i) {
-                    Geo mg = geoRoundedBox(0.8f, 1.0f, 0.6f, 0.05f, 1);
+                    Geo mg = castleBox(0.8f, 1.0f, 0.6f, 0.05f, 1);
                     opaque.add(planarUV(mg, 1.6f), G * Mat4::translation({-xc + (i + 0.5f) * 2 * xc / m, top + 0.5f, fz}), stone);
                 }
             }
             for (float fz : {depth / 2 + 0.14f, -depth / 2 - 0.14f}) {
                 const float ch = top - gateH - 1.0f;
                 opaque.add(pu(geoBox(1.5f, 0.07f, 0.07f), 1.4f), G * Mat4::translation({0, top - 0.5f, fz}), beam);
-                opaque.add(geoRoundedBox(1.35f, ch, 0.04f, 0.01f), G * Mat4::translation({0, top - 0.55f - ch / 2, fz + (fz > 0 ? 0.03f : -0.03f)}),
+                opaque.add(castleBox(1.35f, ch, 0.04f, 0.01f), G * Mat4::translation({0, top - 0.55f - ch / 2, fz + (fz > 0 ? 0.03f : -0.03f)}),
                            mat(c.L.linen, p.color2 ? p.color2 : 0xb23a30, 1.f, 0.f, 0.f, 0.5f));
-                opaque.add(geoRoundedBox(0.55f, ch * 0.3f, 0.05f, 0.01f), G * Mat4::translation({0, top - 0.55f - ch * 0.45f, fz + (fz > 0 ? 0.05f : -0.05f)}),
+                opaque.add(castleBox(0.55f, ch * 0.3f, 0.05f, 0.01f), G * Mat4::translation({0, top - 0.55f - ch * 0.45f, fz + (fz > 0 ? 0.05f : -0.05f)}),
                            mat(c.L.flat, 0xe8c060, 0.6f, 0.f, 0.f, 0.5f));
             }
             // torchlight under the arch
@@ -1608,33 +1649,33 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
             const Mat4 G = Mat4::translation({p.x, y, p.z}) * Mat4::rotY(p.rot);
             const Material stone = mat(c.L.stone, 0xf0e8e0), beam = mat(c.L.beam, 0x6a5240);
             const uint32_t hue = p.color2 ? p.color2 : 0xb23a30;
-            Geo body = geoRoundedBox(w, h + 0.6f, d, 0.1f, 3);
+            Geo body = castleBox(w, h + 0.6f, d, 0.1f, 3);
             aoCol(body, h + 0.6f, 0.7f, 1.4f);
             opaque.add(planarUV(body, 2.2f), G * Mat4::translation({0, (h + 0.6f) / 2 - 0.6f, 0}), stone);
-            opaque.add(pu(geoRoundedBox(w + 0.7f, 1.3f, d + 0.7f, 0.08f), 2.2f), G * Mat4::translation({0, 0.05f, 0}), stone);
+            opaque.add(pu(castleBox(w + 0.7f, 1.3f, d + 0.7f, 0.08f), 2.2f), G * Mat4::translation({0, 0.05f, 0}), stone);
             for (float by : {h * 0.48f, h - 1.1f})
-                opaque.add(pu(geoRoundedBox(w + 0.2f, 0.26f, d + 0.2f, 0.05f), 2.2f), G * Mat4::translation({0, by, 0}), stone);
+                opaque.add(pu(castleBox(w + 0.2f, 0.26f, d + 0.2f, 0.05f), 2.2f), G * Mat4::translation({0, by, 0}), stone);
             // battlements all round
             auto merlons = [&](float cw, float cd, float cy) {
                 const int nx = std::max(2, (int)(cw / 1.6f)), nz = std::max(2, (int)(cd / 1.6f));
                 for (int i = 0; i < nx; ++i)
                     for (float sz : {-1.f, 1.f})
-                        opaque.add(pu(geoRoundedBox(0.9f, 1.1f, 0.6f, 0.05f, 1), 1.6f), G * Mat4::translation({-cw / 2 + (i + 0.5f) * cw / nx, cy + 0.55f, sz * (cd / 2 - 0.3f)}), stone);
+                        opaque.add(pu(castleBox(0.9f, 1.1f, 0.6f, 0.05f, 1), 1.6f), G * Mat4::translation({-cw / 2 + (i + 0.5f) * cw / nx, cy + 0.55f, sz * (cd / 2 - 0.3f)}), stone);
                 for (int i = 1; i < nz - 1; ++i)
                     for (float sx : {-1.f, 1.f})
-                        opaque.add(pu(geoRoundedBox(0.6f, 1.1f, 0.9f, 0.05f, 1), 1.6f), G * Mat4::translation({sx * (cw / 2 - 0.3f), cy + 0.55f, -cd / 2 + (i + 0.5f) * cd / nz}), stone);
+                        opaque.add(pu(castleBox(0.6f, 1.1f, 0.9f, 0.05f, 1), 1.6f), G * Mat4::translation({sx * (cw / 2 - 0.3f), cy + 0.55f, -cd / 2 + (i + 0.5f) * cd / nz}), stone);
             };
             merlons(w, d, h);
             // the inner donjon with a pyramid roof and a standard
             const float iw = w * 0.5f, id = d * 0.46f, ih = 4.2f;
-            Geo inner = geoRoundedBox(iw, ih, id, 0.08f, 2);
+            Geo inner = castleBox(iw, ih, id, 0.08f, 2);
             aoCol(inner, ih, 0.75f, 1.f);
             opaque.add(planarUV(inner, 2.2f), G * Mat4::translation({0, h + ih / 2, -d * 0.08f}), stone);
             Geo pyr = geoCylinder(0.02f, std::hypot(iw, id) * 0.62f, 3.4f, 4, false, 1);
             opaque.add(planarUV(pyr, 1.6f), G * Mat4::translation({0, h + ih + 1.6f, -d * 0.08f}) * Mat4::rotY(PI / 4 + std::atan2(id, iw) - PI / 4), mat(c.L.shingles, lighten(hue, 0.5f)));
             const float fy = h + ih + 3.2f;
             opaque.add(geoCylinder(0.05f, 0.06f, 3.6f, 6), G * Mat4::translation({0, fy + 1.4f, -d * 0.08f}), mat(c.L.flat, 0x2a2a2a, 0.5f, 0.6f));
-            opaque.add(geoRoundedBox(2.0f, 1.0f, 0.04f, 0.01f), G * Mat4::translation({1.05f, fy + 2.8f, -d * 0.08f}), mat(c.L.linen, hue, 1.f, 0.f, 0.f, 0.5f));
+            opaque.add(castleBox(2.0f, 1.0f, 0.04f, 0.01f), G * Mat4::translation({1.05f, fy + 2.8f, -d * 0.08f}), mat(c.L.linen, hue, 1.f, 0.f, 0.f, 0.5f));
             // corner turrets
             for (float sx : {-1.f, 1.f})
                 for (float sz : {-1.f, 1.f}) {
@@ -1643,10 +1684,10 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
                 }
             // the door: stone frame, planked leaves, steps
             const float dz = d / 2;
-            opaque.add(geoRoundedBox(2.2f, 3.4f, 0.14f, 0.03f), G * Mat4::translation({0, 1.7f, dz + 0.08f}), mat(c.L.planks, 0x6a5040));
-            for (float sx : {-1.35f, 1.35f}) opaque.add(pu(geoRoundedBox(0.5f, 3.8f, 0.5f, 0.05f), 1.4f), G * Mat4::translation({sx, 1.9f, dz + 0.2f}), stone);
-            opaque.add(pu(geoRoundedBox(3.4f, 0.6f, 0.55f, 0.05f), 1.4f), G * Mat4::translation({0, 3.9f, dz + 0.2f}), stone);
-            for (int i = 0; i < 3; ++i) opaque.add(pu(geoRoundedBox(4.6f - i * 0.5f, 0.28f, 1.0f, 0.04f), 1.4f), G * Mat4::translation({0, 0.0f + i * 0.2f - 0.05f, dz + 1.7f - i * 0.45f}), stone);
+            opaque.add(castleBox(2.2f, 3.4f, 0.14f, 0.03f), G * Mat4::translation({0, 1.7f, dz + 0.08f}), mat(c.L.planks, 0x6a5040));
+            for (float sx : {-1.35f, 1.35f}) opaque.add(pu(castleBox(0.5f, 3.8f, 0.5f, 0.05f), 1.4f), G * Mat4::translation({sx, 1.9f, dz + 0.2f}), stone);
+            opaque.add(pu(castleBox(3.4f, 0.6f, 0.55f, 0.05f), 1.4f), G * Mat4::translation({0, 3.9f, dz + 0.2f}), stone);
+            for (int i = 0; i < 3; ++i) opaque.add(pu(castleBox(4.6f - i * 0.5f, 0.28f, 1.0f, 0.04f), 1.4f), G * Mat4::translation({0, 0.0f + i * 0.2f - 0.05f, dz + 1.7f - i * 0.45f}), stone);
             opaque.add(pu(geoBox(2.6f, 0.2f, 0.2f), 1.4f), G * Mat4::translation({0, 2.9f, dz + 0.25f}), beam);
             // windows: lit slits and tall panes, front and back, and the sides
             const Material lit = mat(c.L.flat, 0xffb466, 0.3f, 0, 1.15f, 0.f);
@@ -1657,9 +1698,9 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
                 for (int i = 0; i < n; ++i) {
                     const float wx = -span / 2 + (i + 0.5f) * span / n;
                     if (face == 0 && std::fabs(wx) < 2.6f) continue;
-                    opaque.add(geoRoundedBox(0.8f, 1.5f, 0.12f, 0.03f), S * Mat4::translation({wx, h * 0.72f, half + 0.02f}), lit);
-                    opaque.add(pu(geoRoundedBox(1.1f, 0.14f, 0.24f, 0.03f), 1.4f), S * Mat4::translation({wx, h * 0.72f - 0.85f, half + 0.06f}), stone);
-                    opaque.add(geoRoundedBox(0.26f, 1.0f, 0.1f, 0.02f), S * Mat4::translation({wx, h * 0.3f, half + 0.02f}), lit);
+                    opaque.add(castleBox(0.8f, 1.5f, 0.12f, 0.03f), S * Mat4::translation({wx, h * 0.72f, half + 0.02f}), lit);
+                    opaque.add(pu(castleBox(1.1f, 0.14f, 0.24f, 0.03f), 1.4f), S * Mat4::translation({wx, h * 0.72f - 0.85f, half + 0.06f}), stone);
+                    opaque.add(castleBox(0.26f, 1.0f, 0.1f, 0.02f), S * Mat4::translation({wx, h * 0.3f, half + 0.02f}), lit);
                 }
             }
             addHalo(G.point({0, 3.2f, dz + 1.2f}), {1.0f, 0.65f, 0.35f}, 1.8f, 0.45f, 0);
@@ -1686,20 +1727,24 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
             opaque.add(pu(geoRoundedBox(w, 0.12f, d, 0.04f, 1), 2.4f), G * Mat4::translation({0, 0.0f, 0}), mat(c.L.path, 0x6a4a36, 1.f, 0.f, 0.f, 0.4f));
             const int rows = std::max(2, (int)(w / 0.95f));
             const bool wheat = p.name == "wheat", greens = p.name == "greens", pump = p.name == "pumpkin";
-            const uint32_t wheatC[] = {0xd8b848, 0xe0c254, 0xc8a640}, greenC[] = {0x5f9f45, 0x78b050, 0x4f8f48};
+            // Keep the harvest and fence, but let winter beds read as soil and spent vines, not a green slab.
+            const bool winterBed = biomes()[s.biome].snow;
+            const uint32_t wheatC[] = {0xd8b848, 0xe0c254, 0xc8a640}, greenC[] = {0x5f9f45, 0x78b050, 0x4f8f48},
+                           winterC[] = {0x7e7455, 0x877956, 0x6d674c};
             for (int i = 0; i < rows; ++i) {
                 const float rx = -w / 2 + 0.55f + i * (w - 1.1f) / std::max(1, rows - 1);
                 float hh = wheat ? c.rand(0.8f, 1.05f) : greens ? 0.34f : pump ? 0.2f : 0.2f;
-                uint32_t col = wheat ? wheatC[c.rng.nextU() % 3] : (greens || pump) ? greenC[c.rng.nextU() % 3] : 0x5e4130;
+                if (winterBed && !wheat) hh *= 0.52f;
+                uint32_t col = wheat ? wheatC[c.rng.nextU() % 3] : (greens || pump) ? (winterBed ? winterC : greenC)[c.rng.nextU() % 3] : 0x5e4130;
                 Geo g = geoRoundedBox(wheat ? 0.6f : 0.55f, hh, d - 0.9f, hh * 0.45f, 2);
                 aoCol(g, hh, 0.6f, hh);
                 opaque.add(g, G * Mat4::translation({rx, 0.04f + hh / 2, 0}), mat(c.L.flat, col, 1.f, 0.f, 0.f, 0.5f));
                 if (pump)
                     for (float rz = -d / 2 + 1.0f; rz < d / 2 - 0.8f; rz += 1.3f)
-                        opaque.add(geoSphere(0.26f, 8, 6), G * Mat4::translation({rx + c.rand(-0.1f, 0.1f), 0.3f, rz + c.rand(-0.2f, 0.2f)}) * Mat4::scale({1.f, 0.8f, 1.f}), mat(c.L.flat, 0xe8802a, 1.f, 0.f, 0.f, 0.5f));
+                        opaque.add(geoSphere(0.26f, 8, 6), G * Mat4::translation({rx + c.rand(-0.1f, 0.1f), 0.10f + hh, rz + c.rand(-0.2f, 0.2f)}) * Mat4::scale({1.f, 0.8f, 1.f}), mat(c.L.flat, 0xe8802a, 1.f, 0.f, 0.f, 0.5f));
                 if (!wheat && !greens && !pump)
                     for (float rz = -d / 2 + 0.8f; rz < d / 2 - 0.6f; rz += 0.8f)
-                        opaque.add(geoRoundedBox(0.2f, 0.12f, 0.2f, 0.04f, 1), G * Mat4::translation({rx, 0.28f, rz}), mat(c.L.flat, 0x6fae48, 1.f, 0.f, 0.f, 0.5f));
+                        opaque.add(geoRoundedBox(0.2f, 0.12f, 0.2f, 0.04f, 1), G * Mat4::translation({rx, 0.08f + hh, rz}), mat(c.L.flat, winterBed ? 0x8f8669 : 0x6fae48, 1.f, 0.f, 0.f, 0.5f));
             }
             if (p.flag) {  // a scarecrow
                 const Material wood = mat(c.L.beam, 0x7a6048), straw = mat(c.L.flat, 0xe0c060, 1.f, 0.f, 0.f, 0.6f);

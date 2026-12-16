@@ -1,0 +1,123 @@
+name: Private tree LOD preview
+on:
+  push:
+    branches: [experiment/tree-lod-groups-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compare:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render' && github.ref == 'refs/heads/experiment/tree-lod-groups-v1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BASE_SHA: 95d177c3e78186685df7d98c218bb679cd800999
+    steps:
+      - name: Check out the verified rock baseline, including its own packs
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: before
+          lfs: true
+          persist-credentials: false
+      - name: Check out the candidate, including fir_lod.pak
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: after
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install native capture dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libgl1-mesa-dri
+          python -m pip install numpy Pillow
+      - name: Verify the fir supplement and unchanged packs
+        run: |
+          test "$(git -C before rev-parse HEAD)" = "$BASE_SHA"
+          test "$(git -C after rev-parse HEAD)" = "$GITHUB_SHA"
+          mkdir comparison
+          printf 'before %s\nafter  %s\n' "$BASE_SHA" "$GITHUB_SHA" | tee comparison/revisions.txt
+          assets=app/src/main/assets
+          for pack in rock_forest_meshes rock_forest_textures pine_sprig trail_textures tree_meshes tree_textures; do
+            cmp "before/$assets/$pack.pak" "after/$assets/$pack.pak"
+          done
+          python -B after/tools/assets/fir_lod/verify.py
+          (cd "after/$assets" && sha256sum *.pak) | tee comparison/packs.sha256
+      - name: Verify tree groups while stationary and crossing thresholds
+        run: |
+          cd after
+          e=app/src/main/cpp/engine
+          c++ -std=c++17 -O2 -ffunction-sections -fdata-sections tools/headless/scatter_lod_test.cpp "$e"/{assets,biome}.cpp -Wl,--gc-sections -o /tmp/scatter
+          /tmp/scatter
+          c++ -std=c++17 -O2 -pthread -ffunction-sections -fdata-sections -iquote "$e" tools/headless/tree_groups_test.cpp "$e"/{world,worldgen,structures,biome,assets,mesh,nav,tail,cloth,soft}.cpp -Wl,--gc-sections -o /tmp/groups
+          /tmp/groups app/src/main/assets | tee ../comparison/groups.txt
+      - name: Build each revision's native renderer and capture the same forest views
+        run: |
+          for src in before after; do
+            cmake -S "$src/tools/headless" -B "$src/build/headless" -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+            cmake --build "$src/build/headless" --target headless -j3
+          done
+          bash after/tools/headless/tree_lod_ab.sh \
+            before/build/headless/headless before/app/src/main/assets \
+            after/build/headless/headless after/app/src/main/assets comparison
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tree-lod-comparison
+          path: comparison/
+          retention-days: 7
+
+  phone:
+    needs: compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          lfs: true
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: tree-lod-comparison
+          path: ${{ runner.temp }}/tree-lod-comparison
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the side-by-side arm64 preview and check its signature and captured packs
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+          ./gradlew --no-daemon :app:assembleDebug -Pashfall.onlyAbi=arm64-v8a -Pashfall.treeLodPreview=true
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.ashfall.game.treelodpreview'" "$RUNNER_TEMP/badging"
+          grep -Fx "application-label:'Ashfall Tree LOD Preview'" "$RUNNER_TEMP/badging"
+          grep -E "^native-code: 'arm64-v8a'[[:space:]]*$" "$RUNNER_TEMP/badging"
+          unzip -tq "$apk" lib/arm64-v8a/libashfall.so
+          unzip -q "$apk" 'assets/*.pak' -d "$RUNNER_TEMP/unpacked"
+          (cd "$RUNNER_TEMP/unpacked/assets" && sha256sum -c "$RUNNER_TEMP/tree-lod-comparison/packs.sha256")
+          cp "$apk" Ashfall-Tree-LOD-Preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tree-lod-phone
+          path: Ashfall-Tree-LOD-Preview.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

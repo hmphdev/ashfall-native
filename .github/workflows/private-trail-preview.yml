@@ -1,0 +1,104 @@
+name: Private trail material comparison
+on:
+  push:
+    branches: [experiment/forest-trail-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bake:
+    if: github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build editable Blender source and packed material
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends blender python3-numpy
+          python -m pip install numpy Pillow etcpak
+          mkdir -p baked
+          /usr/bin/blender -b --factory-startup --python-exit-code 1 -P tools/assets/trail_material/author.py -- "$PWD/baked"
+          python tools/assets/trail_material/pack.py baked/maps.npz baked/trail_textures.pak
+          test -s baked/trail.blend && test -s baked/trail_textures.pak
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trail-bake
+          path: |
+            baked/trail.blend
+            baked/trail_textures.pak
+            baked/maps.npz
+          retention-days: 7
+  compare:
+    needs: bake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: trail-bake
+          path: /tmp/baked
+      - name: Build both native renderers and capture matched cameras
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev python3-pil
+          cp /tmp/baked/trail_textures.pak app/src/main/assets/
+          # Immutable pre-trail private engine snapshot with the same tree packs.
+          GIT_LFS_SKIP_SMUDGE=1 git worktree add --detach /tmp/plain 6ec335bc2182fd8d34dd7e5f53bab4c9e049ac2d
+          for src in /tmp/plain "$PWD"; do
+            cmake -S "$src/tools/headless" -B "$src/build/trail-preview" -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+            cmake --build "$src/build/trail-preview" --target headless -j3
+          done
+          bash tools/headless/trail_ab.sh /tmp/plain/build/trail-preview/headless "$PWD/build/trail-preview/headless" "$PWD/app/src/main/assets" "$PWD/comparison"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trail-before-after
+          path: comparison/
+          retention-days: 7
+  phone:
+    needs: bake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: trail-bake
+          path: /tmp/baked
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build an independently installable preview; leave the player's normal app and saves alone
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+          cp /tmp/baked/trail_textures.pak app/src/main/assets/
+          ./gradlew --no-daemon :app:assembleDebug -Pashfall.onlyAbi=arm64-v8a -Pashfall.trailPreview=true
+          apk=$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > /tmp/badging
+          grep -Fq "package: name='com.ashfall.game.trailpreview'" /tmp/badging
+          grep -Fq "application-label:'Ashfall Trail Preview'" /tmp/badging
+          unzip -p "$apk" assets/trail_textures.pak | cmp - /tmp/baked/trail_textures.pak
+          cp "$apk" Ashfall-Trail-Preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trail-phone
+          path: Ashfall-Trail-Preview.apk
+          compression-level: 0
+          retention-days: 7

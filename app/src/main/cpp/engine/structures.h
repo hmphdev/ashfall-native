@@ -29,7 +29,7 @@ struct Piece {
         WOODPILE,
         PROP,       // a pack mesh: name = mesh, a = scale (0 = 1), b = collider fraction
         PERSON,     // someone standing here, facing rot: role = what they do; name = mesh ("" = pick by role)
-        STREET,     // a dirt or cobbled street from (x, z) to (a, b), c = half width (0 = 1.6); flag = cobbles
+        STREET,     // a dirt or cobbled street from (x, z) to (a, b), c = half width (0 = 1.6), d = arc length at start; flag = cobbles
         RUIN_WALL,  // a broken wall from (x, z) to (a, b): c = height, d = thickness
         WALL,       // a whole stone wall from (x, z) to (a, b): c = height, d = thickness; flag = battlements
         TOWER,      // a round stone tower: a = radius, b = height; flag = conical roof (color2 = its colour);
@@ -64,6 +64,25 @@ struct Piece {
     uint32_t color = 0, color2 = 0;
     std::string name, role;
 };
+
+// Optional visual budget for baked structures. Construct on the building thread around
+// buildStructures(c), beside (not instead of) its normal GeoDetailScope. Pass true only for
+// the review Balanced build. Thread-local, default off, restores the enclosing scope on exit.
+// Does not select chunk LOD or pieces. FULL chunks retain the original meshes.
+class StructureBudgetScope {
+public:
+    explicit StructureBudgetScope(bool enabled);
+    ~StructureBudgetScope();
+    StructureBudgetScope(const StructureBudgetScope&) = delete;
+    StructureBudgetScope& operator=(const StructureBudgetScope&) = delete;
+private:
+    bool prev_;
+};
+
+// Wall-mounted window trim with its visible face towards local +Z. A box normally; under
+// the visual budget in GEO_SIMPLE, just its front face (same position, normal and planar UV).
+struct Geo;
+Geo structureWindowBar(float width, float height, float depth);
 
 // Lays out a structure (pure: same structure, same pieces).
 void layoutStructure(const Structure& s, const WorldGen& gen, std::vector<Piece>& out);

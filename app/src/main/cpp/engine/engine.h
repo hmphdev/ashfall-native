@@ -151,6 +151,9 @@ public:
     std::string beastReport();
     void simulate(int frames, float dt);
     void renderNow();
+#ifdef ASH_WORLDTEST
+    void forceShadowProbe() { renderer_.invalidateShadows(); }
+#endif
     void setRenderTarget(GLuint fbo) { renderer_.setTarget(fbo); }
 
 private:
@@ -184,7 +187,7 @@ private:
     FrameParams frameParams();
 
     // ---- streaming ----
-    struct Job { int cx, cz, lod; uint32_t gen; };
+    struct Job { int cx, cz, lod; uint32_t gen; bool budget=false; int requestKey() const {return lod+(budget?4:0);} };
     struct Loaded { std::unique_ptr<World> w; bool uploaded = false; };
     static int64_t key(int cx, int cz) { return (int64_t)cx * (int64_t{1} << 32) + (uint32_t)cz; }
     void stream(bool all);              // ask for missing chunks, take finished ones, drop far ones

@@ -271,7 +271,7 @@ std::vector<Biome> makeBiomes() {
         {"snowpine_", 90, 13, 60, 0.8f, 1.2f, 0.05f, 2.2f, 0.05f, 0.42f},
         {"rock_set_", 30, 8, 60, 0.6f, 1.5f, 0.6f, 1.0f, 0, 0.5f, {0.72f, 0.75f, 0.82f}, {0.9f, 0.92f, 1.0f}, 0.15f, 0, false, true},
         {"boulder", 14, 10, 60, 0.8f, 2.0f, 0.6f, 1.5f, 0, 0.5f, {0.72f, 0.75f, 0.82f}, {0.9f, 0.92f, 1.0f}, 0.25f, 0, false, true},
-        {"snowgrass_", 5000, 3, 40, 0.8f, 1.55f, 0, 0.2f, 0.12f, 0.6f, {0.9f, 0.95f, 1.0f}, {1.0f, 1.0f, 1.0f}, 0.05f, 0.5f},
+        {"snowgrass_", 3400, 3, 40, 0.68f, 1.3f, 0, 0.2f, 0.12f, 0.61f, {0.96f, 0.92f, 0.92f}, {1.0f, 0.98f, 0.95f}, 0.05f, 0.5f},
     };
     out.push_back(s);
 
@@ -303,10 +303,10 @@ std::vector<Biome> makeBiomes() {
     f.ambientGround = 0.5f;
     f.exposure = 1.4f;
     f.grade = {1.02f, 1.0f, 0.97f};
-    f.groundA = "ground_forest";
-    f.groundB = "ground_grass";
-    f.tileA = 2.6f;
-    f.tileB = 2.6f;
+    f.groundA = "woodland_duff";   // low moss and litter between plants; old terrain slots, no extra pass
+    f.groundB = "woodland_needles";
+    f.tileA = 3.0f;
+    f.tileB = 1.5f;
     f.tintB = {0.95f, 1.0f, 0.9f};
     f.blendScale = 0.06f;
     f.blendBias = 0.6f;
@@ -322,13 +322,14 @@ std::vector<Biome> makeBiomes() {
         {"fir_", 30, 14, 60, 0.9f, 1.2f, 0.05f, 2.2f},
         {"af_oak_", 7, 16, 56, 0.82f, 1.2f, 0.58f, 3.0f, 0.04f, 0.5f},
         {"bush_", 70, 5, 45, 0.7f, 1.3f, 0.4f, 0.8f, 0.09f, 0.45f},
-        {"rock_moss_", 30, 8, 45, 0.5f, 1.2f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
+        {"rock_moss_forest_", 30, 8, 45, 0.5f, 1.2f, 0.6f, 1.0f, 0, 0.5f, W, W, 0.15f, 1, false, true},
         {"region_moss_", 12, 10, 48, 0.65f, 1.25f, 0.7f, 1.4f, 0.10f, 0.50f, {0.9f, 0.96f, 0.88f}, {1.05f, 1.05f, 1.0f}, 0.12f, 0, false, true},
         {"log", 10, 8, 45, 0.8f, 1.2f, 0.3f, 1.0f, 0, 0.5f, W, W, 0.05f, 0, false, true},
         {"stump", 8, 8, 45, 0.6f, 0.9f, 0.4f, 0.8f},
         {"branches", 10, 6, 40, 0.8f, 1.1f, 0, 0.5f},
-        {"fern_", 220, 3, 40, 0.7f, 1.3f, 0, 0.3f, 0.1f, 0.4f},
-        {"grass_", 16000, 2.5f, 40, 1.1f, 2.7f, 0, 0.15f, 0.08f, 0.5f, {0.85f, 0.9f, 0.8f}, {1.05f, 1.1f, 0.95f}},
+        {"fern_forest_", 220, 3, 40, 0.68f, 1.16f, 0, 0.3f, 0.1f, 0.4f, {0.93f, 0.83f, 0.74f}, {1.04f, 0.96f, 0.85f}},
+        // More of the ground supports low growth, but use fewer attempts and less vertical scale.
+        {"grass_forest_", 9300, 2.5f, 40, 1.0f, 2.05f, 0, 0.15f, 0.08f, 0.435f, {0.88f, 0.80f, 0.72f}, {1.06f, 0.97f, 0.84f}},
     };
     out.push_back(f);
 

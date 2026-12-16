@@ -1,0 +1,56 @@
+name: Verify distance-view oak foliage
+on:
+  push:
+    branches: [experiment/trail-oak-sightline]
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Verify actual oak tiers and repeat Woodland Kit camera sequence
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: 1
+          LP_NUM_THREADS: 4
+          ASH_SEED: 12345
+          ASH_TIME: 12
+          ASH_WEATHER: 1
+          ASH_FRAMES: 1
+          ASH_DEBUG_FLAGS: 0
+          ASH_RENDER_SHORT: 720
+          ASH_DYN_FPS: 0
+          ASH_UPSCALER: 0
+          ASH_ANISO: 4
+          ASH_FXAA: 1
+          ASH_SHOTS: 'settle:-7264.537:-5359.968:1.8294:0.025:0.2;trail:-7264.537:-5359.968:-1.3122:0.025:0.2;stone:-7270.712:-5349.030:0:-0.26:0.2;flowers:-7252.307:-5350.612:0:-0.55:0.2;wood:-7267.577:-5354.229:0:-0.43:0.2;distance:-7264.537:-5273.968:0:0:0.2;control:0:0:0:0:0.2'
+        run: |
+          set -eu -o pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri python3-pil
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu -DASH_TRAIL_LIGHT_STUDY=ON -DASH_WOODLAND_KIT=ON
+          cmake --build build/view --target headless -j3
+          mkdir captures; e=app/src/main/cpp/engine; export ASH_ASSETS="$PWD/app/src/main/assets"
+          c++ -O2 -std=c++17 -pthread -DASH_TRAIL_LIGHT_STUDY=1 -DASH_WOODLAND_KIT=1 -ffunction-sections -fdata-sections -iquote "$e" tools/headless/oak_sightline_check.cpp "$e"/{world,worldgen,structures,biome,assets,mesh,nav,tail,cloth,soft}.cpp -Wl,--gc-sections -o /tmp/check-oaks
+          /tmp/check-oaks "$ASH_ASSETS" > captures/trees.log
+          printf '%s\n' "$ASH_SHOTS" > captures/cameras.txt
+          build/view/headless captures 1560 720 1 > captures/engine.log 2>&1 || { tail -80 captures/engine.log; exit 1; }
+          if grep -Ei 'shader compile failed|program link failed|engine init failed|required .*failed to load|references missing texture' captures/engine.log; then exit 1; fi
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          for name in ('distance','control','trail'):
+              p=Path('captures')/(name+'.ppm'); im=Image.open(p);assert im.size==(1560,720);im.save(p.with_suffix('.png'))
+          PY
+          rm captures/*.ppm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oak-sightline
+          path: captures/
+          retention-days: 10

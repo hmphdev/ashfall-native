@@ -1,0 +1,105 @@
+name: Private mossy rock preview
+on:
+  push:
+    branches: [experiment/mossy-rock-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bake:
+    if: github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Bake one rock and check all other models and materials
+        run: |
+          python -m pip install numpy Pillow etcpak
+          python -B tools/assets/mossy_rock/build.py --out-dir baked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rock-material
+          path: baked/
+          retention-days: 7
+  compare:
+    needs: bake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: rock-material
+          path: /tmp/rockbuild
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check tree, trail and actual rock pack and geometry
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev
+          python -m pip install numpy Pillow etcpak
+          cp /tmp/rockbuild/*.pak app/src/main/assets/
+          python -B tools/assets/replacement_trees/verify.py --build --out-dir /tmp/treebuild
+          cmp /tmp/treebuild/tree_meshes.pak app/src/main/assets/tree_meshes.pak
+          c++ -std=c++17 -O2 -iquote app/src/main/cpp/engine tools/headless/assets_append_test.cpp app/src/main/cpp/engine/assets.cpp -o /tmp/test-packs
+          /tmp/test-packs app/src/main/assets app/src/main/assets
+          echo '1499b19cd9d9895e98b8af82979c8db595a3cb42384e48840d47bc1915db5518  app/src/main/assets/pine_sprig.pak' | sha256sum -c -
+          echo '2707ad54c81c50dcf12d809d8aecd5724b0d6296ce3c2b8525a18e28c7476659  app/src/main/assets/trail_textures.pak' | sha256sum -c -
+      - name: Capture the native before and after on balanced
+        run: |
+          cmake -S tools/headless -B build/rock -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+          cmake --build build/rock --target headless -j3
+          bash tools/headless/rock_ab.sh "$PWD/build/rock/headless" "$PWD/app/src/main/assets" "$PWD/comparison"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rock-comparison
+          path: comparison/
+          retention-days: 7
+  phone:
+    needs: bake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: rock-material
+          path: /tmp/rockbuild
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build side-by-side preview with the exact captured rock and existing tree/trail packs
+        run: |
+          cp /tmp/rockbuild/*.pak app/src/main/assets/
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+          ./gradlew --no-daemon :app:assembleDebug -Pashfall.onlyAbi=arm64-v8a -Pashfall.rockPreview=true
+          apk=$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > /tmp/badging
+          grep -Fq "package: name='com.ashfall.game.rockpreview'" /tmp/badging
+          grep -Fq "application-label:'Ashfall Rock Preview'" /tmp/badging
+          for pack in rock_forest_textures rock_forest_meshes pine_sprig trail_textures tree_meshes; do unzip -p "$apk" assets/$pack.pak | cmp - app/src/main/assets/$pack.pak; done
+          cp "$apk" Ashfall-Rock-Preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rock-phone
+          path: Ashfall-Rock-Preview.apk
+          compression-level: 0
+          retention-days: 7

@@ -1,0 +1,148 @@
+name: Private forest understory preview
+on:
+  push:
+    branches: [experiment/forest-understory-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+jobs:
+  bake:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render' && github.ref == 'refs/heads/experiment/forest-understory-v1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build editable plants and forest-only packs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends blender python3-numpy python3-pil
+          python -m pip install numpy Pillow etcpak
+          out="$PWD/baked"; mkdir -p "$out"/{grass,fern,floor}
+          bash tools/assets/forest_understory/grass/bake.sh "$out/grass"
+          bash tools/assets/forest_understory/fern/bake.sh "$out/fern"
+          python -B tools/assets/forest_understory/floor/pack.py "$out/floor"
+          for p in grass/forest_grass.pak fern/forest_ferns.pak fern/forest_frond.pak floor/forest_floor.pak; do test -s "$out/$p"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: understory-masters
+          path: |
+            baked/*/*.blend
+            baked/*/*.png
+            baked/*/*.checks.json
+            baked/*/*.pak
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    needs: bake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2582424fe1f967b541d786a63b47b788873389f9
+          path: before
+          lfs: true
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: after
+          lfs: true
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: understory-masters
+          path: baked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the exact bake and verify the old packs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libgl1-mesa-dri
+          python -m pip install Pillow
+          mkdir comparison
+          assets=app/src/main/assets
+          for f in before/$assets/*.pak; do cmp "$f" "after/$assets/${f##*/}"; done
+          cp baked/*/*.pak after/$assets/
+          (cd after/$assets && sha256sum *.pak) > comparison/packs.sha256
+      - name: Verify identical plant positions and tree counts
+        run: |
+          for rev in before after; do
+            e="$rev/app/src/main/cpp/engine"
+            c++ -O2 -std=c++17 -pthread -ffunction-sections -fdata-sections -iquote "$e" after/tools/headless/understory_roots_test.cpp "$e"/{world,worldgen,structures,biome,assets,mesh,nav,tail,cloth,soft}.cpp -Wl,--gc-sections -o /tmp/roots-$rev
+            /tmp/roots-$rev "$rev/app/src/main/assets" "$rev" | grep '^ROOTS ' > comparison/roots-$rev.txt
+          done
+          diff -u comparison/roots-{before,after}.txt
+          tail -3 comparison/roots-after.txt
+      - name: Compare from the trail and beside an actual fern near the moss rock
+        run: |
+          for rev in before after; do
+            cmake -S "$rev/tools/headless" -B "$rev/build/headless" -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+            cmake --build "$rev/build/headless" --target headless -j3
+          done
+          bash after/tools/headless/understory_ab.sh before/build/headless/headless before/app/src/main/assets after/build/headless/headless after/app/src/main/assets comparison
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: understory-comparison
+          path: comparison/
+          retention-days: 7
+
+  phone:
+    needs: compare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: understory-masters
+          path: baked
+      - uses: actions/download-artifact@v4
+        with:
+          name: understory-comparison
+          path: comparison
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and verify signed side-by-side preview
+        run: |
+          cp baked/*/*.pak app/src/main/assets/
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+          ./gradlew --no-daemon :app:assembleDebug -Pashfall.onlyAbi=arm64-v8a -Pashfall.understoryPreview=true
+          apk=app/build/outputs/apk/debug/app-debug.apk; tool="$ANDROID_HOME/build-tools/35.0.0"
+          "$tool/apksigner" verify --print-certs "$apk"
+          "$tool/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.ashfall.game.understorypreview'" "$RUNNER_TEMP/badging"
+          grep -Fx "application-label:'Ashfall Foliage Preview'" "$RUNNER_TEMP/badging"
+          grep -E "^native-code: 'arm64-v8a'[[:space:]]*$" "$RUNNER_TEMP/badging"
+          unzip -tq "$apk" lib/arm64-v8a/libashfall.so
+          unzip -q "$apk" 'assets/*.pak' -d "$RUNNER_TEMP/check"
+          (cd "$RUNNER_TEMP/check/assets" && sha256sum -c "$GITHUB_WORKSPACE/comparison/packs.sha256")
+          cp "$apk" Ashfall-Foliage-Preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: understory-phone
+          path: Ashfall-Foliage-Preview.apk
+          compression-level: 0
+          retention-days: 7

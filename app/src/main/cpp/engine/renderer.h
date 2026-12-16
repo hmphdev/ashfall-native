@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <vector>
 
 #include "assets.h"
@@ -110,6 +111,7 @@ struct FrameParams {
     Mat4 view, proj;
     Vec3 camPos, camRight, camUp;
     float time = 0;
+    bool forestBudget=false;
     Atmosphere atmos;
     // the two point lights (nearest fires / lanterns); radius 0 = off
     struct PointLight { Vec3 pos, color; float radius = 0; };
@@ -186,6 +188,9 @@ private:
         GLuint vao = 0, vbo = 0, ibo = 0;
         GLsizei count = 0;
         GLenum indexType = GL_UNSIGNED_INT;
+        const std::vector<uint32_t>* sourceIndices=nullptr; // owned by resident World or nearIndices_
+        struct Selection { GLuint ibo=0; GLsizei count=0; std::vector<uint32_t> key; };
+        mutable Selection color,shadow;
     };
     struct LitProgram {
         GLuint id = 0;
@@ -196,7 +201,8 @@ private:
     };
     struct ChunkGpu {
         const World* w = nullptr;
-        Batch opaque, foliage, grass, blades, clutter, clutterCut, terrain, water, decals, characters, halos, pools;
+        Batch opaque, foliage, grass, blades, clutter, clutterCut, terrain, water, decals, characters, halos, pools, casters;
+        World::TreeChoices treeLods;  // camera hysteresis; shared by colour, depth and shadow passes
         bool terrainMatte = false;  // all four ground layers are rough: the terrain can't reach specular
         float dist = 0;  // to the camera this frame (near-to-far order)
     };
@@ -204,6 +210,8 @@ private:
     Batch nearGrass_;                  // player-centred dense grass ring
     Batch mount_;                      // the riding horse
     std::vector<World::Cell> nearCells_;
+    std::vector<uint32_t> nearIndices_, spanKey_, packed32_;
+    std::vector<uint16_t> packed16_;
     std::vector<uint16_t> idx16_;      // uploadMesh scratch (16-bit index copy)
     // modes 0-8 (see the lit shader), then the specialised extras: blades and characters
     static constexpr int kBladeMode = 9;
@@ -217,6 +225,7 @@ private:
     bool buildLit(int debug);
     int litDebug_ = 0, litShadowTaps_ = -1;
     bool litNormalMaps_ = false;
+    int trailLayer_ = -1;  // only this decal has baked relief; streets retain their flat shading
     bool litCel_ = true;  // the programs have uToon = 1 baked in (every biome is fully cel-lit)
     // per texture layer: its alpha (roughness) never drops below 0.75 in any mip, so nothing drawn
     // with it alone takes the specular branch
@@ -244,13 +253,19 @@ private:
     Batch uploadMesh(const MeshBuilder& mb);
     Batch uploadGlow(const std::vector<GlowVertex>& v, const std::vector<uint16_t>& idx);
     void freeBatch(Batch& b);
+    bool drawSelection(const Batch&,Batch::Selection&,bool shadow,bool shadowed,int nearCount);
+    bool budgetFrame_=false;
+    float shadowReach() const { return budgetFrame_ ? 24.f : 46.f; }
+    int apiCalls_=0,apiTris_=0,shadowCalls_=0,uploadBytes_=0;
+    void issueElements(GLenum mode,GLsizei count,GLenum type,const void* ptr) {glDrawElements(mode,count,type,ptr);++apiCalls_;if(mode==GL_TRIANGLES)apiTris_+=count/3;}
+    void issueArrays(GLenum mode,GLint first,GLsizei count) {glDrawArrays(mode,first,count);++apiCalls_;if(mode==GL_TRIANGLES)apiTris_+=count/3;}
     void freeChunk(ChunkGpu& c);
     void makeShadowTarget();
     void renderShadows(Vec3 centre);
     void drawLit(const Batch& b, const Mat4& model, int mode, GLsizei first = 0, GLsizei count = -1);
     void drawShadowCaster(GLint modelLoc, const Batch& b, const Mat4& model, GLsizei first = 0, GLsizei count = -1);
     // a static batch into the shadow map: only the cells whose bounds land on the map
-    void drawShadowCells(const Batch& b, const std::vector<World::Cell>& cells);
+    void drawShadowCells(const Batch& b, const std::vector<World::Cell>& cells, const World::TreeChoices* trees = nullptr);
     bool onShadowMap(Vec3 lo, Vec3 hi) const;
     GLint activeShadowModel_ = -1;  // the model uniform of the shadow program in use
     void drawCharacters(const FrameParams& f, bool outline);
@@ -260,11 +275,12 @@ private:
     // Draws the cells of a static batch that intersect the view frustum (and, if maxDist > 0, lie
     // within maxDist of the camera); visible neighbours merge into one draw call.
     void drawCells(const Batch& b, const std::vector<World::Cell>& cells, int mode, float maxDist = 0,
-                   bool shadowed = true);
+                   bool shadowed = true, const World::TreeChoices* trees = nullptr);
     bool visible(Vec3 lo, Vec3 hi) const;
     void lighting(const Atmosphere& a);
 public:
     int drawCalls() const { return draws_; }
+    std::string budgetStats() const;
     // this frame: triangles submitted (each pass counts), triangles drawn into the shadow map (0 when it
     // wasn't redrawn), and how many times the shadow map has been redrawn so far
     int triangles() const { return tris_; }
@@ -272,6 +288,7 @@ public:
     int shadowRenders() const { return shadowRenders_; }
     // triangles per category this frame: opaque, clutter, terrain, foliage, clutterCut, grass, characters, other
     int catTris[8] = {};
+    std::atomic<unsigned> forestModels[3]{};  // published to the phone report thread; not a visibility count
 private:
     int draws_ = 0, tris_ = 0, shadowTris_ = 0, shadowRenders_ = 0;
     int debug_ = 0;

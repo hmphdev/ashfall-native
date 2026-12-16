@@ -125,6 +125,12 @@ struct MeshPak {
     std::unordered_map<std::string, int> index;
     std::unordered_map<std::string, PakRig> rigs;  // by mesh name; empty without rig.json
 
+    // Immutable once workers start. Split/weld each rigid forest tree template once,
+    // not per placement. Only byte-identical vertices can share an index.
+    struct TreeParts { PakMesh bark, leaves; };
+    std::unordered_map<std::string, TreeParts> treeParts;
+    bool prepareTreeLods(const TexturePak& tex);
+
     // Additional packs may extend or replace mesh names while sharing the same texture table.
     // Strict loading rejects unresolved textures and invalid mesh references instead of falling back.
     bool load(const std::string& file, const TexturePak& tex, bool strict = false);

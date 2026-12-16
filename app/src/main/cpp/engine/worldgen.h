@@ -30,6 +30,7 @@ namespace ash {
 constexpr float kChunk = 64.f;    // metres per streamed chunk
 constexpr float kSeaLevel = 0.f;  // the sea, lakes and rivers all stand at this height
 constexpr float kTrailHalfWidth = 1.5f;  // a dirt trail is 3 m wide
+constexpr float kPackedTrailTile = 2.f * (kTrailHalfWidth + 0.4f);  // includes the fading shoulder on each side
 
 struct Climate { float temp, moist, cont, mount, ash; };
 

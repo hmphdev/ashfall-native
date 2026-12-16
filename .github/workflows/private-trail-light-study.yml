@@ -1,0 +1,62 @@
+name: One-clearing light study
+on:
+  push:
+    branches: [experiment/trail-light-study-v1]
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        side: [before, after]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The fine-grass revision was matched against local engine, harness and pack bytes.
+          ref: ${{ matrix.side == 'before' && '71d38f5eda8e529ed0954ecff5c52dc3dfee85af' || github.sha }}
+          lfs: true
+          persist-credentials: false
+      - name: Capture the native gameplay camera
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: 1
+          LP_NUM_THREADS: 4
+          ASH_SEED: 12345
+          ASH_TIME: 12
+          ASH_WEATHER: 1
+          ASH_FRAMES: 1
+          ASH_DEBUG_FLAGS: 0
+          ASH_RENDER_SHORT: 720
+          ASH_DYN_FPS: 0
+          ASH_UPSCALER: 0
+          ASH_ANISO: 4
+          ASH_FXAA: 1
+          ASH_SHOTS: 'settle:-7264.537:-5359.968:1.8294:0.025:0.2;trail:-7264.537:-5359.968:-1.3122:0.025:0.2;control:0:0:0:0:0.2'
+        run: |
+          set -eu
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri python3-pil
+          opts=(); if [[ '${{ matrix.side }}' == after ]]; then opts+=(-DASH_TRAIL_LIGHT_STUDY=ON); fi
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu "${opts[@]}"
+          cmake --build build/view --target headless -j3
+          mkdir captures
+          export ASH_ASSETS="$PWD/app/src/main/assets"
+          printf '%s\n' "$ASH_SHOTS" > captures/cameras.txt
+          (cd "$ASH_ASSETS"; sha256sum *.pak *.sky rig.json) > captures/assets.sha256
+          build/view/headless captures 1560 720 1 > captures/engine.log 2>&1 || { tail -100 captures/engine.log; exit 1; }
+          if grep -Ei 'shader compile failed|program link failed|engine init failed|required .*failed to load|references missing texture' captures/engine.log; then exit 1; fi
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          for shot in ('trail', 'control'):
+              p=Path('captures',shot+'.ppm'); im=Image.open(p); assert im.size==(1560,720); im.save(p.with_suffix('.png'))
+          PY
+          rm captures/*.ppm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.side }}
+          path: captures/
+          retention-days: 7

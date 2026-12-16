@@ -1,0 +1,113 @@
+name: Private pine sprig preview
+on:
+  push:
+    branches: [experiment/pine-sprig-v1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bake:
+    if: github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Bake branch and skirt into one cutout atlas
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends blender python3-numpy
+          python -m pip install numpy Pillow etcpak
+          mkdir -p baked
+          /usr/bin/blender -b --factory-startup --python-exit-code 1 -P tools/assets/pine_sprig/author.py -- "$PWD/baked"
+          python tools/assets/pine_sprig/pack.py "$PWD/baked"
+          test -s baked/pine_sprig.blend && test -s baked/pine_sprig.png && test -s baked/pine_sprig.pak
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pine-bake
+          path: |
+            baked/pine_sprig.blend
+            baked/pine_sprig.png
+            baked/pine_sprig.pak
+          retention-days: 7
+  compare:
+    needs: bake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: pine-bake
+          path: /tmp/baked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exact source geometry and material assignments at each LOD
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev
+          python -m pip install numpy Pillow etcpak
+          cp /tmp/baked/pine_sprig.pak app/src/main/assets/
+          python -B tools/assets/replacement_trees/verify.py --build --out-dir /tmp/rebuilt
+          cmp /tmp/rebuilt/tree_meshes.pak app/src/main/assets/tree_meshes.pak
+          c++ -std=c++17 -O2 -iquote app/src/main/cpp/engine tools/headless/assets_append_test.cpp app/src/main/cpp/engine/assets.cpp -o /tmp/test-packs
+          /tmp/test-packs app/src/main/assets app/src/main/assets
+      - name: Compare the previous trail build and new pine in the native forest
+        run: |
+          cmake -S tools/headless -B build/pine -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+          cmake --build build/pine --target headless -j3
+          base=c2c0450d27b36b21c6f265ff162abbed2dfbef91
+          git show "$base:app/src/main/assets/tree_meshes.pak" | git lfs smudge > /tmp/previous-trees.pak
+          echo '693ffd4764ab50773677c3e3682b1b8bf5d0ef116ed9551fc4f9f29e1c0972c7  /tmp/previous-trees.pak' | sha256sum -c -
+          bash tools/headless/pine_ab.sh "$PWD/build/pine/headless" "$PWD/app/src/main/assets" /tmp/previous-trees.pak "$PWD/comparison"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pine-comparison
+          path: comparison/
+          retention-days: 7
+  phone:
+    needs: bake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: pine-bake
+          path: /tmp/baked
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build side-by-side preview and verify the exact tree and trail packs
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+          cp /tmp/baked/pine_sprig.pak app/src/main/assets/
+          ./gradlew --no-daemon :app:assembleDebug -Pashfall.onlyAbi=arm64-v8a -Pashfall.pinePreview=true
+          apk=$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > /tmp/badging
+          grep -Fq "package: name='com.ashfall.game.pinepreview'" /tmp/badging
+          grep -Fq "application-label:'Ashfall Pine Preview'" /tmp/badging
+          for pack in pine_sprig trail_textures tree_meshes; do unzip -p "$apk" assets/$pack.pak | cmp - app/src/main/assets/$pack.pak; done
+          cp "$apk" Ashfall-Pine-Preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pine-phone
+          path: Ashfall-Pine-Preview.apk
+          compression-level: 0
+          retention-days: 7

@@ -6,6 +6,7 @@
 // skyline: coarse ground, water, the cheap far versions of the trees and the big landmark buildings.
 // Tree positions are the same in both, so swapping a chunk's detail never moves anything.
 #pragma once
+#include <array>
 #include <string>
 #include <vector>
 
@@ -37,7 +38,7 @@ struct SmokeSource { Vec3 pos; float size; };
 
 // Texture slices the procedural builders need, resolved by name from the texture pack.
 struct Layers {
-    int flat = 0, soft = 0, plaster = 0, beam = 0, planks = 0, shingles = 0, stone = 0, path = 0,
+    int flat = 0, soft = 0, plaster = 0, beam = 0, planks = 0, shingles = 0, stone = 0, path = 0, trail = -1,
         barkPine = 0, barkOak = 0, ruin = 0, sandstone = 0, linen = 0, wool = 0, leather = 0;
     std::vector<bool> cutout;  // per slice
 };
@@ -53,7 +54,9 @@ struct BuildContext {
 // What a scatter rule's family resolves to in the loaded pak, and how its triangles are batched. The
 // uniform scatter and the vista-site cores share it, so both place items the same way.
 struct ScatterFamily {
-    std::vector<const PakMesh*> full, far;
+    std::vector<const PakMesh*> full, far, lowFar;  // lowFar: alternate habit, not an extra scatter pass
+    std::array<const PakMesh*,3> coverMid{}, coverCard{};  // optional trail study, cached per rule
+    int8_t kitFamily = -1;  // optional authored scatter library; indices never choose gameplay placement
     bool small = false;    // ground cover: the grass batch, dropped in far chunks
     bool clutter = false;  // bushes, small rocks, logs: the clutter batches, culled at 35-60 m
     bool blade = false;    // solid thin-blade grass: opaque, two-sided, its own batch
@@ -86,6 +89,7 @@ struct World {
     // What the engine asked for (CHUNK_*). CHUNK_MID builds like CHUNK_FULL (lod 0) except that its
     // structures are made with GEO_SIMPLE primitives.
     int detail = 0;
+    bool balancedBudget = false;  // visual build policy from the chunk request, independent of detail/placement
     const WorldGen* gen = nullptr;
     float x0() const { return cx * kChunk; }
     float z0() const { return cz * kChunk; }
@@ -100,10 +104,21 @@ struct World {
     // grass instance carries its own cull distance in its vertex colour alpha (metres / 2); the vertex
     // shader collapses it beyond that, so distant clutter costs no pixels (see kLitVS, uFade).
     MeshBuilder clutter, clutterCut;
+    MeshBuilder budgetCasters; // coarse depth-only non-tree scenery, never a colour draw
     // Static batches are sorted into 16 m cells (by triangle centroid) with conservative bounds, so the
     // renderer frustum-culls each cell and draws visible neighbours as one contiguous range.
-    struct Cell { uint32_t first = 0, count = 0; Vec3 lo, hi; };
+    // Non-tree cells draw normally. A grouped tree range is submitted only for its selected tier.
+    struct Cell { uint32_t first = 0, count = 0; Vec3 lo, hi; int8_t treeGroup = -1; uint8_t treeTier = 0; int8_t coverTier = -1; float coverX = 0, coverZ = 0;
+        int8_t kitTier = -1; bool kitLow = false;
+        bool showsKit(float x,float z) const {
+            if (kitTier<0) return true;
+            float dx=coverX-x,dz=coverZ-z,d2=dx*dx+dz*dz;
+            float a=kitLow?8.f:14.f,b=kitLow?17.f:34.f;
+            return kitTier == (d2<a*a ? 0 : d2<b*b ? 1 : 2);
+        }
+    };
     std::vector<Cell> opaqueCells, foliageCells, terrainCells, grassCells, bladeCells, clutterCells, clutterCutCells;
+    std::vector<Cell> casterCells;
     static constexpr float kCell = 16.f;
     // Ground: splat-blended across up to four texture layers per chunk. Vertex weights for the first
     // three ride in colour alpha, roughness and emissive (the fourth is what's left); the layers and their
@@ -164,7 +179,16 @@ struct World {
     Vec3 shrinePos;
 
     enum ChunkDetail : int { CHUNK_FULL = 0, CHUNK_FAR = 1, CHUNK_MID = 2 };
-    void build(const WorldGen& g, int cx, int cz, int detail, const TexturePak& tex, const MeshPak& meshes);
+    enum TreeTier : uint8_t { TREE_FULL, TREE_MID, TREE_FAR, TREE_UNSET };
+    static constexpr int kTreeSide = 4, kTreeGroups = kTreeSide * kTreeSide;
+    using TreeChoices = std::array<uint8_t,kTreeGroups>;
+    std::array<unsigned,kTreeGroups> treeCount{};
+    unsigned staticFarTrees = 0;
+    int finestTreeTier() const { return detail == CHUNK_FULL ? TREE_FULL : detail == CHUNK_MID ? TREE_MID : TREE_FAR; }
+    // Pass the current frame's forest-budget flag; the default keeps the original LOD bands.
+    void selectTreeLods(float cameraX, float cameraZ, TreeChoices& choices, bool budgetBands = false) const;
+    void build(const WorldGen& g, int cx, int cz, int detail, const TexturePak& tex, const MeshPak& meshes,
+               bool balancedBudget = false);
     // Ground height. A chunk asks the generator; the engine's probe (enableHeightCache) answers from a
     // cache of the 2 m grid the near terrain mesh is built on, interpolated over the same triangles, so
     // the hundreds of per-frame questions (feet, particles, birds, rain) cost a table lookup and agree
@@ -212,6 +236,19 @@ struct World {
     const NavGrid& nav() const { return nav_; }
 
 private:
+    struct DrawTreeTier { const PakMesh *bark, *leaves; };
+    struct TreeInstance { DrawTreeTier tier[3]; Mat4 xf; Vec3 tint; float wind; };
+    std::array<std::vector<TreeInstance>,kTreeGroups> treeBuild_;  // transient on the world worker only
+    // A budget chunk may straddle the stand. Any off-site root keeps its group on original bands.
+    std::array<bool,kTreeGroups> keepTreeBands_{};
+    void finishTreeGroups();
+    // Study only: cache a mid mesh and matching far card for each accepted root.
+    struct CoverItem { const PakMesh *mid, *card; Mat4 xf; Vec3 tint; float wind; uint8_t fade; };
+    std::vector<CoverItem> studyCoverItems_;
+    void finishStudyCover();
+    struct KitItem { std::array<const PakMesh*,3> lods; Mat4 xf; Vec3 tint; float wind; uint8_t fade; bool low,plant; };
+    std::vector<KitItem> kitBuild_;
+    void finishKit();
     NavGrid nav_;
     void makeTerrain(BuildContext& c);
     // The dirt trails: seam-safe decal ribbons clipped to this chunk, junction discs and their

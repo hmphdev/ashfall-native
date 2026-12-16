@@ -1,0 +1,149 @@
+name: Fine forest grass preview
+on:
+  push:
+    branches: [experiment/fine-grass-v1]
+permissions:
+  contents: read
+jobs:
+  bake:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Bake and read back 20 grass meshes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends blender
+          bash tools/assets/forest_understory/grass/bake.sh baked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fine-grass-masters
+          path: baked/
+          retention-days: 7
+  compare:
+    needs: bake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fine-grass-masters
+          path: baked
+      - uses: actions/checkout@v4
+        with:
+          ref: e3dbb63b081b26ebee3c4b4b84f01e44a62e48ac
+          path: trailside
+          sparse-checkout: app/src/main/assets/forest_grass.pak
+          sparse-checkout-cone-mode: false
+          lfs: true
+          persist-credentials: false
+      - name: Compare from identical trail, grass and fern-side cameras
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: 1
+          LP_NUM_THREADS: 4
+          ASH_SEED: 12345
+          ASH_TIME: 12
+          ASH_WEATHER: 1
+          ASH_FRAMES: 1
+          ASH_DEBUG_FLAGS: 0
+          ASH_RENDER_SHORT: 720
+          ASH_DYN_FPS: 0
+          ASH_UPSCALER: 0
+          ASH_ANISO: 4
+          ASH_FXAA: 1
+          ASH_SHOTS: 'settle:-7264.537:-5359.968:1.8294:0.025:0.2;trail:-7264.537:-5359.968:-1.3122:0.025:0.2;ferns:-7276.256:-5353.678:-1.997:-0.44:0.2;grass:-7252.056:-5371.378:-1.88:-0.4:0.2'
+        run: |
+          set -eo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libgl1-mesa-dri python3-pil
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+          cmake --build build/view --target headless -j3
+          mkdir -p comparison/{before,after}
+          e=app/src/main/cpp/engine; a=app/src/main/assets
+          c++ -O2 -std=c++17 -pthread -ffunction-sections -fdata-sections -iquote "$e" tools/headless/understory_roots_test.cpp "$e"/{world,worldgen,structures,biome,assets,mesh,nav,tail,cloth,soft}.cpp -Wl,--gc-sections -o /tmp/roots
+          # Original Trailsides use UV.y=0 (unchanged position-hash wind). New pack opts in by blade.
+          # Use the immutable baseline LFS object even on a later rerun after recording the new pack.
+          baseline=396a040ac2e34824569f8588a636a17c42fad98f627faad4baf5c94b534b8d27
+          cp "trailside/$a/forest_grass.pak" "$a/forest_grass.pak"
+          echo "$baseline  $a/forest_grass.pak" | sha256sum -c
+          for rev in before after; do
+            if [[ $rev == after ]]; then cp baked/forest_grass.pak "$a/"; fi
+            (cd "$a" && sha256sum *.pak) > comparison/$rev/packs.sha256
+            /tmp/roots "$a" verges | grep -E '^(ROOTS|VERGES)' > comparison/$rev/roots.txt
+            build/view/headless comparison/$rev 1560 720 1 > comparison/$rev/engine.log 2>&1
+            if grep -Ei 'shader compile failed|program link failed|engine init failed|required .*failed to load|references missing texture' comparison/$rev/engine.log; then exit 1; fi
+          done
+          cmp comparison/{before,after}/roots.txt
+          diff <(grep -v ' forest_grass.pak$' comparison/before/packs.sha256) <(grep -v ' forest_grass.pak$' comparison/after/packs.sha256)
+          python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image, ImageChops, ImageStat
+          import re
+          out=Path('comparison'); rows=['view\tbefore_draws\tbefore_ktris\tafter_draws\tafter_ktris\tchanged_fraction']
+          for name in ('trail','ferns','grass'):
+              pair=[]; stats=[]; poses=[]
+              for rev in ('before','after'):
+                  p=out/rev/(name+'.ppm'); im=Image.open(p).convert('RGB'); assert im.size==(1560,720) and sum(ImageStat.Stat(im).stddev)>10
+                  pair.append(im); im.save(p.with_suffix('.png'))
+                  m=re.search(r'^'+name+r' +at +(-?\d+ +-?\d+).*?time (\d+\.\d+h) +FOREST\|.*?\| draws (\d+), tris (\d+)k', (p.parent/'engine.log').read_text(),re.M)
+                  assert m,(rev,name); poses.append(m.groups()[:2]); stats+=list(map(int,m.groups()[2:]))
+              assert poses[0]==poses[1] and stats[3]<=1.20*stats[1]+1,(name,poses,stats)
+              diff=ImageChops.difference(*pair).convert('L').histogram(); frac=sum(diff[5:])/sum(diff); assert frac>.0005,(name,frac)
+              rows.append('\t'.join(map(str,[name,*stats,round(frac,4)])))
+          (out/'stats.tsv').write_text('\n'.join(rows)+'\n'); print('\n'.join(rows))
+          PY
+          rm comparison/{before,after}/*.ppm
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fine-grass-views
+          path: comparison/
+          retention-days: 7
+  phone:
+    needs: bake
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: fine-grass-masters
+          path: baked
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build and verify separate grass preview
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+          cp baked/forest_grass.pak app/src/main/assets/
+          ./gradlew --no-daemon :app:assembleDebug -Pashfall.onlyAbi=arm64-v8a -Pashfall.grassPreview=true
+          apk=app/build/outputs/apk/debug/app-debug.apk; tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.ashfall.game.grasspreview'" "$RUNNER_TEMP/badging"
+          grep -Fx "application-label:'Ashfall Fine Grass'" "$RUNNER_TEMP/badging"
+          for p in forest_grass forest_ferns forest_frond; do unzip -p "$apk" "assets/$p.pak" | cmp - "app/src/main/assets/$p.pak"; done
+          cp "$apk" Ashfall-Fine-Grass.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fine-grass-phone
+          path: Ashfall-Fine-Grass.apk
+          compression-level: 0
+          retention-days: 7

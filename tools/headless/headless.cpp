@@ -2266,6 +2266,10 @@ int main(int argc, char** argv) {
         }
         std::printf("%-18s at %7.0f %7.0f  build %6.0f ms  %6.1f ms/frame  time %5.2fh  %s  %s\n", s.name.c_str(), bx + s.x,
                     bz + s.z, build, ms, engine.worldTime(), engine.placeInfo().c_str(), engine.frameStats().c_str());
+        if (std::getenv("ASH_SHADOW_PROBE")) {
+            engine.forceShadowProbe();engine.renderNow();
+            std::printf("REFRESH %s %s\n",s.name.c_str(),engine.frameStats().c_str());
+        }
         {
             const std::string inf = engine.info();
             const size_t at = inf.find("scene:");

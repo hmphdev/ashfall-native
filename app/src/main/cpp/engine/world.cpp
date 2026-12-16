@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "build_util.h"
+#include "trail_study.h"
 #include "platform.h"
 #include "structures.h"
 
@@ -69,6 +70,74 @@ static float grassHeightScale(float x, float z) {
     const float f = fbm(x * 0.045f + 31.f, z * 0.045f + 17.f);
     const float t = clampf((f - 0.45f) / 0.25f, 0.f, 1.f);
     return 0.62f + 0.38f * (t * t * (3.f - 2.f * t));
+}
+
+// Low, spreading growth occupies patches among the taller tufts. Only the selected
+// mesh changes: no second density grid, random draw, camera input or runtime shader work.
+static bool lowWoodlandCover(float x, float z) {
+    return valueNoise(x * .18 + 5.7, z * .18 - 21.3) < .60;
+}
+
+// The packed trail is 3 m wide. Keep its tread open, then let small islands of
+// cover come up through the feathered shoulder, even in an otherwise bare glade.
+// Cache just the local segments once per scatter rule / ring, not a worldgen
+// trailDistance lookup for every one of the thousands of candidate blades.
+class WoodlandVerge {
+    struct Seg { Vec2 a, delta; float invLength2, x0, x1, z0, z1; };
+    std::vector<Seg> segs;
+    static constexpr float reach = kTrailHalfWidth + 3.f;
+public:
+    void gather(const WorldGen& gen, float x, float z, float radius) {
+        std::vector<TrailEdge> edges;
+        gen.trailsNear(x, z, radius + reach, edges);
+        for (const auto& edge : edges) for (size_t i = 1; i < edge.poly.size(); ++i) {
+            Vec2 a = edge.poly[i-1], b = edge.poly[i], d{b.x-a.x, b.y-a.y};
+            Seg s{a, d, 1.f / std::max(d.x*d.x + d.y*d.y, 1e-8f),
+                  std::min(a.x,b.x)-reach, std::max(a.x,b.x)+reach,
+                  std::min(a.y,b.y)-reach, std::max(a.y,b.y)+reach};
+            if (x+radius >= s.x0 && x-radius <= s.x1 && z+radius >= s.z0 && z-radius <= s.z1) segs.push_back(s);
+        }
+    }
+    float density(float patch, float x, float z) const {
+        float best = reach*reach;
+        for (const auto& s : segs) {
+            if (x < s.x0 || x > s.x1 || z < s.z0 || z > s.z1) continue;
+            float dx = x-s.a.x, dz = z-s.a.y;
+            float t = clampf((dx*s.delta.x + dz*s.delta.y)*s.invLength2, 0.f, 1.f);
+            dx -= t*s.delta.x; dz -= t*s.delta.y;
+            best = std::min(best, dx*dx + dz*dz);
+        }
+        if (best >= reach*reach) return patch;
+        const float d = std::sqrt(best);
+        const float fringe = .34f * (1.f - smoothstep(kTrailHalfWidth+.8f, reach, d));
+        return smoothstep(kTrailHalfWidth, kTrailHalfWidth+.85f, d) * std::max(patch, fringe);
+    }
+};
+
+// Small colonies return on both sides of the trail without sowing its tread or
+// spending the cost of a uniformly dense field. Apply BEFORE the verge mask.
+static float coverPatch(float density, float bed, float x, float z) {
+    if (bed <= 0.f) return density;
+    const float island = float(valueNoise(x*.34+13.,z*.34-6.));
+    return std::max(density, bed * lerpf(.19f,.66f,smoothstep(.23f,.72f,island)));
+}
+
+// Both grass draws use the same proportions. The forest's broad, low silhouettes
+// sit against the litter; in snow it is mostly the dry tips that stand clear.
+static float winterCover(const Ground& g) {
+    float w = 0.f;
+    for (int i = 0; i < g.mix.n; ++i) {
+        const Biome& b = biomes()[g.mix.id[i]];
+        if (b.snow) w += g.mix.w[i];
+        else if (b.cap == "snow") w += g.mix.w[i] * smoothstep(b.capLine-2.f, b.capLine+3.f, g.h);
+    }
+    return clampf(w, 0.f, 1.f);
+}
+static Vec3 understoryShape(bool woodlandGrass, bool woodlandFern, float winter, Vec3& tint) {
+    tint = tint * lerp(Vec3{1,1,1}, Vec3{1.10f,.76f,.83f}, winter);
+    const float spread = woodlandGrass ? 1.28f : woodlandFern ? 1.16f : 1.f;
+    const float height = woodlandGrass ? .75f : woodlandFern ? .62f : 1.f;
+    return {spread, height * (1.f-.48f*winter), spread};
 }
 
 // The rules that make the skyline: placed identically in near and far chunks (far ones use *_far_ meshes).
@@ -344,7 +413,7 @@ void World::buildHouse(BuildContext& c, float x, float z, float rot, bool lit, b
                                       {wx, wy, 0.06f, 0.92f},        {wx, wy, 0.92f, 0.06f}};
             for (auto& b : bars) {
                 // vertical bars are 1 cm thinner so overlapping front faces are never coplanar (z-fighting)
-                Geo bar = geoBox(b[2], b[3], b[3] > b[2] ? 0.07f : 0.08f);
+                Geo bar = structureWindowBar(b[2], b[3], b[3] > b[2] ? 0.07f : 0.08f);
                 opaque.add(planarUV(bar, 1.4f), at({b[0], b[1], faceZ + 0.1f}), beam);
             }
             Geo sill = geoRoundedBox(1.16f, 0.08f, 0.22f, 0.02f);
@@ -674,6 +743,161 @@ void World::sortCells(MeshBuilder& mb, std::vector<Cell>& cells, float kCell) {
     mb.idx.swap(idx);
 }
 
+// Weld static *depth only* scenery to a coarse lattice. Use the mean of each
+// occupied voxel, rather than filling empty space with a bounding box. Cull
+// degenerate faces. Trees/kit batches are appended later and cast their own cards.
+static void buildCasterLod(const MeshBuilder& src,MeshBuilder& dst,float spacing) {
+    if(src.idx.empty())return;
+    struct Bucket {Vec3 sum{};unsigned count=0,vertex=0;};
+    std::unordered_map<uint64_t,Bucket> buckets;
+    std::vector<uint64_t> keys;keys.reserve(src.verts.size());
+    auto coord=[spacing](float t){return uint64_t(int64_t(std::floor(double(t)/spacing)))&0x1fffffu;};
+    for(const Vertex& v:src.verts){
+        uint64_t key=coord(v.px)|(coord(v.py)<<21)|(coord(v.pz)<<42);keys.push_back(key);
+        auto& b=buckets[key];b.sum=b.sum+Vec3{v.px,v.py,v.pz};++b.count;
+    }
+    for(auto& pair:buckets){auto& b=pair.second;Vec3 p=b.sum*(1.f/b.count);Vertex v{};
+        v.px=p.x;v.py=p.y;v.pz=p.z;v.ny=127;b.vertex=uint32_t(dst.verts.size());dst.verts.push_back(v);}
+    std::vector<uint32_t> remap;remap.reserve(keys.size());for(auto k:keys)remap.push_back(buckets.at(k).vertex);
+    for(size_t i=0;i+2<src.idx.size();i+=3){
+        auto a=remap[src.idx[i]],b=remap[src.idx[i+1]],c=remap[src.idx[i+2]];
+        if(a!=b && a!=c && b!=c)dst.idx.insert(dst.idx.end(),{a,b,c});
+    }
+}
+
+// Tree LOD is visual, not a reason to rebuild a chunk, re-roll a tree, or change a collider.
+// The group's centre is at most 11.4 m from any root. Two bands of hysteresis keep a group
+// from flashing between shapes as the camera bobs or walks along a threshold.
+void World::selectTreeLods(float x, float z, TreeChoices& choices, bool budgetBands) const {
+    for (int i = 0; i < kTreeGroups; ++i) {
+        if (!treeCount[i]) continue;
+        const float dx = x0() + ((i % kTreeSide) + .5f) * kCell - x;
+        const float dz = z0() + ((i / kTreeSide) + .5f) * kCell - z;
+        const float d2 = dx * dx + dz * dz;
+        const int old = choices[i];
+        // In full chunks even a root at a group corner keeps FULL within 16 m. A budget
+        // group cannot show cards within 44 m of any of its roots, even when approaching.
+        const bool compact = budgetBands && balancedBudget && !keepTreeBands_[i];
+        const float nearLimit = old == TREE_FULL ? (compact ? 34.f : 38.f) : (compact ? 28.f : 32.f);
+        const float midLimit = old == TREE_FAR || old == TREE_UNSET ? (compact ? 56.f : 70.f) : (compact ? 64.f : 78.f);
+        const int tier = d2 < nearLimit * nearLimit ? TREE_FULL : (d2 < midLimit * midLimit ? TREE_MID : TREE_FAR);
+        choices[i] = (uint8_t)std::max(finestTreeTier(), tier);
+    }
+}
+
+// Append the tree groups AFTER sorting ordinary scenery: every root and its entire crown live
+// in one cell, regardless of branches crossing the cell boundary. Only the available tiers
+// are uploaded (3 in full chunks, 2 in mid, 1 in far). All tiers share the original batch/VAO.
+void World::finishTreeGroups() {
+    for (int group = 0; group < kTreeGroups; ++group) {
+        auto& trees = treeBuild_[group];
+        if (trees.empty()) continue;
+        for (int level = finestTreeTier(); level <= TREE_FAR; ++level) {
+            auto appendRange = [&](MeshBuilder& dst, std::vector<Cell>& cells, bool leaves) {
+                const size_t start = dst.verts.size();
+                Cell cell{(uint32_t)dst.idx.size(), 0, {1e9f,1e9f,1e9f}, {-1e9f,-1e9f,-1e9f}, (int8_t)group, (uint8_t)level};
+                for (const auto& tree : trees) {
+                    const auto tier = tree.tier[level];
+                    if (const auto* mesh = leaves ? tier.leaves : tier.bark)
+                        appendMesh(dst, *mesh, tree.xf, tree.tint, tree.wind);
+                }
+                cell.count = (uint32_t)dst.idx.size() - cell.first;
+                if (!cell.count) return;
+                for (size_t i = start; i < dst.verts.size(); ++i) {
+                    const auto& v = dst.verts[i];
+                    cell.lo = {std::min(cell.lo.x, v.px), std::min(cell.lo.y, v.py), std::min(cell.lo.z, v.pz)};
+                    cell.hi = {std::max(cell.hi.x, v.px), std::max(cell.hi.y, v.py), std::max(cell.hi.z, v.pz)};
+                }
+                cells.push_back(cell);
+            };
+            appendRange(opaque, opaqueCells, false);
+            appendRange(foliage, foliageCells, true);
+        }
+        std::vector<TreeInstance>().swap(trees);
+    }
+}
+
+// Keep both representations in the existing cutout/blade batches. Group *roots*,
+// not triangles: every part of a clump (including a fern's two crossed cards)
+// switches at exactly the same distance. No extra VAO, pass or per-fragment LOD.
+void World::finishStudyCover() {
+    if (studyCoverItems_.empty()) return;
+    constexpr float span = kCell;  // same 16 m batches as the rest of the forest
+    constexpr int side = int(kChunk/span);
+    auto key = [&](const CoverItem& p) {
+        const int x = std::clamp(int((p.xf.m[12]-x0())/span),0,side-1);
+        const int z = std::clamp(int((p.xf.m[14]-z0())/span),0,side-1);
+        return z*side+x;
+    };
+    std::stable_sort(studyCoverItems_.begin(),studyCoverItems_.end(),[&](const auto& a,const auto& b){return key(a)<key(b);});
+    for (size_t i=0,end=0;i<studyCoverItems_.size();i=end) {
+        const int group=key(studyCoverItems_[i]);
+        for (end=i+1;end<studyCoverItems_.size() && key(studyCoverItems_[end])==group;++end) {}
+        for (int tier=0;tier<2;++tier) {
+            const size_t b0=blades.verts.size(), g0=grass.verts.size();
+            const uint32_t bi=uint32_t(blades.idx.size()),gi=uint32_t(grass.idx.size());
+            for (size_t j=i;j<end;++j) {
+                const auto& item=studyCoverItems_[j]; const auto& mesh=*(tier?item.card:item.mid);
+                auto& dst=mesh.cutout?grass:blades; const auto start=dst.verts.size();
+                appendMesh(dst,mesh,item.xf,item.tint,item.wind);
+                for (size_t k=start;k<dst.verts.size();++k) dst.verts[k].a=item.fade;
+            }
+            auto range=[&](MeshBuilder& dst,std::vector<Cell>& cells,size_t v0,uint32_t first) {
+                if (dst.idx.size()==first) return;
+                Cell cell{first,uint32_t(dst.idx.size()-first),{1e9f,1e9f,1e9f},{-1e9f,-1e9f,-1e9f}};
+                cell.coverTier=int8_t(tier);
+                cell.coverX=x0()+(group%side+.5f)*span; cell.coverZ=z0()+(group/side+.5f)*span;
+                for (size_t k=v0;k<dst.verts.size();++k) {
+                    const auto& v=dst.verts[k];
+                    cell.lo={std::min(cell.lo.x,v.px),std::min(cell.lo.y,v.py),std::min(cell.lo.z,v.pz)};
+                    cell.hi={std::max(cell.hi.x,v.px),std::max(cell.hi.y,v.py),std::max(cell.hi.z,v.pz)};
+                }
+                cells.push_back(cell);
+            };
+            range(blades,bladeCells,b0,bi); range(grass,grassCells,g0,gi);
+        }
+    }
+    std::vector<CoverItem>().swap(studyCoverItems_);
+}
+
+// Cache the three actual authored representations in the existing material batches. A root's
+// group chooses one tier for every piece and for its shadow; no extra programs or VAOs.
+void World::finishKit() {
+    if (kitBuild_.empty()) return;
+    constexpr int side=int(kChunk/8.f);
+    auto key=[&](const KitItem& p) {
+        const float span=p.low ? 8.f : kCell;
+        int gx=std::clamp(int((p.xf.m[12]-x0())/span),0,side-1);
+        int gz=std::clamp(int((p.xf.m[14]-z0())/span),0,side-1);
+        return ((gz*side+gx)*2+int(p.low))*2+int(p.plant);
+    };
+    std::stable_sort(kitBuild_.begin(),kitBuild_.end(),[&](const auto& a,const auto& b){return key(a)<key(b);});
+    for(size_t i=0,end=0;i<kitBuild_.size();i=end) {
+        const auto& first=kitBuild_[i]; int k=key(first),cell=k/4;
+        const float span=first.low ? 8.f : kCell;
+        for(end=i+1; end<kitBuild_.size() && key(kitBuild_[end])==k; ++end) {}
+        for(int tier=0;tier<3;++tier) {
+            bool leaf=tier==2 || first.plant;
+            auto& batch=first.low?grass:leaf?clutterCut:clutter;
+            auto& cells=first.low?grassCells:leaf?clutterCutCells:clutterCells;
+            Cell c{uint32_t(batch.idx.size()),0,{1e9f,1e9f,1e9f},{-1e9f,-1e9f,-1e9f}};
+            c.coverX=x0()+(cell%side+.5f)*span; c.coverZ=z0()+(cell/side+.5f)*span;
+            c.kitTier=int8_t(tier); c.kitLow=first.low;
+            for(size_t j=i;j<end;++j) {
+                const auto& p=kitBuild_[j]; size_t start=batch.verts.size();
+                appendMesh(batch,*p.lods[tier],p.xf,p.tint,p.wind);
+                for(size_t n=start;n<batch.verts.size();++n) {
+                    auto& v=batch.verts[n]; v.a=p.fade;
+                    c.lo={std::min(c.lo.x,v.px),std::min(c.lo.y,v.py),std::min(c.lo.z,v.pz)};
+                    c.hi={std::max(c.hi.x,v.px),std::max(c.hi.y,v.py),std::max(c.hi.z,v.pz)};
+                }
+            }
+            c.count=uint32_t(batch.idx.size())-c.first; cells.push_back(c);
+        }
+    }
+    std::vector<KitItem>().swap(kitBuild_);
+}
+
 void World::makeShrine(BuildContext& c, float x, float z, float rot) {
     // a little shrine: a stepped plinth, a short column and a stone dish, in a ring of standing stones
     const Material stone = mat(c.L.ruin, 0xe0d8ce), dark = mat(c.L.stone, 0xa09890);
@@ -783,12 +1007,14 @@ float segDist(const Vec2& a, const Vec2& b, float x, float z) {
 // cross-section on it. Un-normalized here; the ribbon normalizes.
 struct TrailPt {
     Vec2 p, t;
+    float metres;  // arc length on the *original* edge, not restarted at chunks or junction cuts
 };
 
 TrailPt clipPoint(const TrailPt& a, const TrailPt& b, float t) {
     // computed from the segment's endpoints in the polyline's own order: both chunks that clip this
     // segment do the same arithmetic and get the same bits
-    return {{a.p.x + t * (b.p.x - a.p.x), a.p.y + t * (b.p.y - a.p.y)}, {b.p.x - a.p.x, b.p.y - a.p.y}};
+    return {{a.p.x + t * (b.p.x - a.p.x), a.p.y + t * (b.p.y - a.p.y)}, {b.p.x - a.p.x, b.p.y - a.p.y},
+            lerpf(a.metres, b.metres, t)};
 }
 
 // Assembles clipped pieces from kept parametric intervals. Intervals are contiguous when the
@@ -849,7 +1075,8 @@ std::vector<TrailPt> trailLine(const std::vector<Vec2>& poly) {
     for (size_t i = 0; i < poly.size(); ++i) {
         const Vec2& a = poly[i > 0 ? i - 1 : i];
         const Vec2& b = poly[i + 1 < poly.size() ? i + 1 : i];
-        line[i] = {poly[i], {b.x - a.x, b.y - a.y}};
+        const float metres = i ? line[i - 1].metres + std::hypot(poly[i].x - a.x, poly[i].y - a.y) : 0.f;
+        line[i] = {poly[i], {b.x - a.x, b.y - a.y}, metres};
     }
     return line;
 }
@@ -902,8 +1129,8 @@ void cutTrailDisc(const std::vector<TrailPt>& piece, const Vec2& m, float r, std
 
 // The ribbon itself: the street strip pattern (see buildPiece's STREET case), minus the street's
 // single direction - the tangent at each centreline point comes from the original poly. The
-// fbm wobble and the world UVs are pure functions of position, so both chunks wobble a shared
-// cross-section identically.
+// wobble is world-locked. The packed-earth tile covers one trail width, with gravel concentrated
+// on the shoulders. Never restart the longitudinal mapping at a chunk edge or a junction.
 void trailRibbon(World& w, BuildContext& c, const std::vector<TrailPt>& piece, float half) {
     const float offs[4] = {-half - 0.4f, -half * 0.55f, half * 0.55f, half + 0.4f};
     const float alph[4] = {0.f, 1.f, 1.f, 0.f};
@@ -916,7 +1143,9 @@ void trailRibbon(World& w, BuildContext& c, const std::vector<TrailPt>& piece, f
             const float wob = (fbm(q0.p.x * 0.6f + k * 3.1f, q0.p.y * 0.6f) - 0.5f) * 0.5f;
             const float off = offs[k] + (k == 0 ? -wob : k == 3 ? wob : 0.f);
             const Vec2 q{q0.p.x + side.x * off, q0.p.y + side.y * off};
-            g.addVertex({q.x, w.height(q.x, q.y) + 0.03f, q.y}, {0, 1, 0}, {q.x / 2.4f, q.y / 2.4f});
+            const float width = 2.f * (half + 0.4f);
+            g.addVertex({q.x, w.height(q.x, q.y) + 0.03f, q.y}, {0, 1, 0},
+                        {0.5f + offs[k] / width, q0.metres / kPackedTrailTile});
             g.alpha.push_back(alph[k] * 0.95f);
         }
     }
@@ -926,7 +1155,7 @@ void trailRibbon(World& w, BuildContext& c, const std::vector<TrailPt>& piece, f
             g.tri(ia, ic, id);
             g.tri(ia, ib, ic);
         }
-    w.decals.add(g, Mat4::identity(), mat(c.L.path, 0xffffff, 1.f, 0.f, 0.f, 0.f));
+    w.decals.add(g, Mat4::identity(), mat(c.L.trail, 0xffffff, 1.f, 0.f, 0.f, 0.f));
 }
 
 // The crossing's own cover: a solid disc out to the rim the ribbons were cut at, then a fringe ring
@@ -935,24 +1164,26 @@ void trailRibbon(World& w, BuildContext& c, const std::vector<TrailPt>& piece, f
 void trailJunctionDisc(World& w, BuildContext& c, const Vec2& j) {
     const int N = 10;
     Geo g;
-    g.addVertex({j.x, w.height(j.x, j.y) + 0.03f, j.y}, {0, 1, 0}, {j.x / 2.4f, j.y / 2.4f});
+    g.addVertex({j.x, w.height(j.x, j.y) + 0.03f, j.y}, {0, 1, 0}, {j.x / kPackedTrailTile, j.y / kPackedTrailTile});
     g.alpha.push_back(0.95f);
     for (int ring = 0; ring < 2; ++ring) {
         const float r = ring == 0 ? kJunctionDisc : kJunctionDisc + 1.05f;  // the ribbon's fringe width
         for (int k = 0; k < N; ++k) {
             const float a = k * (2.f * PI / N);
             const Vec2 q{j.x + std::cos(a) * r, j.y + std::sin(a) * r};
-            g.addVertex({q.x, w.height(q.x, q.y) + 0.03f, q.y}, {0, 1, 0}, {q.x / 2.4f, q.y / 2.4f});
+            g.addVertex({q.x, w.height(q.x, q.y) + 0.03f, q.y}, {0, 1, 0}, {q.x / kPackedTrailTile, q.y / kPackedTrailTile});
             g.alpha.push_back(ring == 0 ? 0.95f : 0.f);
         }
     }
     for (int k = 0; k < N; ++k) {
         const int k2 = (k + 1) % N;
-        g.tri(0, 1 + k, 1 + k2);
-        g.tri(1 + k, 1 + N + k2, 1 + k2);
-        g.tri(1 + k, 1 + N + k, 1 + N + k2);
+        // Increasing angle in the XZ plane winds downward. Keep the disc's front
+        // face up, like the ribbon, so the decal shader doesn't invert the bake.
+        g.tri(0, 1 + k2, 1 + k);
+        g.tri(1 + k, 1 + k2, 1 + N + k2);
+        g.tri(1 + k, 1 + N + k2, 1 + N + k);
     }
-    w.decals.add(g, Mat4::identity(), mat(c.L.path, 0xffffff, 1.f, 0.f, 0.f, 0.f));
+    w.decals.add(g, Mat4::identity(), mat(c.L.trail, 0xffffff, 1.f, 0.f, 0.f, 0.f));
 }
 
 // The shrine's ring stone (makeShrine), planted where roads cross and seeded the same way, so the
@@ -1088,11 +1319,16 @@ void World::makeTerrain(BuildContext& c) {
             const float slope = std::hypot(sx, sz);
             nrms[v] = normalize(Vec3{-sx, 1.f, -sz});
             Vec3 tint{0, 0, 0};
+            const float bed = trailStudy::weight(gen->seed(), x, z);
+            const float dry = bed > 0.f ? trailStudy::dryPatch(x, z) : 0.f;
             for (int k = 0; k < g.mix.n; ++k) {
                 const Biome& b = all[g.mix.id[k]];
                 const float w = g.mix.w[k];
                 float nb = fbm(x * b.blendScale + 5, z * b.blendScale + 5);
                 float s = smoothstep(b.blendBias - 0.2f, b.blendBias + 0.2f, nb);
+                // Keep some duff in the dry needle beds and some litter in the moss.
+                // Rock/slope overrides and the trail wear below still take precedence.
+                if (bed > 0.f && b.id == "forest") s = lerpf(s, lerpf(.18f, .80f, dry), bed);
                 s = std::max(s, smoothstep(b.rockLo, b.rockHi, h - g.base));
                 if (b.slopeRock > 0) s = std::max(s, smoothstep(b.slopeRock, b.slopeRock + 0.25f, slope));
                 if (g.mix.id[k] == plains && wearD[v] < bandHi) {
@@ -1126,6 +1362,12 @@ void World::makeTerrain(BuildContext& c) {
             tint = tint * lerpf(0.90f, 1.10f, mid);
             // wet, darker ground at the water's edge
             tint = tint * lerpf(0.72f, 1.f, smoothstep(-0.3f, 0.7f, h - kSeaLevel));
+            // Darker moss beds frame the existing gravel ribbon. Reuse the local
+            // mottling, not an extra texture fetch or a baked directional shadow.
+            if (bed > 0.f) {
+                const Vec3 pigment = lerp({.74f,.81f,.73f}, {.90f,.83f,.73f}, dry);
+                tint = tint * lerp({1,1,1}, pigment, bed * (.65f + .35f*mid));
+            }
             tints[v] = tint;
         }
     // the chunk's four strongest layers
@@ -1317,6 +1559,20 @@ ScatterFamily World::scatterFamily(const BuildContext& c, const ScatterRule& r) 
     if (lod > 0 || sf.blade) {
         const std::string base = f.back() == '_' ? f : f + "_";
         sf.far = c.meshes.family(base + "far_");
+        if (f == "grass_forest_") sf.lowFar = c.meshes.family("grass_forest_low_far_");
+    }
+    if ((trailStudy::mixedGrass && f == "grass_forest_") || f == "fern_forest_") {
+        for (int i=0;i<3;++i) {
+            const auto id=std::to_string(i);
+            sf.coverMid[i] = f == "grass_forest_" ? c.meshes.find("study_tuft_mid_"+id) : c.meshes.find("fern_forest_"+id);
+            sf.coverCard[i] = c.meshes.find((f == "grass_forest_" ? "study_tuft_imp_" : "study_fern_imp_")+id);
+        }
+    }
+    if (c.meshes.find("kit_near_0")) {
+        if (f=="rock_moss_forest_" || f=="region_moss_") sf.kitFamily=0;
+        else if (f=="fern_forest_") sf.kitFamily=1;
+        else if (f=="bush_") sf.kitFamily=2;
+        else if (f=="branches" || f=="log") sf.kitFamily=3;
     }
     // clutter joins the skyline once it has a "<family>far_" set; without one it still drops out
     sf.farClutter = lod > 0 && sf.clutter;
@@ -1332,6 +1588,9 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
     // set (bush_far_, rock_set_far_) is placed in far chunks too, into the skyline batches.
     const ScatterFamily sf = scatterFamily(c, r);
     if (sf.empty()) return;
+    const bool woodland = r.family == "grass_forest_" || r.family == "fern_forest_";
+    WoodlandVerge verge;
+    if (woodland) verge.gather(*gen, x0()+kChunk*.5f, z0()+kChunk*.5f, kChunk*.708f);
     Rng rng(hash4(gen->seed(), (uint32_t)cx, (uint32_t)cz, (uint32_t)(biome * 64 + ruleIndex)));
     const float expected = r.density() * kChunk * kChunk;
     const int count = (int)expected + (rng.next() < expected - std::floor(expected) ? 1 : 0);
@@ -1342,7 +1601,12 @@ void World::scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIn
         const uint32_t pick = rng.nextU();
         const float su = rng.next(), tu = rng.next(), rot = rng.next() * PI * 2, t1 = rng.range(-0.2f, 0.2f),
                     t2 = rng.range(-0.2f, 0.2f), farU = rng.next();
-        const float dense = clusterDensity(r, x, z) * siteFactor(r, x, z) * trailFactor(r, x, z);
+        float patch = clusterDensity(r, x, z);
+        if (woodland) {
+            if (sf.blade && sf.coverMid[0]) patch = coverPatch(patch, trailStudy::weight(gen->seed(),x,z),x,z);
+            patch = verge.density(patch, x, z);
+        }
+        const float dense = patch * siteFactor(r, x, z) * trailFactor(r, x, z);
         const Ground g = gen->ground(x, z);
         float w = g.mix.weight(biome);
         if (acc >= w * dense) continue;
@@ -1376,7 +1640,8 @@ bool World::placeScatterItem(BuildContext& c, const ScatterRule& r, const Scatte
     const bool useFar = !sf.far.empty() && (lod > 0 || blade);
     // These trees use the same full variant for placement and footprint at every detail level.
     // Other families retain their independent far pick (and far footprint).
-    const PakMesh& m = useFar && !matchedTree ? *sf.far[(uint32_t)(farU * 1000) % sf.far.size()]
+    const auto& far = !sf.lowFar.empty() && lowWoodlandCover(x, z) ? sf.lowFar : sf.far;
+    const PakMesh& m = useFar && !matchedTree ? *far[(uint32_t)(farU * 1000) % far.size()]
                                               : *sf.full[pick % sf.full.size()];
     const PakMesh* drawM = &m;
     if (matchedTree && (lod > 0 || detail == CHUNK_MID)) {
@@ -1419,17 +1684,113 @@ bool World::placeScatterItem(BuildContext& c, const ScatterRule& r, const Scatte
         World& w;
         ~Restore() { w.cutoutTarget_ = &w.foliage; w.opaqueTarget_ = &w.opaque; }
     } restore{*this};
-    if (lod > 0) {
-        if (!matchedTree && sf.far.empty()) return false;
-        place(*drawM, Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot) * Mat4::scale({s, s, s}), c.L, tint,
-              r.wind);
+    Mat4 xf = Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot);
+    if (!lod && r.tilt) xf = xf * Mat4::rotX(t1) * Mat4::rotZ(t2);
+    Vec3 scale{s,s,s};
+    if (blade || startsWith(f, "fern_") || startsWith(f, "mkfern_")) {
+        scale = understoryShape(f == "grass_forest_", f == "fern_forest_", winterCover(g), tint) * s;
+        if (f == "grass_forest_" || f == "fern_forest_") {
+            const float bed = trailStudy::weight(gen->seed(), x, z);
+            if (bed > 0.f) {
+                tint = tint * trailStudy::plantPigment(blade ? bed : bed*.5f, trailStudy::dryPatch(x,z));
+                if (blade) scale = scale * trailStudy::tuftScale(bed);
+            }
+        }
+    }
+    xf = xf * Mat4::scale(scale);
+    if (sf.kitFamily>=0 && trailStudy::weight(gen->seed(),x,z)>.15f) {
+        // Visual choice only. The existing candidate still owns the seating, keep-out
+        // and collision radius. Leave some ferns; do not introduce a flower scatter pass.
+        int id=-1; bool low=sf.kitFamily==1;
+        if (sf.kitFamily==0) id=int(pick%3);
+        if (sf.kitFamily==1) { const int v=int(pick%9); id=v<4?3:v==4?4:v==5?8:-1; }
+        if (sf.kitFamily==2) id=5;
+        if (sf.kitFamily==3) id=(f=="log")?7:6;
+        if (id>=0) {
+            const auto suffix=std::to_string(id);
+            std::array<const PakMesh*,3> levels{c.meshes.find("kit_near_"+suffix),c.meshes.find("kit_mid_"+suffix),c.meshes.find("kit_imp_"+suffix)};
+            if (levels[0] && levels[1] && levels[2]) {
+#ifdef ASH_KIT_AUDIT
+                std::printf("KITROOT %d %d %d %d %.4f %.4f\n",detail,cx,cz,id,x,z);
+#endif
+                if (low) xf=Mat4::translation({x,y-r.sink*s,z})*Mat4::rotY(rot)*Mat4::scale({s,s,s});
+                bool plant=low || id==5;
+                if (lod) appendMesh(foliage,*levels[2],xf,tint,r.wind);
+                else {
+                    float farD=low?lerpf(22.f,45.f,std::sqrt(farU)):lerpf(40.f,65.f,farU)+10.f*std::min(s,1.5f);
+                    kitBuild_.push_back({levels,xf,tint,r.wind,uint8_t(std::lround(farD*.5f)),low,plant});
+                    if (r.collide>0) addCircle(x,z,footprint(m)*s*r.collide);
+                }
+                return true;
+            }
+        }
+    }
+    if (sf.coverCard[0] && trailStudy::weight(gen->seed(),x,z) > .15f) {
+        const int idx = blade ? trailStudy::coverHabit(x,z,pick) : int(pick % 3);
+        if (sf.coverMid[idx] && sf.coverCard[idx]) {
+            const auto fade = uint8_t(std::lround(lerpf(22.f,44.f,std::sqrt(farU))*.5f));
+            if (blade) xf = xf * Mat4::scale(trailStudy::habitScale(idx));
+            studyCoverItems_.push_back({sf.coverMid[idx],sf.coverCard[idx],xf,tint,r.wind,fade});
+            return true; // small plants only: no collider or keep-out
+        }
+    }
+    // Keep the original seed, acceptance, scale, seating and keep-outs above. Select the fir's
+    // *visual* suffix from the full pick, not the independent farU placement footprint.
+    if (!c.meshes.treeParts.empty() && (matchedTree || f == "fir_")) {
+        const auto& name = sf.full[pick % sf.full.size()]->name;
+        const auto suffix = name.substr(f.size());
+        const auto& parts = c.meshes.treeParts;
+        // The leaf-only alternate changes neither the root nor the source mesh used
+        // for seating and collision. Select by tree location, not camera or LOD.
+        const char* studyFamily = nullptr;
+        const bool useStudyCrown = f == "af_oak_" ? trailStudy::oakStand(gen->seed(),x,z)
+                                                  : trailStudy::weight(gen->seed(),x,z) > .15f;
+        if (matchedTree && useStudyCrown)
+            studyFamily = f == "af_oak_" ? "study_oak_" : "study_pine_";
+        // Budget far trees are the matched whole-tree silhouettes over the local landscape,
+        // not just the little ground-cover patch. Test the root (chunks can cross the edge).
+        // Use the same far representation in static chunks and in streamed group ranges.
+        const bool budgetRoot = balancedBudget && trailStudy::budgetArea(gen->seed(), x, z);
+        auto tierFor = [&](TreeTier tier) {
+            if (tier == TREE_FAR && (useStudyCrown || budgetRoot)) {
+                if (const auto* card = c.meshes.find("imp_"+f+suffix))
+                    return DrawTreeTier{nullptr,card};  // whole silhouette, including the trunk
+            }
+            // The lighter pine is still a 3D mesh, not a close billboard. Outside the tip study,
+            // use the authored coarse bark AND its matching needles (32 boughs). Study crowns
+            // retain all 61 bough tips even at their coarsest, so keep the supporting mid bark.
+            const bool lightPine = budgetRoot && tier == TREE_MID && f == "af_pine_";
+            constexpr const char* levels[] = {"", "mid_", "far_"};
+            const char* wood = levels[lightPine && !studyFamily ? TREE_FAR : tier];
+            const char* leaves = levels[lightPine ? TREE_FAR : tier];
+            const auto& src = parts.at(f + wood + suffix);
+            const auto* crown = studyFamily ? c.meshes.find(std::string(studyFamily) + leaves + suffix) : nullptr;
+            return DrawTreeTier{&src.bark, crown ? crown : &src.leaves};
+        };
+        if (lod) {
+            const auto far = tierFor(TREE_FAR);
+            if (far.bark) appendMesh(opaque, *far.bark, xf, tint, r.wind);
+            appendMesh(foliage, *far.leaves, xf, tint, r.wind);
+            ++staticFarTrees;
+        } else {
+            const int gx = std::clamp((int)std::floor((x - x0()) / kCell), 0, kTreeSide-1);
+            const int gz = std::clamp((int)std::floor((z - z0()) / kCell), 0, kTreeSide-1);
+            const int group = gz * kTreeSide + gx;
+            if (balancedBudget && !budgetRoot) keepTreeBands_[group] = true;
+            treeBuild_[group].push_back({{tierFor(TREE_FULL), tierFor(TREE_MID), tierFor(TREE_FAR)}, xf, tint, r.wind});
+            ++treeCount[group];
+            if (r.collide > 0) addCircle(x, z, footprint(m) * s * r.collide);
+        }
         return true;
     }
-    Mat4 xf = Mat4::translation({x, y - r.sink * s, z}) * Mat4::rotY(rot);
-    if (r.tilt) xf = xf * Mat4::rotX(t1) * Mat4::rotZ(t2);
+    if (lod > 0) {
+        if (!matchedTree && sf.far.empty()) return false;
+        place(*drawM, xf, c.L, tint, r.wind);
+        return true;
+    }
     const size_t g0 = grass.verts.size(), c0 = clutter.verts.size(), k0 = clutterCut.verts.size(),
                  b0 = blades.verts.size();
-    place(*drawM, xf * Mat4::scale({s, s, s}), c.L, tint, r.wind);
+    place(*drawM, xf, c.L, tint, r.wind);
     if (blade) {
         // blades reach further than a card clump: their silhouette is thin, so they never bleed
         // much fill; the per-instance cull still thins them with distance.
@@ -1504,10 +1865,15 @@ void World::placeSiteCores(BuildContext& c, const std::vector<VistaSite>& sites)
         // The rule to place a core family with: the biome's own rule for it when it has one, so the
         // tint, sink, tilt and wind match the meadow the site stands in, under the core's own scale.
         auto ruleFor = [&](const Kind& k) {
-            ScatterRule r;
+            const char* family = k.family;
+            if (biomes()[biome].id == "forest") {
+                if (std::strcmp(family, "fern_") == 0) family = "fern_forest_";
+                else if (std::strcmp(family, "grass_") == 0) family = "grass_forest_";
+            }
+            ScatterRule r{};
             for (const ScatterRule& b : rules)
-                if (b.family == k.family) { r = b; break; }
-            r.family = k.family;
+                if (b.family == family) { r = b; break; }
+            r.family = family;
             r.sMin = k.sMin;
             r.sMax = k.sMax;
             r.collide = k.collide;
@@ -1637,7 +2003,8 @@ void World::buildStructures(BuildContext& c) {
     }
 }
 
-void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const TexturePak& tex, const MeshPak& meshes) {
+void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const TexturePak& tex, const MeshPak& meshes,
+                  bool balancedBudget) {
     *this = World();
     cutoutTarget_ = &foliage;  // the copy above took the temporary's addresses
     opaqueTarget_ = &opaque;
@@ -1645,6 +2012,7 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
     cx = chunkX;
     cz = chunkZ;
     this->detail = detail;
+    this->balancedBudget = balancedBudget;
     lod = detail == CHUNK_FAR ? 1 : 0;
     BuildContext c{tex, meshes, {}, Rng(hash4(g.seed(), (uint32_t)cx, (uint32_t)cz, 1))};
     auto L = [&](const char* n) {
@@ -1654,7 +2022,7 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
     };
     c.L.flat = L("flat"); c.L.soft = L("soft"); c.L.plaster = L("plaster"); c.L.beam = L("beam");
     c.L.planks = L("planks"); c.L.shingles = L("shingles"); c.L.stone = L("stone_wall");
-    c.L.path = L("path_dirt"); c.L.sandstone = L("sandstone");
+    c.L.path = L("path_dirt"); c.L.trail = L("trail_packed"); c.L.sandstone = L("sandstone");
     c.L.barkPine = L("bark_pine"); c.L.barkOak = L("bark_oak"); c.L.ruin = L("ruin_wall");
     c.L.linen = std::max(0, tex.find("linen")); c.L.wool = std::max(0, tex.find("wool"));
     c.L.leather = std::max(0, tex.find("leather"));
@@ -1662,6 +2030,7 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
 
     {
         GeoDetailScope scope(detail == CHUNK_MID ? GEO_SIMPLE : GEO_FULL);
+        StructureBudgetScope structureScope(balancedBudget);
         buildStructures(c);  // structures first: they claim space and colliders
     }
     // which biomes reach into this chunk
@@ -1733,13 +2102,20 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
         }
     }
     const float cell = lod == 0 ? kCell : kChunk;
+    if(balancedBudget && lod==0){
+        buildCasterLod(opaque,budgetCasters,.85f);buildCasterLod(clutter,budgetCasters,.55f);
+        sortCells(budgetCasters,casterCells,kCell);
+    }
     sortCells(opaque, opaqueCells, cell);
     sortCells(foliage, foliageCells, cell);
+    finishTreeGroups();
     sortCells(terrain, terrainCells, cell);
     sortCells(grass, grassCells, cell);
     sortCells(blades, bladeCells, cell);
+    finishStudyCover();
     sortCells(clutter, clutterCells, cell);
     sortCells(clutterCut, clutterCutCells, cell);
+    finishKit();
     for (const auto* cells : {&opaqueCells, &foliageCells, &terrainCells, &grassCells, &bladeCells, &clutterCells, &clutterCutCells})
         for (const auto& cl : *cells) {
             lo = {std::min(lo.x, cl.lo.x), std::min(lo.y, cl.lo.y), std::min(lo.z, cl.lo.z)};
@@ -1761,8 +2137,13 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
     for (const auto& r : biomes()[b].scatter)
         if (startsWith(r.family, "grass_") || startsWith(r.family, "snowgrass_")) { rule = &r; break; }
     if (!rule) return;
-    auto fam = meshes.family(rule->family);
+    const auto fam = meshes.family(rule->family);
     if (fam.empty()) return;
+    const bool woodland = rule->family == "grass_forest_";
+    const auto low = woodland ? meshes.family("grass_forest_low_") : std::vector<const PakMesh*>{};
+    const auto mixed = woodland && trailStudy::mixedGrass ? meshes.family("study_tuft_") : std::vector<const PakMesh*>{};
+    WoodlandVerge verge;
+    if (woodland) verge.gather(g, x, z, radius);
     // villages, cities and outposts own their ground (streets included): the ring stays out of them
     std::vector<Structure> near;
     g.structuresNear(x, z, radius + 80.f, near);
@@ -1786,15 +2167,21 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             // Same patchiness as the chunk scatter (see clusterDensity), so the thick and bare
             // patches line up across the handover. A second, 3 m noise breaks up the near carpet:
             // the meadow-scale field alone is wider than the whole ring, so up close it reads even.
-            const float dens = clusterDensity(*rule, px, pz) * (0.55f + 0.45f * fbm(px * 0.33f, pz * 0.33f));
-            if (rng.next() > dens) continue;
+            float density = clusterDensity(*rule, px, pz);
+            const float mixBed = mixed.size()==3 ? trailStudy::weight(seed,px,pz) : 0.f;
+            if (woodland) density = verge.density(coverPatch(density,mixBed,px,pz), px, pz);
+            const float dens = density * (0.55f + 0.45f * fbm(px * 0.33f, pz * 0.33f));
+            if (rng.next() >= dens) continue;
             bool inside = false;
             for (const auto& st : near)
                 if (std::hypot(px - st.x, pz - st.z) < st.radius) { inside = true; break; }
             if (inside) continue;
             const Ground gr = g.ground(px, pz);
             if (gr.h < kSeaLevel + 0.3f || gr.river > 0.05f) continue;
-            const PakMesh& m = *fam[rng.nextU() % fam.size()];
+            const auto& habit = !low.empty() && lowWoodlandCover(px, pz) ? low : fam;
+            const uint32_t pick = rng.nextU();
+            const int species = mixBed > .15f ? trailStudy::coverHabit(px,pz,pick) : -1;
+            const PakMesh& m = species>=0 ? *mixed[species] : *habit[pick % habit.size()];
             const float s = lerpf(rule->sMin, rule->sMax, rng.next()) * grassHeightScale(px, pz);
             // colour: patches from world-space noise, a per-tuft spread, and the odd dry tuft
             const float patch = fbm(px * 0.12f + 3.f, pz * 0.12f - 7.f);
@@ -1802,8 +2189,17 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             tint *= 0.80f + 0.30f * rng.next();
             if (rng.next() < 0.07f) tint = {tint.x * 1.12f, tint.y, tint.z * 0.72f};
             if (rule->family == "grass_l") tint = tint * meadowHue(px, pz, rng.next());
+            Vec3 scale = understoryShape(woodland, false, winterCover(gr), tint) * s;
+            if (woodland) {
+                const float bed = trailStudy::weight(seed, px, pz);
+                if (bed > 0.f) {
+                    scale = scale * trailStudy::tuftScale(bed);
+                    tint = tint * trailStudy::plantPigment(bed, trailStudy::dryPatch(px,pz));
+                }
+            }
+            if (species>=0) scale = scale * trailStudy::habitScale(species);
             const Mat4 xf = Mat4::translation({px, gr.h - rule->sink * s, pz}) * Mat4::rotY(rng.next() * PI * 2) *
-                            Mat4::scale({s, s, s});
+                            Mat4::scale(scale);
             const size_t v0 = out.verts.size();
             appendMesh(out, m, xf, tint, rule->wind);
             // blades ignore their UVs: reuse u as the tuft's base height (the vertex shader grows the

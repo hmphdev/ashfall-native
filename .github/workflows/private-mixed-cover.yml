@@ -1,0 +1,92 @@
+name: Mixed trail cover and forest impostors
+on:
+  push:
+    branches: [experiment/trail-mixed-cover-v1]
+permissions:
+  contents: read
+jobs:
+  capture:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [pass4, mixed]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.side == 'pass4' && '4ddce79791443f8c3d84ca3d55334f58c33a781f' || github.sha }}
+          lfs: true
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.side == 'pass4'
+        with:
+          ref: ${{ github.sha }}
+          path: cases
+          sparse-checkout: tools/headless/mixed_cover_check.cpp
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        if: matrix.side == 'mixed'
+        with:
+          python-version: '3.11'
+      - name: Bake the study cover and distance sprites
+        if: matrix.side == 'mixed'
+        run: |
+          set -eu
+          python -m pip install 'numpy<2.4' pillow scipy etcpak texture2ddecoder
+          mkdir -p baked
+          python tools/assets/trail_cover/bake.py app/src/main/assets baked
+          python tools/assets/trail_tree_impostors/bake.py app/src/main/assets baked
+          cp baked/{study_cover,study_cover_tex,study_tree_imp_tex,study_tree_imp_mesh}.pak app/src/main/assets/
+      - uses: actions/upload-artifact@v4
+        if: matrix.side == 'mixed'
+        with:
+          name: study-packs
+          path: baked/*.pak
+          retention-days: 7
+      - name: Verify placements and capture the near/far views
+        env:
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: 1
+          LP_NUM_THREADS: 4
+          ASH_SEED: 12345
+          ASH_TIME: 12
+          ASH_WEATHER: 1
+          ASH_FRAMES: 1
+          ASH_DEBUG_FLAGS: 0
+          ASH_RENDER_SHORT: 720
+          ASH_DYN_FPS: 0
+          ASH_UPSCALER: 0
+          ASH_ANISO: 4
+          ASH_FXAA: 1
+          ASH_SHOTS: 'settle:-7264.537:-5359.968:1.8294:0.025:0.2;trail:-7264.537:-5359.968:-1.3122:0.025:0.2;floor:-7252.056:-5371.378:-1.88:-0.4:0.2;turn:-7264.537:-5273.968:3.14159:0:0.2;distance:-7264.537:-5273.968:0:0.0:0.2;control:0:0:0:0:0.2'
+        run: |
+          set -eu -o pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri python3-pil
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu -DASH_TRAIL_LIGHT_STUDY=ON
+          cmake --build build/view --target headless -j3
+          export ASH_ASSETS="$PWD/app/src/main/assets"
+          mkdir captures
+          e=app/src/main/cpp/engine; src=tools/headless/mixed_cover_check.cpp; flags=()
+          if [[ '${{ matrix.side }}' == mixed ]]; then flags+=(-DCHECK_MIXED_CELLS=1); else src=cases/$src; fi
+          c++ -O2 -std=c++17 -pthread -DASH_TRAIL_LIGHT_STUDY=1 "${flags[@]}" -ffunction-sections -fdata-sections -iquote "$e" "$src" "$e"/{world,worldgen,structures,biome,assets,mesh,nav,tail,cloth,soft}.cpp -Wl,--gc-sections -o /tmp/check_cells
+          /tmp/check_cells "$ASH_ASSETS" '${{ matrix.side }}' | grep -E '^(LAYOUT|TIERS)' > captures/layout.txt
+          printf '%s\n' "$ASH_SHOTS" > captures/cameras.txt
+          (cd "$ASH_ASSETS"; sha256sum *.pak *.sky rig.json) > captures/assets.sha256
+          build/view/headless captures 1560 720 1 > captures/engine.log 2>&1 || { tail -100 captures/engine.log; exit 1; }
+          if grep -Ei 'shader compile failed|program link failed|engine init failed|required .*failed to load|references missing texture' captures/engine.log; then exit 1; fi
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          for name in ('trail','floor','distance','control'):
+              p=Path('captures',name+'.ppm'); im=Image.open(p); assert im.size==(1560,720); im.save(p.with_suffix('.png'))
+          PY
+          rm captures/*.ppm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.side }}
+          path: captures/
+          retention-days: 7

@@ -1,0 +1,89 @@
+name: Blender woodland scatter library
+on:
+  push:
+    branches: [experiment/authored-woodland-kit]
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: 1
+      LP_NUM_THREADS: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install offline authoring and native capture tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y blender python3-numpy libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri fonts-dejavu-core
+          python -m pip install 'numpy<2.4' pillow scipy etcpak texture2ddecoder
+      - name: Make editable source, reopen from disk and pack all 27 tiers
+        run: |
+          set -eu
+          mkdir -p models results/{before,after,review}
+          python -B tools/assets/woodland_kit/surfaces.py models
+          # Debian Blender uses its system Python, not the setup-python venv.
+          env -u PYTHONPATH -u PYTHONHOME /usr/bin/blender -b -t 1 --factory-startup --python-exit-code 7 -P tools/assets/woodland_kit/author.py -- author models
+          env -u PYTHONPATH -u PYTHONHOME /usr/bin/blender -b -t 1 models/woodland-kit.blend --python-exit-code 7 -P tools/assets/woodland_kit/author.py -- export models
+          python -B tools/assets/woodland_kit/pack.py models
+          cp models/*.pak app/src/main/assets/
+          rm models/woodland.npz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: editable-kit-and-mobile-packs
+          path: models/
+          retention-days: 10
+      - name: Build the native game, inspect actual models and verify placement
+        run: |
+          set -eu
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu -DASH_TRAIL_LIGHT_STUDY=ON -DASH_WOODLAND_KIT=ON
+          cmake --build build/view --target headless birch_preview -j3
+          e=app/src/main/cpp/engine
+          c++ -O2 -std=c++17 -pthread -DASH_TRAIL_LIGHT_STUDY=1 -DASH_WOODLAND_KIT=1 -DASH_KIT_AUDIT=1 -ffunction-sections -fdata-sections -iquote "$e" tools/headless/woodland_kit_check.cpp "$e"/{world,worldgen,structures,biome,assets,mesh,nav,tail,cloth,soft}.cpp -Wl,--gc-sections -o /tmp/checkkit
+          for side in before after; do
+            flag=baseline; if [[ "$side" == after ]]; then flag=kit; fi
+            /tmp/checkkit app/src/main/assets "$flag" > results/$side/layout.txt
+          done
+          build/view/birch_preview "$PWD/app/src/main/assets" "$PWD/models" woodland_kit "$PWD/results/after"
+      - name: Capture matched native gameplay and compare
+        env:
+          ASH_SEED: 12345
+          ASH_TIME: 12
+          ASH_WEATHER: 1
+          ASH_FRAMES: 1
+          ASH_DEBUG_FLAGS: 0
+          ASH_RENDER_SHORT: 720
+          ASH_DYN_FPS: 0
+          ASH_UPSCALER: 0
+          ASH_ANISO: 4
+          ASH_FXAA: 1
+        run: |
+          set -eu -o pipefail
+          export ASH_SHOTS="$(python tools/assets/woodland_kit/review.py cameras results/after)"
+          export ASH_ASSETS="$PWD/app/src/main/assets"
+          for side in before after; do
+            d="results/$side"
+            if [[ "$side" == before ]]; then export ASH_COMPARE_NO_KIT=1; else unset ASH_COMPARE_NO_KIT; fi
+            printf '%s\n' "$ASH_SHOTS" > "$d/cameras.txt"
+            build/view/headless "$d" 1560 720 1 > "$d/engine.log" 2>&1 || { tail -80 "$d/engine.log"; exit 1; }
+            if grep -Ei 'shader compile failed|program link failed|engine init failed|required .*failed to load|references missing texture' "$d/engine.log"; then exit 1; fi
+          done
+          python tools/assets/woodland_kit/review.py finish results
+          rm results/{before,after}/*.ppm
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-kit-review
+          path: |
+            results/
+            !results/**/*.ppm
+          retention-days: 10

@@ -1,0 +1,76 @@
+name: Balanced forest frame budget
+on:
+  push:
+    branches: [experiment/forest-balanced-budget]
+permissions:
+  contents: write   # upload only the private draft review bundle; checkout credentials are not persisted
+jobs:
+  verify:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 26
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: 1
+      LP_NUM_THREADS: 4
+      ASH_SEED: 12345
+      ASH_TIME: 12
+      ASH_WEATHER: 1
+      ASH_FRAMES: 1
+      ASH_DEBUG_FLAGS: 0
+      ASH_RENDER_SHORT: 720
+      ASH_DYN_FPS: 0
+      ASH_UPSCALER: 0
+      ASH_ANISO: 4
+      ASH_FXAA: 1
+      ASH_SHADOW_PROBE: 1
+      ASH_SHOTS: 'settle:-7264.537:-5359.968:1.8294:0.025:0.2;trail:-7264.537:-5359.968:-1.3122:0.025:0.2;stone:-7270.712:-5349.030:0:-0.26:0.2;flowers:-7252.307:-5350.612:0:-0.55:0.2;wood:-7267.577:-5354.229:0:-0.43:0.2;distance:-7264.537:-5273.968:0:0:0.2;reverse:-7264.537:-5273.968:3.14159:0.04:0.2;overlook:-7276:-5320:1.95:0.1:0.2;control:0:0:0:0:0.2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Build native renderer
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri python3-pil fonts-dejavu-core
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu -DASH_TRAIL_LIGHT_STUDY=ON -DASH_WOODLAND_KIT=ON -DASH_FOREST_BUDGET=ON
+          cmake --build build/view --target headless -j3
+      - name: Check placement and collision layouts
+        run: |
+          set -euo pipefail
+          e=app/src/main/cpp/engine; mkdir -p captures/layout
+          c++ -O2 -std=c++17 -pthread -DASH_TRAIL_LIGHT_STUDY=1 -DASH_WOODLAND_KIT=1 -DASH_FOREST_BUDGET=1 -DASH_KIT_AUDIT=1 -ffunction-sections -fdata-sections -iquote "$e" tools/headless/woodland_kit_check.cpp "$e"/{world,worldgen,structures,biome,assets,mesh,nav,tail,cloth,soft}.cpp -Wl,--gc-sections -o /tmp/check-layout
+          for side in baseline balanced; do
+            flags=(); if [[ $side == balanced ]]; then flags+=(budget); fi
+            /tmp/check-layout app/src/main/assets kit "${flags[@]}" > /tmp/layout-$side
+            grep -E '^(LAYOUT|KITROOT)' /tmp/layout-$side > captures/layout/$side.txt
+          done
+          test "$(grep -c '^LAYOUT' captures/layout/baseline.txt)" = 27
+          cmp captures/layout/{baseline,balanced}.txt
+      - name: Capture stock and budget frames, including actual shadow updates
+        run: |
+          set -eu -o pipefail
+          export ASH_ASSETS="$PWD/app/src/main/assets"
+          for side in baseline balanced; do
+            if [[ "$side" == baseline ]]; then export ASH_BUDGET_BASELINE=1; else unset ASH_BUDGET_BASELINE; fi
+            d="captures/$side"; mkdir -p "$d"; printf '%s\n' "$ASH_SHOTS" > "$d/cameras.txt"
+            build/view/headless "$d" 1560 720 1 > "$d/engine.log" 2>&1 || { tail -90 "$d/engine.log"; exit 1; }
+            if grep -Ei 'GL error|GL debug.*sev 0x9146|shader compile failed|program link failed|engine init failed|required .*failed to load' "$d/engine.log"; then exit 1; fi
+          done
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          for p in Path('captures').rglob('*.ppm'):
+              Image.open(p).save(p.with_suffix('.png'));p.unlink()
+          PY
+          /usr/bin/python3 tools/headless/forest_frame_budget.py captures
+      - name: Save private draft review bundle (no game binaries)
+        if: always() && hashFiles('captures/review/counts.txt') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          tar -C captures -czf forest-review.tgz review balanced/engine.log balanced/trail.png balanced/distance.png baseline/trail.png baseline/distance.png baseline/engine.log balanced/cameras.txt baseline/cameras.txt layout
+          sha256sum forest-review.tgz
+          gh release create "budget-review-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title 'Private forest frame measurements' --notes 'Native QA images and counts only. Not a build or game release.' forest-review.tgz

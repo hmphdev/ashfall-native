@@ -225,10 +225,44 @@ void testRealBase(const std::string& assetDir, const char* treeDir, Fixture& f) 
     const size_t baseCount = meshes.meshes.size();
     if (treeDir) {
         AssetSource::setDirectory(treeDir);
+        CHECK(tex.append("pine_sprig.pak"));
+        CHECK(tex.find("pine_sprig") >= 0 && tex.layers.at(tex.find("pine_sprig")).cutout);
         CHECK(meshes.load("tree_meshes.pak", tex, true));
         for (const char* name : {"af_oak_0", "af_oak_1", "af_oak_mid_0", "af_oak_mid_1", "af_oak_far_0", "af_oak_far_1",
                                  "af_pine_0", "af_pine_mid_0", "af_pine_far_0"}) {
             CHECK(meshes.find(name) && !meshes.find(name)->verts.empty());
+        }
+        for (const char* name : {"af_pine_0", "af_pine_mid_0", "af_pine_far_0"}) {
+            bool hasSprig = false;
+            for (const auto& v : meshes.find(name)->verts) {
+                CHECK(v.layer != tex.find("anime_pine_clump"));
+                hasSprig |= v.layer == tex.find("pine_sprig");
+            }
+            CHECK(hasSprig);
+        }
+        CHECK(tex.append("rock_forest_textures.pak"));
+        CHECK(tex.find("rock_forest_photo") >= 0 && !tex.layers.at(tex.find("rock_forest_photo")).cutout);
+        CHECK(meshes.load("rock_forest_meshes.pak", tex, true));
+        auto originalRocks = meshes.family("rock_moss_");
+        auto forestRocks = meshes.family("rock_moss_forest_");
+        CHECK(originalRocks.size() == 6 && forestRocks.size() == 6);
+        for (int i = 0; i < 6; ++i) {
+            const auto* a = meshes.find("rock_moss_" + std::to_string(i));
+            const auto* b = meshes.find("rock_moss_forest_" + std::to_string(i));
+            CHECK(a && b && !b->cutout && a->idx == b->idx && a->verts.size() == b->verts.size());
+            for (size_t j = 0; j < a->verts.size(); ++j) {
+                auto original = a->verts[j];
+                auto replacement = b->verts[j];
+                CHECK(original.layer == tex.find("rock_moss"));
+                if (i == 2) {
+                    CHECK(replacement.layer == tex.find("rock_forest_photo"));
+                    CHECK(replacement.u == (original.u * 2048.f) / 720.f);
+                    CHECK(replacement.v == (original.v * 2048.f - 664.f) / 720.f);
+                    original.u = replacement.u; original.v = replacement.v;
+                } else CHECK(replacement.layer == original.layer);
+                original.layer = replacement.layer;
+                CHECK(std::memcmp(&original, &replacement, sizeof(original)) == 0);
+            }
         }
         bool usesBark = false;
         for (const auto& v : meshes.find("af_oak_0")->verts) usesBark |= v.layer == tex.find("bark_oak_surplus");

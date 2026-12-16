@@ -1,0 +1,109 @@
+name: Private trailside foliage preview
+on:
+  push:
+    branches: [experiment/reference-verges-v1]
+permissions:
+  contents: read
+jobs:
+  view:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        revision: [before, after]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.revision == 'before' && '93eec45e885ab2acfb0dbaecd66da23bc27a4b91' || github.sha }}
+          lfs: true
+          persist-credentials: false
+      # The baseline predates the camera finder. Supply the identical review tool
+      # to both builds; link it to each revision's worldgen and settlement layout.
+      - if: matrix.revision == 'before'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: review-tools
+          sparse-checkout: tools/headless/winter_farm_camera.cpp
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Verify placement and render matched native views
+        env:
+          REV: ${{ matrix.revision }}
+          EGL_PLATFORM: surfaceless
+          LIBGL_ALWAYS_SOFTWARE: 1
+          LP_NUM_THREADS: 4
+          ASH_SEED: 12345
+          ASH_WEATHER: 1
+          ASH_RENDER_SHORT: 720
+          ASH_FRAMES: 1
+          ASH_DEBUG_FLAGS: 0
+          ASH_DYN_FPS: 0
+          ASH_UPSCALER: 0
+          ASH_ANISO: 4
+          ASH_FXAA: 1
+        run: |
+          set -eo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y cmake libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dev libgl1-mesa-dri python3-pil
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+          cmake --build build/view --target headless -j3
+          mkdir -p shots; e=app/src/main/cpp/engine
+          c++ -O2 -std=c++17 -pthread -ffunction-sections -fdata-sections -iquote "$e" tools/headless/understory_roots_test.cpp "$e"/{world,worldgen,structures,biome,assets,mesh,nav,tail,cloth,soft}.cpp -Wl,--gc-sections -o /tmp/roots
+          mode=after; if [[ $REV == after ]]; then mode=verges; fi
+          /tmp/roots app/src/main/assets "$mode" > shots/roots.log
+          selector=tools/headless/winter_farm_camera.cpp; if [[ $REV == before ]]; then selector="review-tools/$selector"; fi
+          c++ -O2 -std=c++17 -pthread -ffunction-sections -fdata-sections -iquote "$e" "$selector" "$e"/{worldgen,structures,biome}.cpp -Wl,--gc-sections -o /tmp/camera
+          /tmp/camera "$ASH_SEED" > shots/winter-camera.txt
+          ASH_TIME=12 ASH_SHOTS='settle:-7264.537:-5359.968:1.8294:0.025:0.2;trail:-7264.537:-5359.968:-1.3122:0.025:0.2;ferns:-7276.256:-5353.678:-1.997:-0.44:0.2' build/view/headless shots 1560 720 1 > shots/forest.log 2>&1
+          ASH_TIME=8.5 ASH_SHOTS="$(<shots/winter-camera.txt)" build/view/headless shots 1560 720 1 > shots/snow.log 2>&1
+          grep -E '^village +at .*SNOWFIELDS\|[^|]+\|village' shots/snow.log
+          if grep -Ei 'shader compile failed|program link failed|engine init failed|required .*failed to load|references missing texture' shots/{forest,snow}.log; then exit 1; fi
+          python3 - <<'PY'
+          from PIL import Image, ImageStat
+          from pathlib import Path
+          for name in ('trail','ferns','village'):
+              p=Path('shots',name+'.ppm'); im=Image.open(p).convert('RGB'); assert im.size==(1560,720) and sum(ImageStat.Stat(im).stddev)>10; im.save(p.with_suffix('.png'))
+          PY
+          rm shots/*.ppm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: views-${{ matrix.revision }}
+          path: shots/
+          retention-days: 7
+  phone:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render' && !contains(github.event.head_commit.message, '[views only]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build side-by-side phone preview from the same packs
+        run: |
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+          ./gradlew --no-daemon :app:assembleDebug -Pashfall.onlyAbi=arm64-v8a -Pashfall.vergePreview=true
+          apk=app/build/outputs/apk/debug/app-debug.apk; tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/apksigner" verify "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.ashfall.game.vergepreview'" "$RUNNER_TEMP/badging"
+          grep -Fx "application-label:'Ashfall Trailside Preview'" "$RUNNER_TEMP/badging"
+          unzip -tq "$apk" lib/arm64-v8a/libashfall.so
+          cp "$apk" Ashfall-Trailside-Preview.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: trailside-phone
+          path: Ashfall-Trailside-Preview.apk
+          compression-level: 0
+          retention-days: 7

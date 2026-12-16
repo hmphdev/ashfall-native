@@ -412,6 +412,37 @@ std::vector<const PakMesh*> MeshPak::family(const std::string& prefix) const {
     return out;
 }
 
+bool MeshPak::prepareTreeLods(const TexturePak& tex) {
+    treeParts.clear();
+    for (const char* family : {"af_pine_", "af_oak_", "fir_"}) {
+        const auto variants = this->family(family);
+        if (variants.empty()) return false;
+        for (const auto* full : variants) for (const char* suffix : {"", "mid_", "far_"}) {
+            const auto name = std::string(family) + suffix + full->name.substr(std::strlen(family));
+            const auto* src = find(name);
+            if (!src || src->idx.empty() || src->idx.size() % 3) return false;
+            auto& parts = treeParts[name];
+            std::unordered_map<std::string,uint32_t> lookup[2];
+            for (size_t i = 0; i < src->idx.size(); i += 3) {
+                const auto first = src->idx[i];
+                if (first >= src->verts.size() || src->verts[first].layer >= tex.layers.size()) return false;
+                const bool cut = tex.layers[src->verts[first].layer].cutout;
+                auto& out = cut ? parts.leaves : parts.bark;
+                for (size_t k = i; k < i + 3; ++k) {
+                    if (src->idx[k] >= src->verts.size()) return false;
+                    const Vertex& v = src->verts[src->idx[k]];
+                    if (v.layer >= tex.layers.size() || tex.layers[v.layer].cutout != cut) return false;
+                    auto hit = lookup[cut].emplace(std::string(reinterpret_cast<const char*>(&v), sizeof(v)), (uint32_t)out.verts.size());
+                    if (hit.second) out.verts.push_back(v);
+                    out.idx.push_back(hit.first->second);
+                }
+            }
+            if (parts.bark.idx.empty() || parts.leaves.idx.empty()) return false;
+        }
+    }
+    return true;
+}
+
 bool SkyData::load(const std::string& file) {
     AssetMap map;
     if (!map.open(file)) return false;

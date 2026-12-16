@@ -1,5 +1,6 @@
 #include "engine.h"
 #include "weapon_arm.h"
+#include "trail_study.h"
 
 #include <algorithm>
 #include <cmath>
@@ -155,8 +156,72 @@ bool Engine::loadAssets() {
     auto t0 = std::chrono::steady_clock::now();
     if (!textures_.load("textures.pak")) { ASH_LOGE("required textures.pak failed to load"); return false; }
     if (!textures_.append("tree_textures.pak")) { ASH_LOGE("required tree_textures.pak failed to load"); return false; }
+    if (!textures_.append("trail_textures.pak")) { ASH_LOGE("required trail_textures.pak failed to load"); return false; }
+    if (!textures_.append("pine_sprig.pak")) { ASH_LOGE("required pine_sprig.pak failed to load"); return false; }
+    if (!textures_.append("rock_forest_textures.pak")) { ASH_LOGE("required rock_forest_textures.pak failed to load"); return false; }
+    if (!textures_.append("forest_frond.pak") || !textures_.append("forest_floor.pak")) {
+        ASH_LOGE("required forest foliage textures failed to load"); return false;
+    }
     if (!meshes_.load("meshes.pak", textures_)) { ASH_LOGE("required meshes.pak failed to load"); return false; }
     if (!meshes_.load("tree_meshes.pak", textures_, true)) { ASH_LOGE("required tree_meshes.pak failed to load"); return false; }
+    if (!meshes_.load("rock_forest_meshes.pak", textures_, true)) { ASH_LOGE("required rock_forest_meshes.pak failed to load"); return false; }
+#ifdef ASH_TRAIL_LIGHT_STUDY
+    if (!textures_.append("oak_sprays.pak") || !meshes_.load("oak_crowns.pak", textures_, true)) {
+        ASH_LOGE("required study oak foliage failed to load"); return false;
+    }
+    if (!textures_.append("study_cover_tex.pak") || !textures_.append("study_tree_imp_tex.pak") ||
+        !meshes_.load("study_cover.pak", textures_, true) || !meshes_.load("study_tree_imp_mesh.pak", textures_, true)) {
+        ASH_LOGE("required study cover or impostors failed to load"); return false;
+    }
+    for (const char* family : {"study_tuft_", "study_tuft_mid_", "study_tuft_imp_", "study_fern_imp_",
+                               "imp_af_oak_", "imp_af_pine_", "imp_fir_"}) {
+        const std::string key = family;
+        const bool card = key.find("imp") != std::string::npos;
+        const int count = key == "imp_af_pine_" ? 1 : key.rfind("imp_",0)==0 ? 2 : 3;
+        for (int i=0;i<count;++i) {
+            const auto* mesh = meshes_.find(key+std::to_string(i));
+            if (!mesh || mesh->cutout!=card || (card && mesh->idx.size()!=12)) {
+                ASH_LOGE("missing or invalid study vegetation tier %s%d",family,i); return false;
+            }
+        }
+    }
+#ifdef ASH_WOODLAND_KIT
+    // The comparison harness disables only the new library; Android always loads it.
+#ifdef ASH_WORLDTEST
+    const bool useKit = std::getenv("ASH_COMPARE_NO_KIT") == nullptr;
+#else
+    constexpr bool useKit = true;
+#endif
+    if (useKit) {
+        if (!textures_.append("woodland_kit_tex.pak") || !meshes_.load("woodland_kit.pak",textures_,true)) {
+            ASH_LOGE("required authored woodland kit failed to load"); return false;
+        }
+        for(int id=0;id<9;++id) for(const char* tier:{"near_","mid_","imp_"}) {
+            const auto* mesh=meshes_.find(std::string("kit_")+tier+std::to_string(id));
+            if(!mesh || (tier[0]=='i' && (!mesh->cutout || mesh->idx.size()!=12))) {
+                ASH_LOGE("invalid authored woodland tier %s%d",tier,id); return false;
+            }
+        }
+    }
+#endif
+    if (!meshes_.load("pine_boughs.pak", textures_, true)) {
+        ASH_LOGE("required study pine foliage failed to load"); return false;
+    }
+    for (const char* tier : {"", "mid_", "far_"}) {
+        const auto* needles = meshes_.find(std::string("study_pine_") + tier + "0");
+        if (!needles || !needles->cutout) { ASH_LOGE("missing study pine tier %s", tier); return false; }
+    }
+    for (const char* tier : {"", "mid_", "far_"}) for (int i : {0, 1}) {
+        const auto* crown = meshes_.find(std::string("study_oak_") + tier + std::to_string(i));
+        if (!crown || !crown->cutout) { ASH_LOGE("missing study oak tier %s%d", tier, i); return false; }
+    }
+#endif
+    if (!meshes_.load("fir_lod.pak", textures_, true) || !meshes_.prepareTreeLods(textures_)) {
+        ASH_LOGE("required forest tree LODs missing or invalid"); return false;
+    }
+    if (!meshes_.load("forest_ferns.pak", textures_, true) || !meshes_.load("forest_grass.pak", textures_, true)) {
+        ASH_LOGE("required forest understory meshes failed to load"); return false;
+    }
     meshes_.load("regions.pak", textures_);  // Optional regional Blender-built houses and scenery.
     if (!meshes_.loadRigs("rig.json")) ASH_LOGE("rig.json missing or unreadable: tails stay still");
     // every sky some biome uses, in a fixed order
@@ -239,7 +304,7 @@ void Engine::worker() {
         g = gen();
         if (!g || job.gen != genId_.load()) continue;
         auto w = std::make_unique<World>();
-        w->build(*g, job.cx, job.cz, job.lod, textures_, meshes_);
+        w->build(*g, job.cx, job.cz, job.lod, textures_, meshes_, job.budget);
         std::lock_guard<std::mutex> lock(jobMutex_);
         done_.push_back({job, std::move(w)});
     }
@@ -339,28 +404,30 @@ void Engine::stream(bool all) {
             const float d = boxDist(cx, cz);
             if (arriving && d > kPlayableRadius) continue;
             const int64_t k = key(cx, cz);
+            const bool budget = quality_.load()==QUALITY_BALANCED && trailStudy::budgetArea(g->seed(),(cx+.5f)*kChunk,(cz+.5f)*kChunk,kChunk*.708f);
             auto it = chunks_.find(k);
             int lod = d < kFullLod ? World::CHUNK_FULL : d < kNearLod ? World::CHUNK_MID : World::CHUNK_FAR;
             if (it != chunks_.end()) {
                 const int have = it->second.w->detail;
                 if (have == World::CHUNK_FULL && d < kFullKeep) lod = World::CHUNK_FULL;
                 else if (have != World::CHUNK_FAR && lod == World::CHUNK_FAR && d < kNearKeep) lod = World::CHUNK_MID;
-                if (have == lod) {
+                if (have == lod && it->second.w->balancedBudget==budget) {
                     pending_.erase(k);  // cancel an unneeded LOD change if we moved back
                     continue;
                 }
             }
             auto p = pending_.find(k);
-            if (p != pending_.end() && p->second == lod) continue;
-            pending_[k] = lod;
-            want.push_back({cx, cz, lod, gid});
+            Job job{cx,cz,lod,gid,budget};
+            if (p != pending_.end() && p->second == job.requestKey()) continue;
+            pending_[k] = job.requestKey();
+            want.push_back(job);
         }
     // Take finished chunks: a few per frame (uploads cost a few ms each), all while loading.
     std::vector<std::pair<Job, std::unique_ptr<World>>> got;
     if (sync_) {
         for (const Job& j : want) {
             auto w = std::make_unique<World>();
-            w->build(*g, j.cx, j.cz, j.lod, textures_, meshes_);
+            w->build(*g, j.cx, j.cz, j.lod, textures_, meshes_, j.budget);
             got.push_back({j, std::move(w)});
         }
     }
@@ -368,7 +435,7 @@ void Engine::stream(bool all) {
         std::lock_guard<std::mutex> lock(jobMutex_);
         auto obsolete = [&](const Job& j) {
             auto p = pending_.find(key(j.cx, j.cz));
-            return j.gen != gid || p == pending_.end() || p->second != j.lod;
+            return j.gen != gid || p == pending_.end() || p->second != j.requestKey();
         };
         jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(), obsolete), jobs_.end());
         if (!sync_ && !want.empty()) {
@@ -388,7 +455,7 @@ void Engine::stream(bool all) {
         const int64_t k = key(job.cx, job.cz);
         if (job.gen != gid) continue;
         auto p = pending_.find(k);
-        if (p == pending_.end() || p->second != job.lod) continue;  // superseded
+        if (p == pending_.end() || p->second != job.requestKey()) continue;  // superseded
         pending_.erase(p);
         if (std::max(std::abs(job.cx - pcx), std::abs(job.cz - pcz)) > kRing + 1) continue;
         auto it = chunks_.find(k);
@@ -566,7 +633,7 @@ std::string Engine::frameStats() {
     char b3[200];
     std::snprintf(b3, sizeof b3, "\n    particle parts ms: smoke %.2f embers %.2f flies %.2f ash/snow %.2f rain %.2f shrines %.2f ambient %.2f",
                   partMs_[0], partMs_[1], partMs_[2], partMs_[3], partMs_[4], partMs_[5], partMs_[6]);
-    return std::string(buf) + b2 + b3;
+    return std::string(buf) + b2 + b3 + renderer_.budgetStats();
 }
 
 std::string Engine::info() {
@@ -586,9 +653,13 @@ std::string Engine::info() {
     std::snprintf(buf, sizeof buf, "render: %dx%d  quality level %d\nseed %u at %.0f, %.0f\nchunks: %zu (%zu near), %zu verts\nbiome: %s",
                   width_, height_, appliedQuality_, seed_.load(), player_.x, player_.z, chunks_.size(), near, verts,
                   dominant_ >= 0 ? biomes()[dominant_].id.c_str() : "-");
+    const auto& trees = renderer_.forestModels;
+    char treeLine[128];
+    std::snprintf(treeLine, sizeof treeLine, "\nresident pines/oaks/firs: full %u, mid %u, far %u",
+                  trees[0].load(), trees[1].load(), trees[2].load());
     std::string stats = frameStats();
     std::lock_guard<std::mutex> lock(infoMutex_);
-    return glInfo_ + "\n" + buf + scene + "\n" + stats;
+    return glInfo_ + "\n" + buf + scene + treeLine + "\n" + stats;
 }
 
 void Engine::onDrawFrame() {
@@ -1287,6 +1358,24 @@ void Engine::updateAtmosphere(float dt, bool snap) {
         a.skyScaleB *= skyDim;
     }
 
+    // An opt-in daylight study at one trail junction. Keep simulation time, moon,
+    // weather and camera intact; use only lighting inputs the renderer already has.
+    const float clearing = trailStudy::weight(g->seed(), camPos_.x, camPos_.z);
+    if (clearing > 0.f) {
+        const float w = clearing * smoothstep(.05f, .30f, a.sunElevation)
+                        * smoothstep(.3f, .8f, a.sunColor.x) * (1.f - smoothstep(0.f, .55f, wx_.rain));
+        a.sunAzimuth += 1.15f * w;  // graze the crowns from the left of the trail
+        a.sunElevation *= 1.f - .18f*w;
+        a.sunColor = a.sunColor * lerp({1,1,1}, {1.33f,1.19f,.99f}, w);
+        a.ambientSky *= 1.f - .24f*w;
+        a.ambientGround *= 1.f - .12f*w;
+        a.skySat *= 1.f - .46f*w;
+        // Keep the first ranks of pines legible. The warmer light carries the
+        // foreground; only the distant trees need to merge into the horizon.
+        a.hazeStart = lerpf(a.hazeStart, 30.f, w);
+        a.hazeEnd = lerpf(a.hazeEnd, 172.f, w);
+        a.fogTint = a.fogTint * lerp({1,1,1}, {1.13f,1.01f,.82f}, w);
+    }
     atmos_ = a;
 
     // ambient life follows the strongest biome
@@ -1340,6 +1429,7 @@ void Engine::updateGame(float dt) {
         const Vec3 c = camPos_;
         forNear(26.f, [&](const World& w) {
             for (const auto& cell : w.foliageCells) {
+                if (cell.treeGroup >= 0 && cell.treeTier != w.finestTreeTier()) continue;  // one canopy per group
                 const float cx = (cell.lo.x + cell.hi.x) * 0.5f, cz = (cell.lo.z + cell.hi.z) * 0.5f;
                 if (std::hypot(cx - c.x, cz - c.z) > 26.f) continue;
                 total += 1.f;
@@ -3010,6 +3100,7 @@ FrameParams Engine::frameParams() {
         return r;
     };
     FrameParams f;
+    f.forestBudget=quality_.load()==QUALITY_BALANCED && trailStudy::budgetArea(seed_.load(),camPos_.x,camPos_.z);
     float aspect = (float)width_ / height_;
     float fov = (aspect < 0.9f ? 84.f : (aspect > 1.7f ? 62.f : 70.f)) + 5.f * sprintK_;
     f.proj = perspective(fov * PI / 180.f, aspect, 0.05f, 400.f);

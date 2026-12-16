@@ -36,7 +36,29 @@ class MainActivity : ComponentActivity() {
             prefs.surfaceSamples = prefs.quality.msaaSamples
         // the world: the saved one (seed and where you stood), or a brand new one
         val saves = SaveStore(this)
-        val save = saves.load() ?: SaveState.newWorld().also { saves.save(it) }
+        val save = saves.load() ?: when (packageName) {
+            // The side-by-side art previews start at the trees used for the paired captures.
+            "com.ashfall.game.trailpreview" -> SaveState(seed = 12345, x = -8056.481f, z = -3331.590f, yaw = -1.3122f, clock = 12f)
+            "com.ashfall.game.pinepreview" -> SaveState(seed = 12345, x = -8057.0f, z = -3332.0f, yaw = -2.75f, clock = 12f)
+            "com.ashfall.game.rockpreview" -> SaveState(seed = 12345, x = -8062.4f, z = -3329.2f, yaw = 3.08f, clock = 12f)
+            "com.ashfall.game.grasspreview", "com.ashfall.game.vergepreview" -> {
+                prefs.graphics = Quality.BALANCED.settings
+                prefs.weather = Weather.CLEAR
+                SaveState(seed = 12345, x = -8056.481f, z = -3331.590f, yaw = -1.3122f, clock = 12f)
+            }
+            "com.ashfall.game.understorypreview" -> {
+                prefs.graphics = Quality.BALANCED.settings
+                prefs.weather = Weather.CLEAR
+                SaveState(seed = 12345, x = -8071f, z = -3324f, yaw = -1.5707963f, clock = 12f)
+            }
+            "com.ashfall.game.treelodpreview" -> {
+                // No phone yaw was reported. Start a fresh save facing the first A/B heading (north).
+                prefs.graphics = Quality.BALANCED.settings
+                prefs.weather = Weather.CLEAR
+                SaveState(seed = 12345, x = -8071f, z = -3324f, yaw = 0f, clock = 12f)
+            }
+            else -> SaveState.newWorld()
+        }.also { saves.save(it) }
         NativeEngine.setSeed(save.seed)
         NativeEngine.setWorldTime(save.clock)
         if (save.hasPose && savedInstanceState == null) NativeEngine.restorePose(save.x, save.z, save.yaw)

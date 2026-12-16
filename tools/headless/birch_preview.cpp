@@ -56,21 +56,23 @@ int main(int argc, char** argv) {
     TexturePak textures;
     MeshPak pack;
     std::vector<SkyData> sky(1);
-    const Biome& plains = biomes().at(biomeIndex("plains"));
+    const bool kit = stem == "woodland_kit";
+    const Biome& plains = biomes().at(biomeIndex(kit ? "forest" : "plains"));
     AssetSource::setDirectory(argv[1]);
     if (!textures.load("textures.pak") || !sky[0].load("sky_" + plains.sky + ".sky"))
         return fail("stock textures or sky missing");
     AssetSource::setDirectory(argv[2]);
-    if (!pack.load(stem + ".pak", textures)) return fail("tree pack missing");
+    if (kit && !textures.append("woodland_kit_tex.pak")) return fail("kit atlas missing");
+    if (!pack.load(stem + ".pak", textures)) return fail("asset pack missing");
 
     World stage;
     struct Tree { const char* variant; float x; };
-    for (const auto& tree : {Tree{"fork", 4.85f}, Tree{"spire", -0.4f}, Tree{"clump", -4.30f}}) {
+    if (!kit) for (const auto& tree : {Tree{"fork", 4.85f}, Tree{"spire", -0.4f}, Tree{"clump", -4.30f}}) {
         const auto* mesh = pack.find(stem + "_" + tree.variant);
         if (!mesh || mesh->idx.empty() || mesh->cutout) return fail("expected an opaque birch mesh");
         appendMesh(stage.opaque, *mesh, Mat4::translation({tree.x, 0, 0}) * Mat4::rotY(PI));
     }
-    const int grass = textures.find(plains.groundA);
+    const int grass = textures.find(kit ? "flat" : plains.groundA);
     if (grass < 0) return fail("stock terrain layer missing");
     for (int& layer : stage.terrainLayers) layer = grass;
     for (float& tile : stage.terrainTile) tile = plains.tileA;
@@ -82,7 +84,7 @@ int main(int argc, char** argv) {
     turf.layer = grass;
     turf.metalness = 1.f;  // terrain stores the first splat weight in this byte
     turf.roughness = 0.f;
-    ground.col.assign(4, plains.tintA);
+    ground.col.assign(4, kit ? Vec3{.46f,.45f,.41f} : plains.tintA);
     stage.terrain.add(ground, Mat4::identity(), turf);
     stage.lo = {-220, -1, -220}; stage.hi = {220, 12, 220};
     World::sortCells(stage.opaque, stage.opaqueCells, World::kCell);
@@ -129,9 +131,26 @@ int main(int argc, char** argv) {
     frame.time = 2.5f;
     const Vec3 eye{-2.1f, 4.6f, -18.3f}, target{0.55f, 4.5f, 0};
     const Vec3 closeEye{7.6f, 4.15f, -8.0f}, closeTarget{4.85f, 4.5f, 0};
-    const bool ok = capture(renderer, frame, out + "/birch_native.ppm", eye, target, 38.f)
-        && capture(renderer, frame, out + "/birch_native_detail.ppm", closeEye, closeTarget, 39.f)
-        && capture(renderer, frame, out + "/birch_native_unlit.ppm", eye, target, 38.f, DBG_FLAT_SHADING);
+    bool ok=true;
+    if(kit) {
+        for(int i=0;i<9 && ok;++i) {
+            renderer.removeChunk(stage); stage.opaque={}; stage.foliage={};
+            const auto* mesh=pack.find("kit_near_"+std::to_string(i)); if(!mesh) return fail("missing specimen");
+            auto& dst=(i==3 || i==4 || i==5 || i==8)?stage.foliage:stage.opaque;
+            appendMesh(dst,*mesh,Mat4::identity());
+            World::sortCells(stage.opaque,stage.opaqueCells,16);World::sortCells(stage.foliage,stage.foliageCells,16);
+            renderer.addChunk(stage); renderer.invalidateShadows();
+            Vec3 target=(mesh->lo+mesh->hi)*.5f, extent=mesh->hi-mesh->lo;
+            float reach=std::max({extent.x,extent.y*1.48f,extent.z*.75f});
+            Vec3 dir=normalize(Vec3{-.69f,.67f,1.24f});  // display side (+Blender Y); exposes the chipped face and open log mouth
+            ok=capture(renderer,frame,out+"/specimen-"+std::to_string(i)+".ppm",target+dir*(reach*1.86f),target,29.f)
+              && capture(renderer,frame,out+"/reverse-"+std::to_string(i)+".ppm",target+Vec3{.65f,.47f,-1.14f}*(reach*1.32f),target,29.f);
+        }
+    } else {
+        ok = capture(renderer, frame, out + "/birch_native.ppm", eye, target, 38.f)
+          && capture(renderer, frame, out + "/birch_native_detail.ppm", closeEye, closeTarget, 39.f)
+          && capture(renderer, frame, out + "/birch_native_unlit.ppm", eye, target, 38.f, DBG_FLAT_SHADING);
+    }
     renderer.clearChunks();
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(display, context);

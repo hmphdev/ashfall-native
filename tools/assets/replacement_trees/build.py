@@ -100,6 +100,10 @@ def mesh_records():
             if (len(local) != len(set(local)) or not set(local) <= allowed or
                     not len(local) or np.any(mesh["verts"]["layer"] >= len(local))):
                 raise ValueError(f"{kind} LOD{lod}: invalid source layer table")
+            # The tree geometry and UVs are unchanged. Only these pine exports use
+            # the new atlas; firs/redwoods in the base mesh pack keep their own look.
+            if kind == "pine_a":
+                local = ["pine_sprig" if name == "anime_pine_clump" else name for name in local]
             for name in local:
                 if name not in names:
                     names.append(name)

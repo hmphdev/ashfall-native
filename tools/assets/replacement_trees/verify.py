@@ -22,7 +22,7 @@ CUTOUT_TRIANGLES = {"oak_a": (2880, 768, 640), "oak_b": (2160, 576, 480),
 NAMES = {"oak_a": ("af_oak_0", "af_oak_mid_0", "af_oak_far_0"),
          "oak_b": ("af_oak_1", "af_oak_mid_1", "af_oak_far_1"),
          "pine_a": ("af_pine_0", "af_pine_mid_0", "af_pine_far_0")}
-LAYER_NAMES = ["bark_oak_surplus", "anime_leaf_clump", "bark_pine", "anime_pine_clump"]
+LAYER_NAMES = ["bark_oak_surplus", "anime_leaf_clump", "bark_pine", "pine_sprig"]
 
 
 def require(condition, message):
@@ -66,6 +66,11 @@ def check_meshes(out_dir, base, supplemental):
     require(names == LAYER_NAMES and len(names) == len(set(names)), "invalid mesh layer table")
     available = {e["name"]: bool(e["flags"] & 1) for e in base["entries"]}
     available.update({e["name"]: bool(e["flags"] & 1) for e in supplemental["entries"]})
+    sprig = read_texture_header(build.REPO / "app/src/main/assets/pine_sprig.pak")
+    require((sprig["size"], sprig["levels"]) == (512, 10) and len(sprig["entries"]) == 1, "sprig format")
+    pine = sprig["entries"][0]
+    require(pine["name"] == "pine_sprig" and (pine["flags"] & 1), "missing pine cutout")
+    available[pine["name"]] = True
     require(set(names) <= available.keys(), "unresolved texture names")
     meshes = pak["meshes"]
     actual_names = [m["name"] for m in meshes]
@@ -94,7 +99,8 @@ def check_meshes(out_dir, base, supplemental):
             require(src["idx"].tobytes() == idx.tobytes(), f"{label}: index bytes changed")
             expected = src["verts"].copy()
             require(np.all(expected["layer"] < len(source["names"])), f"{label}: bad source layer")
-            remap = np.array([names.index(n) for n in source["names"]], dtype=np.uint8)
+            remap = np.array([names.index("pine_sprig" if kind == "pine_a" and n == "anime_pine_clump" else n)
+                              for n in source["names"]], dtype=np.uint8)
             expected["layer"] = remap[expected["layer"]]
             require(expected.tobytes() == verts.tobytes(), f"{label}: vertex bytes differ after layer remap")
             triangle_layers = verts["layer"][idx.reshape(-1, 3)]

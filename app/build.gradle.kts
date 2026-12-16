@@ -10,7 +10,27 @@ android {
     ndkVersion = "27.2.12479018"
 
     defaultConfig {
-        applicationId = "com.ashfall.game"
+        // An opt-in, side-by-side art review APK. Never overwrite the player's main install/save.
+        val trailPreview = providers.gradleProperty("ashfall.trailPreview").orNull == "true"
+        val pinePreview = providers.gradleProperty("ashfall.pinePreview").orNull == "true"
+        val rockPreview = providers.gradleProperty("ashfall.rockPreview").orNull == "true"
+        val treeLodPreview = providers.gradleProperty("ashfall.treeLodPreview").orNull == "true"
+        val understoryPreview = providers.gradleProperty("ashfall.understoryPreview").orNull == "true"
+        val vergePreview = providers.gradleProperty("ashfall.vergePreview").orNull == "true"
+        val grassPreview = providers.gradleProperty("ashfall.grassPreview").orNull == "true"
+        require(listOf(trailPreview, pinePreview, rockPreview, treeLodPreview, understoryPreview, vergePreview, grassPreview).count { it } <= 1) { "Select only one art preview" }
+        val (idSuffix, label) = when {
+            grassPreview -> ".grasspreview" to "Ashfall Fine Grass"
+            vergePreview -> ".vergepreview" to "Ashfall Trailside Preview"
+            understoryPreview -> ".understorypreview" to "Ashfall Foliage Preview"
+            treeLodPreview -> ".treelodpreview" to "Ashfall Tree LOD Preview"
+            rockPreview -> ".rockpreview" to "Ashfall Rock Preview"
+            pinePreview -> ".pinepreview" to "Ashfall Pine Preview"
+            trailPreview -> ".trailpreview" to "Ashfall Trail Preview"
+            else -> "" to "@string/app_name"
+        }
+        applicationId = "com.ashfall.game$idSuffix"
+        manifestPlaceholders["ashfallLabel"] = label
         minSdk = 26          // GLES 3.0 + AAudio-era devices; covers every SD6xx phone
         targetSdk = 35
         versionCode = 1
