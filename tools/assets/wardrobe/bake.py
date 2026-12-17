@@ -63,6 +63,69 @@ def blade(name, stations, n=8, flow=1):
     loft(name,rings,lambda i,j,t,u:.76+.22*sin(pi*t)**.55+.03*sin(TAU*u),flow)
 
 
+def mara_fringe():
+    # One turned-under curtain, not a comb of overlapping cones. Its lower edge
+    # follows the lids in a shallow S and drops again beside the open temple.
+    def curtain(u,t):
+        end=-1.19+2.48*u
+        theta=end*(.63+.37*t)+.17*(1-t)-.19*sin(pi*t)+.053*sin(2*pi*t+.8*u)*t
+        edge=(1.454-.012*exp(-((u-.40)/.13)**2)+.020*exp(-((u-.73)/.20)**2)
+              -.028*exp(-((u-.99)/.09)**2)+.0028*sin(8*pi*u+.8))
+        b=.44+(np.arccos((edge-1.485)/.130)-.44)*t
+        # Soft grouping in the volume and normals rather than a slit at each lock.
+        ridge=(.0028*cos(11*pi*u+.6)+.0012*cos(17*pi*u))*sin(pi*t*.89)**.65
+        return np.array([(.113+ridge)*sin(b)*sin(theta),1.485+.130*cos(b),
+                         -.026+(.124+ridge)*sin(b)*cos(theta)]),theta
+    us=np.linspace(0,1,47); rings=[]
+    for t in np.linspace(0,1,13):
+        outer=[]; inner=[]
+        for u in us:
+            p,a=curtain(u,t); outer.append(p)
+            inner.append(p-np.array([.004*sin(a),-.001,.004*cos(a)]))
+        rings.append(outer+inner[::-1])
+    loft('head_hair_curtain',rings,lambda i,j,t,u:.94+.045*sin(pi*t)**.6,4)
+    # Pairs of pencil-fine tips peel off the shared mass. Give each a different
+    # crossing and curl; the three temple wisps fill the high corner, not the eye.
+    for k,(end,sweep,drop,width) in enumerate([(.09,.09,.011,.007),(.28,.12,.012,.008),
+            (.39,.07,.009,.005),(.50,-.10,.014,.007),(.63,-.14,.008,.006),
+            (.74,-.09,.006,.005),(.84,-.14,.007,.006),(.94,-.11,.016,.005)]):
+        rows=[]
+        for t in np.linspace(0,1,11):
+            u=end+sweep*(1-t)-.032*sin(2*pi*t+.4*k)*sin(pi*t)
+            p,a=curtain(u,.36+.64*t)
+            h=t*t*(3-2*t); p+=np.array([sin(a)*.001*h,-drop*t**2,cos(a)*.002*h])
+            w=width*(.40+.60*sin(pi*t)**.8)*(1-.93*t**2)
+            rows.append((*p,w,.52*w,a+.15*t))
+        blade('head_hair_lock%02d'%(30+k),rows)
+    # Nested cheek ribbons: wrap the ear, then kick a thin tip back towards the chin.
+    for s in (-1,1):
+        for k in (0,1):
+            rows=[]
+            for t in np.linspace(0,1,11):
+                bow=sin(pi*t)
+                x=s*(.062+.027*t+.028*bow+.012*k)
+                y=1.569-(.21+.045*k+.012*s)*t
+                z=.062-.037*k+.013*bow+.011*t
+                width=(.018+.004*k)*(.22+.85*sin(pi*t)**.7)*(1-.8*t**4)
+                rows.append((x,y,z,width,.50*width,s*(.65+.34*bow)))
+            blade('head_hair_lock%02d'%(40+(s+1)+k),rows)
+    # High side pony behind the open temple; the tie is narrow and the fall
+    # splits at shoulder height. Keep it head-rigid like the former chignon.
+    for k in range(4):
+        a=k*TAU/4; rows=[]
+        for t in np.linspace(0,1,12):
+            bow=sin(pi*t)
+            x=.068+.080*t+.039*sin(1.5*pi*t)+.014*cos(a)*bow+.038*t**4
+            y=1.558-(.275+.014*sin(a+.6))*t+.026*sin(2*pi*t)*(1-t)
+            z=-.088-.061*bow-.016*t+.018*sin(a)*bow
+            w=(.014+.024*sin(pi*t)**.65)*(1-.93*t**4)
+            rows.append((x,y,z,w,.68*w,a+.46*t))
+        blade('head_hair_lock%02d'%(44+k),rows)
+    # Honey brass keeper seats at the gather, not above the visible crown.
+    loft('head_brass_keeper',[oval(.077,y,-.098,r,r*.82,12) for y,r in
+         [(1.537,.022),(1.539,.027),(1.551,.025),(1.553,.021)]])
+
+
 def hair(style):
     seed = style=='hobb'
     cx,cy,cz=0,1.455 if seed else 1.485,.004 if seed else -.026
@@ -86,6 +149,8 @@ def hair(style):
     count={'hobb':16,'mara':14,'rook':15}[style]
     for k in range(count):
         a=(k+.17)*TAU/count; front=max(0,cos(a)); side=abs(sin(a)); back=max(0,-cos(a))
+        if style=='mara' and cos(a)>-.25:
+            continue  # the hand-parted fringe and cheek ribbons replace these radial bangs
         sweep={'hobb':.46+.17*sin(k*2),'mara':.85,'rook':.70}[style]
         end=hem(a)+.08+.16*sin(3.7*k)
         if style=='rook':end+=.19*front*sin(a)
@@ -122,14 +187,7 @@ def hair(style):
                   (.095,1.513,.039,.014,.006),(.113,1.492,.05,.021,.009),(.12,1.467,.053,.016,.007),
                   (.128,1.446,.054,.009,.005),(.137,1.437,.043,.0014,.0018)]])
     if style=='mara':
-        # Pleated chignon: pinched root, twisting ribs and an inset brass keeper.
-        rings=[]
-        for t,rad in [(0,.12),(.12,.68),(.32,.96),(.56,1),(.78,.85),(.94,.45),(1,.09)]:
-            rings.append(oval(.022,1.409+.118*t,-.143-.012*sin(t*pi),.083*rad,.065*rad,32,
-                              dr=lambda a:1+.085*cos(7*a-4*t)))
-        loft('head_hair_chignon',rings,lambda i,j,t,u:.84+.14*(.5+.5*cos(7*TAU*u-4*t)),4)
-        blade('head_brass_pin',[(-.051,1.428,-.155,.004,.003,0),(.087,1.478,-.156,.005,.004,0),
-                                (.101,1.482,-.156,.009,.005,0),(.107,1.489,-.156,.003,.002,0)])
+        mara_fringe()
     if style=='rook':
         # Gather the rear sections into a tapered, off-centre fall.
         blade('head_hair_fall',[(.02,1.459,-.13,.029,.025,0),(.034,1.415,-.156,.041,.028,-.22),

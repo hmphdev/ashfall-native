@@ -12,18 +12,16 @@ from pathlib import Path
 
 import numpy as np
 
-from anime import RECIPES
 from build_assets import CHARACTER_TRIS
 from merge_pak import read_mesh_pak, read_texture_header
 
 
-def check(base, result):
+def check(base, result, limits=None):
     report = json.loads((result / 'character-budget.json').read_text())
     recipes = report['triangles']
     records = {}
     suffixes = ('', '_lod1', '_lod2')
     actor_meshes = {name + suffix for name in recipes for suffix in suffixes}
-    cast = {name + suffix for name in RECIPES for suffix in suffixes}
     for directory in (base, result):
         pak = read_mesh_pak(directory / 'meshes.pak')
         # Hash non-character payloads so the large original arrays can be released.
@@ -36,8 +34,7 @@ def check(base, result):
                 used.update(pak['names'][s] for s in np.unique(v['layer']))
                 actors[n] = (len(i) // 3, v.nbytes + i.nbytes)
             else:
-                if n not in cast:
-                    world_layers.update(pak['names'][s] for s in np.unique(v['layer']))
+                world_layers.update(pak['names'][s] for s in np.unique(v['layer']))
                 h = hashlib.sha256(v)
                 for arr in (i, r['lo'], r['hi']):
                     h.update(arr)
@@ -66,8 +63,9 @@ def check(base, result):
         assert counts == expected and all(t <= cap for t, cap in zip(counts, CHARACTER_TRIS)), (n, counts)
     for p, size in report['pack_bytes'].items():
         assert (result / p).stat().st_size == size
-        if size > (base / p).stat().st_size:
-            raise ValueError(f'{p} grew past its shipped footprint ({size:,} bytes)')
+        limit = (base / p).stat().st_size if limits is None else limits[p]
+        if size > limit:
+            raise ValueError(f'{p}: {size:,} bytes exceeds the {limit:,}-byte budget')
     print(f'{len(recipes)} characters; {len(b[1])} unrelated meshes unchanged. '
           f'Largest character VBO + IBO: {max(size for _, size in b[0].values()):,} bytes.')
     print('All actor VBO + IBO bytes (all three LODs):',
@@ -79,5 +77,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base', type=Path)
     parser.add_argument('result', type=Path)
+    parser.add_argument('--budget-from', type=Path, help='existing report containing the original baseline_bytes ceiling')
     args = parser.parse_args()
-    check(args.base, args.result)
+    limits = json.loads(args.budget_from.read_text())['baseline_bytes'] if args.budget_from else None
+    check(args.base, args.result, limits)

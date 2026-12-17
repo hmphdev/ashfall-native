@@ -133,11 +133,17 @@ def build_characters(out, names):
         tris[name] = [m.tris() for m in levels]
         rigs.update((m.name, rig.entry(m)) for m in levels)
     merge_pak.merge_meshes(src / 'meshes.pak', out / 'meshes.pak', meshes)
-    # These neutral atlases also clothe non-cast meshes (e.g. first-person arms).
-    # Keep their installed compressed bytes, even if a different ETC encoder or
-    # Pillow version would resample the same neutral image slightly differently.
-    for shared in ('anime_t0', 'anime_white'):
-        textures.pop(shared, None)
+    # Leave compressed layers used by untouched meshes alone. This matters for
+    # a one-actor study: two ETC encoder versions can encode the same neutral
+    # VRM atlas differently. Shared paint changes require rebuilding its users.
+    import numpy as np
+    replacing = {m.name for m in meshes}
+    source = merge_pak.read_mesh_pak(src / 'meshes.pak')
+    for record in source['meshes']:
+        if record['name'] not in replacing:
+            for index in np.unique(record['verts']['layer']):
+                textures.pop(source['names'][index], None)
+    del source, record
     merge_pak.merge_textures(src / 'textures.pak', out / 'textures.pak', textures.values())
     (out / 'rig.json').write_text(json.dumps(rigs, separators=(',', ':')))
     sizes = {p: (out / p).stat().st_size for p in ('textures.pak', 'meshes.pak')}

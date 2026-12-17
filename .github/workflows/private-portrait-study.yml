@@ -1,0 +1,61 @@
+name: Native Mara portrait study
+on:
+  push:
+    branches: [private/mara-portrait-study]
+permissions:
+  contents: write
+jobs:
+  portrait:
+    if: github.repository == 'hmphdev/ashfall-house-render' && github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri libopengl0
+          pip install numpy scipy pillow trimesh pymeshlab etcpak
+      - name: Build the new face against the previous art pass
+        run: |
+          a=app/src/main/assets
+          gh release download character-pack-49971940270 -p '*.pak' -p rig.json -D "$a" --clobber
+          cache=tools/assets/.cache/vrm; mkdir -p "$cache"
+          url=https://raw.githubusercontent.com/vrm-c/vrm-specification/94e82dd346fa6cf0337c4421728640e5252dd38e/samples/VRM1_Constraint_Twist_Sample/vrm/VRM1_Constraint_Twist_Sample.vrm
+          curl --retry 3 -fsSL "$url" -o "$cache/VRM1_Constraint_Twist_Sample.vrm"
+          (cd "$cache" && echo '12c2b97e95e700783a6a550dc0eee2d7880aeedccef9ae67bc4c5a2f0f2631a2  VRM1_Constraint_Twist_Sample.vrm' | sha256sum -c -)
+          python -u tools/assets/build_assets.py --characters candidate --names mara
+          python tools/verify_rig.py --assets candidate
+          python tools/assets/check_character_packs.py "$a" candidate --budget-from art/reference/character-atelier/pack-budget.json
+          cp "$a"/sky_*.sky candidate/
+      - name: Same camera and plains lighting, both revisions
+        run: |
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+          cmake --build build/view --target birch_preview -j3
+          mkdir -p shots/{before,after}
+          build/view/birch_preview app/src/main/assets app/src/main/assets mara_portrait shots/before
+          build/view/birch_preview candidate candidate mara_portrait shots/after
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          for d in ('before','after'):
+              for v in ('face','three-quarter','reverse','daylight'):
+                  p = Path(f'shots/{d}/native-mara-{v}.ppm'); Image.open(p).save(p.with_suffix('.png')); p.unlink()
+          PY
+          for spec in 'app/src/main/assets before' 'candidate after'; do
+            read -r dir name <<< "$spec"; (cd "$dir" && sha256sum meshes.pak textures.pak rig.json) > shots/"$name"/inputs.sha256
+          done
+          (cd shots && zip -qr ../portraits.zip .)
+          gh release create --draft --target "$GITHUB_SHA" "portrait-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" portraits.zip candidate/{meshes.pak,textures.pak,rig.json,character-budget.json} --title 'Mara native portrait study' --notes "Fixed views; source $GITHUB_SHA, baseline ba59adc."

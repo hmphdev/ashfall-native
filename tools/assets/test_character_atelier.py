@@ -47,6 +47,24 @@ class AtelierTests(unittest.TestCase):
         self.assertGreater(normal[1], 2 * normal[0])
         self.assertGreater(slit[4], 2 * normal[4])
 
+    def test_mara_portrait_eyes(self):
+        # The registration warp acts on the expressed face, not the eyeballs
+        # alone. Surface points shared by skin and whites must stay coincident.
+        from PIL import Image
+        eye = np.array([[-.042, 1.443, .060], [.042, 1.443, .060]])
+        a, b = eye.copy(), eye.copy()
+        anime._mara_face({'mat': 'Face_00_SKIN'}, a)
+        anime._mara_face({'mat': 'EyeWhite_00_EYE'}, b)
+        np.testing.assert_allclose(a, b)
+        self.assertAlmostEqual(a[1, 0]-a[0, 0], .074)
+        # Both moving painted glints must survive the 512px atlas. Check them
+        # against the centre pupil rather than assuming white on a dark eye.
+        img = np.asarray(anime._mara_iris(Image.new('RGB', (512, 512)), anime.RECIPES['mara']['eyes']))
+        def sample(x, y):
+            return img[int(512*(.5095+.246*y)), int(512*(.74815+.1085*x))].mean()
+        self.assertGreater(sample(-.26, -.24), sample(0, 0)+100)
+        self.assertGreater(sample(.43, .30), sample(0, 0)+100)
+
     def test_baked_mesh_layout(self):
         for name in ('mara', 'hobb', 'rook'):
             with self.subTest(name=name), np.load(Path(__file__).with_name('wardrobe') / (name+'.npz')) as data:

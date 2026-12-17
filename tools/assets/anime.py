@@ -213,12 +213,14 @@ class Vrm:
                         moved.add(k)
         return G
 
-    def skin(self, pr, G, morph):
+    def skin(self, pr, G, morph, bind_shape=None):
         P = pr["pos"].copy()
         for name, w in morph.items():
             t = pr["targets"].get(name)
             if t is not None:
                 P += t * w
+        if bind_shape is not None:
+            bind_shape(pr, P)  # fit the expressed surface, before any head rotation
         mats = np.stack([G[j] @ pr["ibm"][k] for k, j in enumerate(pr["skin_joints"])])
         W = pr["weights"] / np.maximum(pr["weights"].sum(1, keepdims=True), 1e-8)
         M = np.einsum("vk,vkij->vij", W, mats[pr["joints"]])
@@ -273,6 +275,62 @@ def splatter(img, amount, seed, region=(0, 0, 1, 1)):
     return Image.fromarray((np.clip(a * (1 - k) + blood * k, 0, 1) * 255).astype(np.uint8))
 
 
+def _mara_face(pr, p):
+    """One continuous warp across the skin, socket rim, whites and iris (metres, +Z front).
+    Measure on the expressed face so that coincident closed lids stay coincident."""
+    x, y, z = p.T.copy()
+    ax, side = abs(x), np.sign(x)
+    def ramp(t):
+        t = np.clip(t, 0, 1)
+        return t*t*(3 - 2*t)
+
+    # The visible eye is centred 42 mm off axis. Translate the complete orbit inward
+    # by 5 mm; do not shrink the iris alone and leave the whites far apart.
+    orbit = (ramp((ax - .004)/.016) * ramp((.092 - ax)/.019) *
+             ramp((y - 1.394)/.028) * ramp((1.513 - y)/.030) * ramp((z - .006)/.028))
+    p[:, 0] -= side * .005 * orbit
+    p[:, 1] += orbit * (-.30*(y - 1.443) + .14*(ax - .042))
+    if pr["mat"].startswith("FaceBrow"):
+        p[:, 1] -= .0028 * orbit
+        p[:, 2] += .0017 * orbit  # keep the lowered inner arc above the forehead
+    elif pr["mat"].startswith("FaceEyeline"):
+        u, v = pr["uv"].T
+        u = .5 + abs(u - .5)  # same stroke on the mirrored UV island
+        # v=.30–.44: the upper ribbon, not the pale crease above it. Lift only its
+        # top edge. Pull the existing outer tip to a point, not the whole eye corner.
+        upper = ramp((v - .23)/.055) * ramp((.438 - v)/.08)
+        tip = np.exp(-((u - .885)/.019)**2 - ((v - .386)/.019)**2)
+        p[:, 0] += side * .0055 * tip
+        p[:, 1] += .0019 * upper * ramp((u - .55)/.15) + .0065 * tip
+        p[:, 2] += .0008 * upper
+    # Trim the lower cheek into the chin; fade out above the mouth and behind the jaw.
+    lower = ramp((1.421 - y)/.039) * ramp((z + .019)/.047)
+    p[:, 0] -= .075 * x * lower
+    p[:, 1] -= .0023 * lower * np.exp(-(x/.027)**2)
+
+
+def _mara_iris(base, colors):
+    """Both VRoid irises use the right oval. Mirror one UV island at emit time so
+    the upper key and small reflected glint are on the same screen side in both eyes."""
+    W, H = base.size
+    yy, xx = np.ogrid[:H, :W]
+    x = ((xx + .5)/W - .74815)/.1085
+    y = ((yy + .5)/H - .5095)/.246
+    top, bottom = (np.asarray(hex2(c)) for c in colors)
+    col = _iris_paint(x, y, top, bottom, "round")
+    # These are sharp shapes on the moving iris itself, not subpixel, coplanar quads
+    # with black atlas padding. The key is ~24 texels across in the packed 512 layer.
+    for cx, cy, rx, ry, rgb in ((-.26, -.24, .22, .17, (.999, .965, .93)),
+                                (.43, .30, .105, .095, (1., .84, .83))):
+        d = np.hypot((x-cx)/rx, (y-cy)/ry)
+        alpha = np.clip((1.05-d)*12, 0, 1)[..., None]
+        col = col*(1-alpha) + np.array(rgb)*alpha
+    img = (np.clip(col, 0, 1)*255 + .5).astype(np.uint8)
+    # Repeat, do not reflect: left-eye UVs are reflected when copying the geometry.
+    img[:, :W//2] = img[:, W//2:]
+    return Image.fromarray(img)
+
+
 def _iris_paint(x, y, top, bottom, style):
     """Paint in unit-oval coordinates. Catchlights belong to the moving highlight meshes."""
     r = np.hypot(x, y)
@@ -306,7 +364,7 @@ def draw_iris(base, colors, style):
     return Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8))
 
 
-def face_texture(base, skin, blush=0.0, freckles=False, scar=False, blood=0.0, seed=0, paint=None):
+def face_texture(base, skin, blush=0.0, freckles=False, scar=False, blood=0.0, seed=0, paint=None, porcelain=False):
     img = tint(base, skin).convert("RGBA")
     W, H = img.size
     rng = np.random.default_rng(seed)
@@ -319,6 +377,15 @@ def face_texture(base, skin, blush=0.0, freckles=False, scar=False, blood=0.0, s
     glaze = Image.new('RGBA', img.size, (161, 76, 72, 0))
     glaze.putalpha(Image.fromarray((lip * 65).astype(np.uint8)))
     img = Image.alpha_composite(img, glaze)
+    if porcelain:
+        # Two soft planes of rose across the infraorbital shelf; leave a narrow
+        # light strip down the bridge. This is pigment, not a painted sun shadow.
+        u, v = xx/W - .5, yy/H
+        under_eye = np.exp(-((np.abs(u)-.152)/.076)**2 - ((v-.595)/.034)**2)
+        nose = np.exp(-(u/.029)**2 - ((v-.66)/.018)**2)
+        warmth = Image.new('RGBA', img.size, (208, 119, 127, 0))
+        warmth.putalpha(Image.fromarray((36*under_eye + 35*nose).clip(0, 255).astype('uint8')))
+        img = Image.alpha_composite(img, warmth)
     # The VRoid cheekbones sit below the eyes at v=.63 (not the iris line at .53).
     if blush:
         cheek = np.exp(-((np.abs(xx / W - 0.50) - 0.17) / 0.065)**2 - ((yy / H - 0.633) / 0.023)**2)
@@ -949,6 +1016,10 @@ class Generator:
                ("rightLowerArm", _rot([0, 1, 0], 18 + r.get("elbow", 0))),
                ("spine", _rot([1, 0, 0], r.get("lean", 0))),
                ("head", _rot([1, 0, 0], r.get("tilt", 0)) @ _rot([0, 1, 0], r.get("turn", 0)) @ np.diag([hs, hs, hs, 1]))]
+        if r.get('head_roll'):
+            # The slight ear-to-shoulder cant is part of the expression, not a tilted review camera.
+            bone, xf = ops[-1]
+            ops[-1] = (bone, _rot([0, 0, 1], r['head_roll']) @ xf)
         # optional extra rotations applied first, in the base's T-pose (the viewmodel curls fingers this way)
         ops = [(b, _rot(axis, deg)) for b, axis, deg in r.get("pre_ops", ())] + ops
         G = v.pose(ops)
@@ -960,7 +1031,8 @@ class Generator:
         im = v.images
         T[0] = tint(im[0], r["skin"])
         T[9] = face_texture(im[9], r["skin"], **r.get("face", {}))
-        T[8] = draw_iris(im[8], r["eyes"], r.get("iris", "round"))
+        mara_face = r.get('face_study') == 'copper'  # also fit recipe copies (LOD/rig regression builds)
+        T[8] = _mara_iris(im[8], r["eyes"]) if mara_face else draw_iris(im[8], r["eyes"], r.get("iris", "round"))
         T[13] = tint(im[13], r["brow"])
         T[15] = tint(im[15], r["hair"])
         T[5] = tint(im[5], r["hair"])
@@ -1033,13 +1105,25 @@ class Generator:
                 continue
             if pr["mat"].startswith("HairBack") and r.get("hair_back") is False:
                 continue
-            P, N = v.skin(pr, G, morph)
+            if mara_face and pr["mat"].startswith("EyeHighlight"):
+                continue  # the two registered catchlights are in her iris layer
+            shape = _mara_face if mara_face and pr["mesh"] == "Face" else None
+            P, N = v.skin(pr, G, morph, bind_shape=shape)
             if pr["mat"].startswith(("Hair", "HairBack")) and cut is not None:
                 # shorter cuts: everything below the line is gathered up into a soft bob
                 _hair_cut(P, G[v.bones["head"]][1, 3] - cut, head_c)
             face = pr["mat"].startswith(("Face_", "FaceMouth"))
             img = T.get(pr["tex"], im[pr["tex"]])
             uv = pr["uv"]
+            if mara_face and pr["tex"] == 8:
+                uv = uv.copy()
+                left = pr["pos"][:, 0] < 0
+                uv[left, 0] = 2*.74815 - .5 - uv[left, 0]
+            elif mara_face and pr["tex"] == 12:
+                uv = uv.copy()
+                # Sample solid ink inside the shared atlas, not skin/padding at the
+                # ribbon UV edges. Its geometry now defines the taper; retain the crease.
+                uv[uv[:, 1] > .25] = [.72, .35]
             idx = pr["idx"]
             if pr["mat"].startswith("Body"):
                 dist, _ = cloth_tree.query(P)
@@ -1077,6 +1161,23 @@ class Generator:
             emit(P, N, uv, idx, img, pr["tex"], pr["head_w"], not pr["mat"].startswith(NO_OUTLINE), face,
                  body_w=pr["body_w"], part=pr["part"], fit=pr["mat"].startswith(("Tops", "Bottoms")),
                  claim=pr["mat"].startswith("Body"))
+            if r.get('portrait_planes') and pr['tex'] in (7, 8, 9, 11, 12, 13, 14):
+                # Roll the front plane up into the sky hemisphere like an anime
+                # head-normal proxy. Use HEAD-local normals, not a direction tied
+                # to the preview camera/sun. Leave the silhouette and underside
+                # of the jaw rounded. Never use these lighting normals for winding.
+                basis = G[v.bones['head']][:3, :3]
+                up = basis[:, 1] / np.linalg.norm(basis[:, 1])
+                front = basis[:, 2] / np.linalg.norm(basis[:, 2])
+                is_face = pr['tex'] == 9
+                p = pr['pos']
+                plane = np.clip((p[:, 2]-.010)/.047, 0, 1) * np.clip((p[:, 1]-1.365)/.039, 0, 1)
+                if not is_face:  # keep moving eye/lip ink bathed in the same light as skin
+                    plane = np.maximum(plane, .93)
+                n = N * (1. - .70*plane[:, None]) + (up*1.20 + front*.20)*plane[:, None]
+                n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-8)
+                out.mesh.parts[-1][0]['n'][:, :3] = np.rint(n*127).astype(np.int8)
+                out.items[-1]['N'] = n
             ref.append((P, pr["body_w"], pr["part"]))
         _set_body_ref(out, ref)
 
@@ -1548,12 +1649,12 @@ class SeedGenerator:
 
 
 RECIPES = {
-    "mara": dict(skin="#f1cdb5", eyes=("#7b8a5a", "#3d4a2a"), brow="#8f8a86", hair="#c9c4bf", top="#46573e",
+    "mara": dict(face_study='copper', portrait_planes=True, skin="#ffdebf", eyes=("#99345c", "#de7385"), brow="#a26c55", hair="#f4bc94", top="#46573e",
                  bottom="#5a4636", shoes="#3a2c22", wardrobe="mara", waist_lift=0.022,
-                 skirt=(0.06, 0.30, "#6b5640"), scarf="#a8492e", height=1.0, head=0.95, arm_down=63, elbow=28, tilt=-5,
+                 skirt=(0.06, 0.30, "#6b5640"), scarf="#a8492e", height=1.0, head=0.95, arm_down=63, elbow=28, tilt=1.0, turn=-2.5, head_roll=3.5,
                  bust=(1.0, 0.5),
                  morph={"Fcl_EYE_Natural": 0.6, "Fcl_MTH_Fun": 0.25, "Fcl_BRW_Sorrow": 0.25},
-                 jaw=0.78, lid_plane=0.92, face=dict(blush=0.3, freckles=True)),
+                 jaw=0.78, lid_plane=0.92, face=dict(blush=0.38, porcelain=True)),
     "pip": dict(skin="#ffe0cf", eyes=("#e2965c", "#8a3f2a"), brow="#a0523d", hair="#e3874f", top="#f1e4c8",
                 bottom="#a1544a", shoes="#6a3b2a", ponytail=0.3, hair_back=False, hair_cut=0.1, height=0.93, head=1.06, tilt=4, turn=-10, arm_down=64,
                 bust=0,

@@ -54,7 +54,8 @@ bool capture(Renderer& renderer, FrameParams& frame, const std::string& path,
 int main(int argc, char** argv) {
     if (argc != 5) return fail("usage: birch_preview <stock assets> <pack directory> <pack stem> <out directory>");
     const bool orbit = std::string(argv[3]) == "meshes_turntable";
-    const std::string stem = orbit ? "meshes" : argv[3], out = argv[4];
+    const bool portrait = std::string(argv[3]) == "mara_portrait";
+    const std::string stem = (orbit || portrait) ? "meshes" : argv[3], out = argv[4];
     TexturePak textures;
     MeshPak pack;
     std::vector<SkyData> sky(1);
@@ -158,6 +159,17 @@ int main(int argc, char** argv) {
             pose.head = pose.body = pose.breath = Mat4::identity();
             frame.people = {pose}; // LOD0, baked pose; no time-dependent rig/cloth motion
             std::string prefix = out + "/native-" + name;
+            if (portrait) {
+                ok = capture(renderer, frame, prefix+"-face.ppm", {0,1.48f,.85f}, {0,1.44f,0}, 30.f)
+                  && capture(renderer, frame, prefix+"-three-quarter.ppm", {.50f,1.48f,.69f}, {0,1.44f,0}, 30.f)
+                  && capture(renderer, frame, prefix+"-reverse.ppm", {-.50f,1.48f,.69f}, {0,1.44f,0}, 30.f);
+                // Separate, explicitly labelled daylight diagnostic: face the same
+                // plains sun toward the sitter instead of leaving the face backlit.
+                // Do this on BOTH revisions, without touching exposure or shaders.
+                a.sunAzimuth += PI;
+                ok = ok && capture(renderer, frame, prefix+"-daylight.ppm", {0,1.48f,.85f}, {0,1.44f,0}, 30.f);
+                break;  // first person on the stage is Mara
+            }
             if (orbit) {
                 for (int step = 0; ok && step < 8; ++step) {
                     const float angle = step * PI * .25f;
