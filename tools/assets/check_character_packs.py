@@ -50,6 +50,9 @@ def check(base, result):
     a, b = records[base], records[result]
     assert a[1] == b[1] and b[4][:len(a[4])] == a[4], 'non-character mesh or original layer index changed'
     assert a[3].keys() <= b[3].keys(), 'missing original layer'
+    old_rig, new_rig = (json.loads((p / 'rig.json').read_text()) for p in (base, result))
+    assert old_rig.keys() == new_rig.keys(), 'rig manifest names changed'
+    assert all(old_rig[k] == new_rig[k] for k in old_rig.keys() - actor_meshes), 'unrelated rig changed'
     assert all(a[3][k] == b[3][k] for k in a[3].keys() - b[2]), 'unrelated texture changed'
     for n, expected in recipes.items():
         levels = [n, n + '_lod1', n + '_lod2']
@@ -61,6 +64,8 @@ def check(base, result):
             raise ValueError(f'{p} grew past its shipped footprint ({size:,} bytes)')
     print(f'{len(recipes)} characters; {len(b[1])} unrelated meshes unchanged. '
           f'Largest character VBO + IBO: {max(size for _, size in b[0].values()):,} bytes.')
+    print('All actor VBO + IBO bytes (all three LODs):',
+          sum(size for _, size in a[0].values()), '->', sum(size for _, size in b[0].values()))
     print('New texture layers:', sorted(b[3].keys() - a[3].keys()))
 
 
