@@ -461,6 +461,13 @@ bool Renderer::buildLit(int debug) {
         lp.tex = U("uTex"); lp.nrm = U("uNrm"); lp.shadow = U("uShadow"); lp.debug = U("uDebug");
         lp.shadowTaps = U("uShadowTaps"); lp.normalMap = U("uNormalMap"); lp.terrain = U("uTerrain");
         lp.glowCol = U("uGlowCol"); lp.toon = U("uToon"); lp.outline = U("uOutline"); lp.weather = U("uWeather");
+        // Sampler assignments belong to the program, not the frame. Binary loads
+        // start with default uniforms too, so initialize on both link paths.
+        glUseProgram(p);
+        if (lp.tex >= 0) glUniform1i(lp.tex, 0);
+        if (lp.shadow >= 0) glUniform1i(lp.shadow, 1);
+        if (lp.nrm >= 0) glUniform1i(lp.nrm, 2);
+        modelIsIdentity_[m] = false;
         litStamp_[m] = 0;
     }
     lit_ = litVar_[0];
@@ -1152,9 +1159,12 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     if (cellOrder_.empty()) return;  // no program, uniform or VAO changes for an invisible batch
     useLit(mode);
     if (!shadowed) glUniform1i(lit_.shadowTaps, 0);
-    static constexpr float identity3[] = {1,0,0, 0,1,0, 0,0,1};
-    glUniformMatrix4fv(lit_.model, 1, GL_FALSE, Mat4::identity().m);
-    glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, identity3);
+    if (!modelIsIdentity_[mode]) {
+        static constexpr float identity3[] = {1,0,0, 0,1,0, 0,0,1};
+        if (lit_.model >= 0) glUniformMatrix4fv(lit_.model, 1, GL_FALSE, Mat4::identity().m);
+        if (lit_.nrmMat >= 0) glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, identity3);
+        modelIsIdentity_[mode] = true;
+    }
     glBindVertexArray(b.vao);
     if (budgetFrame_ && b.sourceIndices) {
         const float limit=shadowReach()*.92f+1.f;
@@ -1173,6 +1183,34 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     std::sort(cellOrder_.begin(), cellOrder_.end(),
               [](const auto& a, const auto& b) { return a.first < b.first; });
     const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
+    // Keep the original near-to-far order and the shadow split. When a static
+    // selection keeps recurring, issue its disjoint spans from one index buffer.
+    // While moving, draw the original spans immediately instead of uploading
+    // a new buffer every frame. Cap both individual and per-frame uploads.
+    if (b.sourceIndices && cellOrder_.size() >= 4) {
+        spanKey_.clear();
+        int nearCount = 0, total = 0;
+        for (const auto& e : cellOrder_) {
+            const auto& c = *e.second;
+            if (shadowed && e.first <= kShadowCull) nearCount += c.count;
+            total += c.count;
+            if (!spanKey_.empty() && spanKey_[spanKey_.size()-2] + spanKey_.back() == c.first)
+                spanKey_.back() += c.count;
+            else { spanKey_.push_back(c.first); spanKey_.push_back(c.count); }
+        }
+        if (spanKey_.size() >= 8 && total <= (128 * 1024) / isz) {
+            auto& sel = b.color;
+            if (sel.key != spanKey_) {
+                sel.key = spanKey_;
+                sel.uploaded = false;
+                sel.stable = 0;
+            } else if (sel.uploaded || (++sel.stable >= 3 && uploadBytes_ + total * isz <= 256 * 1024)) {
+                drawSelection(b, sel, false, shadowed, nearCount);
+                if (!shadowed) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
+                return;
+            }
+        }
+    }
     GLsizei first = 0, count = 0;
     auto flush = [&] {
         if (!count) return;
@@ -1214,7 +1252,7 @@ bool Renderer::drawSelection(const Batch& b,Batch::Selection& cache,bool shadow,
     if(!contiguous) {
         if(!cache.ibo)glGenBuffers(1,&cache.ibo);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,cache.ibo);
-        if(cache.key!=spanKey_) {
+        if(!cache.uploaded || cache.key!=spanKey_) {
             const auto& src=*b.sourceIndices;
             auto pack=[&](auto& dst) {dst.clear();dst.reserve(count);
                 for(size_t i=0;i<spanKey_.size();i+=2) {
@@ -1223,7 +1261,7 @@ bool Renderer::drawSelection(const Batch& b,Batch::Selection& cache,bool shadow,
                 glBufferData(GL_ELEMENT_ARRAY_BUFFER,count*stride,dst.data(),GL_DYNAMIC_DRAW);
             };
             if(small)pack(packed16_);else pack(packed32_);
-            cache.key=spanKey_;uploadBytes_+=int(count*stride);
+            cache.key=spanKey_;cache.uploaded=true;uploadBytes_+=int(count*stride);
         }
     }
     auto issue=[&](int offset,int n) {
@@ -1448,8 +1486,11 @@ void Renderer::drawLit(const Batch& b, const Mat4& model, int mode, GLsizei firs
     float nm[9];
     model.normalMatrix(nm);
     useLit(mode);
-    glUniformMatrix4fv(lit_.model, 1, GL_FALSE, model.m);
-    glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, nm);
+    // Embers share mode 0 with the static buildings and rocks. Their moving
+    // transform must never leak into the next static draw, including next frame.
+    modelIsIdentity_[mode] = false;
+    if (lit_.model >= 0) glUniformMatrix4fv(lit_.model, 1, GL_FALSE, model.m);
+    if (lit_.nrmMat >= 0) glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, nm);
     glBindVertexArray(b.vao);
     const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
     issueElements(GL_TRIANGLES, count < 0 ? b.count : count, b.indexType, (const void*)(intptr_t)(first * isz));
@@ -1481,9 +1522,6 @@ void Renderer::frameUniforms() {
     const Atmosphere& a = atmos_;
     const Mat4 viewProj = f.proj * f.view;
     const float invRes[2] = {1.f / sceneW_, 1.f / sceneH_};
-    glUniform1i(lit_.tex, 0);
-    glUniform1i(lit_.shadow, 1);
-    glUniform1i(lit_.nrm, 2);
     glUniformMatrix4fv(lit_.viewProj, 1, GL_FALSE, viewProj.m);
     glUniformMatrix4fv(lit_.shadowVP, 1, GL_FALSE, shadowVP_.m);
     glUniform1f(lit_.time, f.time);

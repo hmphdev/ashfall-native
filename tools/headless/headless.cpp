@@ -2362,7 +2362,14 @@ int main(int argc, char** argv) {
         auto a = std::chrono::steady_clock::now();
         int frames = std::getenv("ASH_FRAMES") ? std::atoi(std::getenv("ASH_FRAMES")) : 10;
         if (frames < 1) frames = 1;
-        for (int i = 0; i < frames; ++i) engine.renderNow();
+        // Optional deterministic camera sweep to exercise changes to cell visibility, not just
+        // a stationary camera. Simulation time (and therefore lighting and wind) stays fixed.
+        const char* pan = std::getenv("ASH_PAN_SHOT");
+        for (int i = 0; i < frames; ++i) {
+            if (pan && s.name == pan)
+                engine.face(s.yaw + .62f * std::sin(i * .043f), s.pitch + .07f * std::sin(i * .062f));
+            engine.renderNow();
+        }
         glBindFramebuffer(GL_READ_FRAMEBUFFER, msaaFbo);
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo);
         glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);

@@ -1,5 +1,7 @@
 # What costs time at the 720p spawn?
 
+Follow-up: [attempt to reach 14 ms with all effects on](QUALITY_720.md), including the fixed-camera and panning results.
+
 Redmi Note 8, Adreno 610, `a7a8620`, BALANCED, seed `20251029`, clear weather, hour 8, camera `spawn:0:0:0:-0.02:0.4`, native 1280×720, zero MSAA. The [original 20.4 ms](STARTUP_WORK2_RESOLUTION.csv) was the average wall time per render in a 90-frame fixed-camera batch. AI ticks, world generation and streaming were outside that timer; render preparation, including pose and cloth work, was inside. The view submitted 238 draws and 257,161 triangles with no shadow-map refresh or index uploads at the measured frame. The matching 360p view submitted the same draws and triangles.
 
 ## Turn one thing off
