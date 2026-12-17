@@ -3,7 +3,9 @@
 
     python3 tools/assets/preview_characters.py [out.png]     # lineup + face close-ups of every recipe
 """
+import argparse
 import math
+from pathlib import Path
 import os
 import sys
 import warnings
@@ -76,67 +78,6 @@ def gltex(img):
 
 WHITE = Image.new('RGB', (4, 4), (255, 255, 255))
 
-def build_character(r):
-    """Recipe -> list of draw items (pos, nrm, uv, idx, texture image, tint, flags)."""
-    s = r.get('height', 1.0)
-    hs = r.get('head', 1.0)
-    ops = [('leftUpperArm', rot([0, 0, 1], -68 + r.get('arm', 0))), ('rightUpperArm', rot([0, 0, 1], 68 - r.get('arm', 0))),
-           ('leftLowerArm', rot([0, 1, 0], -18)), ('rightLowerArm', rot([0, 1, 0], 18)),
-           ('head', rot([1, 0, 0], r.get('tilt', 0)) @ rot([0, 1, 0], r.get('turn', 0)) @ np.diag([hs, hs, hs, 1]))]
-    if r.get('hand_on_hip'):
-        ops += [('rightLowerArm', rot([0, 0, 1], -70) @ rot([1, 0, 0], -40))]
-    G = pose(ops)
-    morph = r.get('morph', {})
-    items = []
-    tex = {}
-    tex[0] = tint(base_tex[0], r['skin'])
-    tex[9] = face_tex(r['skin'], **r.get('face', {}))
-    tex[8] = draw_iris(r['eyes'], r.get('iris', 'round'))
-    tex[13] = tint(base_tex[13], r['brow'])
-    tex[15] = tint(base_tex[15], r['hair'])
-    tex[5] = tint(base_tex[5], r['hair'])
-    tex[4] = tint(base_tex[4], r['top'])
-    tex[2] = tint(base_tex[2], r['bottom'])
-    tex[3] = tint(base_tex[3], r['shoes'])
-    if r.get('blood'):
-        for k in (4, 2):
-            tex[k] = splatter(tex[k], r['blood'], k).convert('RGB')
-        tex[0] = splatter(tex[0], r['blood'] * 0.6, 7, region=(0, 0.5, 1, 1)).convert('RGB')
-    for pr in prims:
-        if pr['mat'] == 'HairBack_00_HAIR' and r.get('hair_back') is False:
-            continue
-        P, N = skinned(pr, G, morph)
-        img = tex.get(pr['tex'], base_tex[pr['tex']])
-        items.append(dict(P=P, N=N, UV=pr['uv'], I=pr['idx'], img=img, face=pr['mat'].startswith(('Face_', 'Face')),
-                          outline=pr['mat'] not in ('EyeIris_00_EYE', 'EyeWhite_00_EYE', 'EyeHighlight_00_EYE', 'FaceEyeline_00_FACE', 'FaceBrow_00_FACE', 'FaceMouth_00_FACE')))
-    # head anchor for procedural hair
-    Gh = G[HB['head']]
-    hp = Gh[:3, 3]
-    hair_img = tex[15]
-    if r.get('ponytail'):
-        P, N, I = ponytail(hp + [0, 0.2, 0], hp + np.array([0, 0.13 * hs, -0.09 * hs]), r['ponytail'], 0.045 * hs)
-        items.append(dict(P=P, N=N, UV=np.column_stack([P[:, 0] * 3, P[:, 1] * 3]), I=I, img=hair_img, face=False, outline=True))
-    if r.get('bun'):
-        P, N, I = bun(hp + np.array([0, 0.16 * hs, -0.085 * hs]), 0.06 * hs)
-        items.append(dict(P=P, N=N, UV=np.column_stack([P[:, 0] * 4, P[:, 1] * 4]), I=I, img=hair_img, face=False, outline=True))
-    if r.get('skirt'):
-        hipy = G[HB['hips']][1, 3]
-        P, N, I = skirt(hipy + 0.06, r['skirt'][0], 0.15, r['skirt'][1])
-        items.append(dict(P=P, N=N, UV=np.column_stack([P[:, 0] * 2, P[:, 1] * 2]), I=I, img=tint(base_tex[2], r['skirt'][2]),
-                          face=False, outline=True))
-    if r.get('scarf'):
-        nk = G[HB['neck']][:3, 3]
-        pts = [nk + np.array([math.sin(a) * 0.075, -0.005 + 0.01 * math.cos(a * 2), math.cos(a) * 0.07]) for a in np.linspace(0, 2 * math.pi, 26)]
-        P, N, I = tube(pts, [0.03] * len(pts), 10)
-        items.append(dict(P=P, N=N, UV=np.column_stack([P[:, 0] * 6, P[:, 1] * 6]), I=I, img=tint(base_tex[2], r['scarf']), face=False, outline=True))
-        tail = [nk + np.array([0.045, -0.02 - 0.06 * t, 0.075 + 0.01 * t]) for t in range(6)]
-        P, N, I = tube(tail, list(np.linspace(0.026, 0.02, 6)), 8)
-        items.append(dict(P=P, N=N, UV=np.column_stack([P[:, 0] * 6, P[:, 1] * 6]), I=I, img=tint(base_tex[2], r['scarf']), face=False, outline=True))
-    # height: scale about the feet
-    for it in items:
-        it['P'] = it['P'] * s
-    return items, G
-
 def render(chars, out, W, H, cam_eye, cam_tgt, fov=30, spacing=0.75, top='#3b3550', bot='#e8a874'):
     fbo = ctx.simple_framebuffer((W, H), samples=4)
     fbo.use(); fbo.clear(0, 0, 0, 1)
@@ -184,10 +125,25 @@ def render(chars, out, W, H, cam_eye, cam_tgt, fov=30, spacing=0.75, top='#3b355
 
 
 if __name__ == "__main__":
-    out = sys.argv[1] if len(sys.argv) > 1 else "character_preview.png"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", nargs="?", default="character_preview.png")
+    parser.add_argument("names", nargs="*")
+    parser.add_argument("--verify", type=Path, metavar="DIR", help="Write fixed-camera inspection PNGs")
+    args = parser.parse_args()
+    out = args.out
     gen = Generator()
-    only = [n for n in sys.argv[2:]] or list(RECIPES)  # optional recipe names after the output path
+    only = args.names or (["mara", "hobb", "rook"] if args.verify else list(RECIPES))
     chars = [gen.build(n, RECIPES[n])[2] for n in only]
+    if args.verify:
+        args.verify.mkdir(parents=True, exist_ok=True)
+        for name, items in zip(only, chars):
+            for view, eye, target, fov in [
+                ("front", (0,.91,3.45), (0,.82,0), 31),
+                ("back", (-1.95,1.06,-2.85), (0,.82,0), 31),
+                ("face", (0,1.48,.85), (0,1.44,0), 30),
+            ]:
+                render([items], args.verify / f"preview-{name}-{view}.png", 1600, 1000, eye, target, fov)
+        sys.exit(0)
     base, _ = os.path.splitext(out)
     render(chars, out, 1600, 900, cam_eye=(0, 0.95, 4.2), cam_tgt=(0, 0.82, 0), fov=28)
     render(chars, f"{base}_back.png", 1600, 900, cam_eye=(-2.6, 1.2, -3.2), cam_tgt=(0, 0.85, 0), fov=30)

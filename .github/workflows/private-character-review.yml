@@ -1,0 +1,73 @@
+name: Private packed character review
+on:
+  push:
+    branches: [ci/zzz-character-before, ci/zzz-character-after]
+permissions:
+  contents: write  # private draft release for review PNGs (Actions artifact storage may be full)
+jobs:
+  capture:
+    if: github.event.repository.private && github.repository == 'hmphdev/ashfall-house-render'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: 1
+      LP_NUM_THREADS: 4
+      OPENBLAS_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install inspection dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri
+          python -m pip install numpy==1.26.4 pillow==10.4.0 scipy==1.13.1 moderngl==5.12.0
+      - name: Fetch the matching verified full-cast bake
+        if: github.ref_name == 'ci/zzz-character-after'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The private dispatch snapshot supplies the release tag and baseline tag (one per line).
+          mapfile -t tags < review-inputs.txt
+          [[ ${tags[0]} =~ ^character-pack-[0-9]+$ && ${tags[1]} =~ ^review-[0-9]+-[0-9]+$ ]]
+          gh release download "${tags[0]}" -D app/src/main/assets --clobber -p meshes.pak -p textures.pak -p rig.json
+          mkdir -p shots; cp review-inputs.txt shots/
+      - name: Capture shipped packs with native character shaders
+        run: |
+          set -eo pipefail
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+          cmake --build build/view --target birch_preview -j3
+          a="$PWD/app/src/main/assets"; mkdir -p shots
+          git rev-parse HEAD > shots/revision.txt
+          (cd "$a" && sha256sum textures.pak meshes.pak rig.json) > shots/inputs.sha256
+          build/view/birch_preview "$a" "$a" meshes "$PWD/shots" 2>&1 | tee shots/native.log
+          if grep -Ei 'shader compile failed|program link failed|references missing texture' shots/native.log; then exit 1; fi
+      - name: Capture independent authoring preview from pinned VRM inputs
+        run: |
+          root='https://raw.githubusercontent.com/vrm-c/vrm-specification/94e82dd346fa6cf0337c4421728640e5252dd38e/samples'
+          cache=tools/assets/.cache/vrm; mkdir -p "$cache"
+          for base in VRM1_Constraint_Twist_Sample Seed-san; do
+            curl -fsSL --retry 3 "$root/$base/vrm/$base.vrm" -o "$cache/$base.vrm"
+          done
+          sha256sum "$cache"/*.vrm >> shots/inputs.sha256
+          python tools/assets/preview_characters.py --verify shots
+          python tools/assets/character_review.py verify shots
+      - name: Save verified PNGs in a private draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_REF_NAME == 'ci/zzz-character-after' ]]; then
+            mapfile -t tags < review-inputs.txt
+            gh release download "${tags[1]}" -p character-before.zip
+            unzip -q character-before.zip -d before
+            python tools/assets/character_review.py compare before shots sheets
+            cp sheets/*.jpg shots/
+          fi
+          bundle="character-${GITHUB_REF_NAME##*-}.zip"
+          (cd shots && zip -qr "../$bundle" .)
+          gh release create "review-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "$bundle" --draft --target "$GITHUB_SHA" --title "$bundle" --notes "Private fixed-camera inspection, run $GITHUB_RUN_ID."
