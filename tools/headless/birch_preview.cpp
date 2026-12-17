@@ -54,7 +54,8 @@ bool capture(Renderer& renderer, FrameParams& frame, const std::string& path,
 int main(int argc, char** argv) {
     if (argc != 5) return fail("usage: birch_preview <stock assets> <pack directory> <pack stem> <out directory>");
     const bool orbit = std::string(argv[3]) == "meshes_turntable";
-    const bool fitStudy = std::string(argv[3]) == "mara_base_fit";
+    const bool wardrobeStudy = std::string(argv[3]) == "mara_stage_outfit";
+    const bool fitStudy = wardrobeStudy || std::string(argv[3]) == "mara_base_fit";
     const bool portrait = fitStudy || std::string(argv[3]) == "mara_portrait";
     const std::string stem = (orbit || portrait) ? "meshes" : argv[3], out = argv[4];
     TexturePak textures;
@@ -171,6 +172,11 @@ int main(int argc, char** argv) {
                 // Do this on BOTH revisions, without touching exposure or shaders.
                 a.sunAzimuth += PI;
                 ok = ok && capture(renderer, frame, prefix+"-daylight.ppm", {0,1.48f,.85f}, {0,1.44f,0}, 30.f);
+                if (ok && wardrobeStudy) {
+                    ok = capture(renderer, frame, prefix+"-studio.ppm", {0,.91f,3.45f}, {0,.82f,0}, 31.f)
+                      && capture(renderer, frame, prefix+"-outfit-turn.ppm", {1.66f,.98f,2.97f}, {0,.82f,0}, 31.f)
+                      && capture(renderer, frame, prefix+"-outfit-back.ppm", {-1.54f,.98f,-3.04f}, {0,.82f,0}, 31.f);
+                }
                 if (ok && fitStudy) {
                     // Inspect the transferred wrists and elbows under the actual packed rig.
                     // Same pivots/pose on both packs; no pose, physics or shader changes in-game.
@@ -183,6 +189,13 @@ int main(int argc, char** argv) {
                     evalRig(*pack.rig(name), local, frame.people[0].rig);
                     frame.people[0].rigOn = true;
                     ok = capture(renderer, frame, prefix+"-gesture.ppm", {.40f,1.05f,2.8f}, {0,.91f,0}, 34.f);
+                    if (ok && wardrobeStudy) {
+                        local[RIG_THIGH_L] = Mat4::rotX(-.30f);
+                        local[RIG_SHIN_L] = Mat4::rotX(.48f);
+                        local[RIG_THIGH_R] = Mat4::rotX(.22f);
+                        evalRig(*pack.rig(name), local, frame.people[0].rig);
+                        ok = capture(renderer, frame, prefix+"-stride.ppm", {1.09f,.91f,3.25f}, {0,.82f,0}, 31.f);
+                    }
                 }
                 break;  // first person on the stage is Mara
             }

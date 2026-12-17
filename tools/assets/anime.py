@@ -1013,6 +1013,19 @@ class Generator:
             if not hasattr(self, '_onizaki'):
                 self._onizaki = fitted_base(v)
             v = self._onizaki
+        rider = r.get('wardrobe') == 'mara_rider'
+        stage = rider or r.get('wardrobe') == 'mara_stage'
+        if stage:
+            from wardrobe import stage_suit
+            if not hasattr(self, '_stage'):
+                self._stage = stage_suit.fitted(v)
+            v = self._stage
+        if rider:
+            from onizaki import rider_portrait
+            from wardrobe import rider_cloth
+            if not hasattr(self, '_rider'):
+                self._rider = rider_portrait.fitted(v)
+            v = self._rider
         hs = r.get("head", 1.0)
         arm = r.get("arm_down", 68)
         sleeves = lambda s: [f"J_Bip_{s}_UpperArm", f"J_Aim_{s}_TopsUpperArm", f"J_Roll_{s}_UpperArm"]
@@ -1047,6 +1060,8 @@ class Generator:
         T[8] = _mara_iris(im[8], r["eyes"]) if mara_face else draw_iris(im[8], r["eyes"], r.get("iris", "round"))
         if r.get('strand_atlas'):
             T[8] = wardrobe.strand_paint.paint(T[8])
+        if stage:
+            T[8] = rider_cloth.atlas(T[8]) if rider else stage_suit.cloth_atlas(T[8])
         T[13] = tint(im[13], r["brow"])
         T[15] = tint(im[15], r["hair"])
         T[5] = tint(im[5], r["hair"])
@@ -1108,13 +1123,15 @@ class Generator:
         head_c = G[v.bones["head"]][:3, 3] + np.array([0, 0.07 * hs, 0.01])
         # body triangles hidden under clothing are dropped (about a third of the body)
         from scipy.spatial import cKDTree
-        cloth_P = np.concatenate([v.skin(pr, G, morph)[0] for pr in v.prims if pr["mat"].startswith(("Tops", "Bottoms", "Shoes"))])
-        cloth_tree = cKDTree(cloth_P)
+        stock = ('Tops', 'Bottoms', 'Shoes')
+        cloth_tree = None if stage else cKDTree(np.concatenate([v.skin(pr, G, morph)[0] for pr in v.prims if pr['mat'].startswith(stock)]))
         hem = r["skirt"][0] if r.get("skirt") else None
         hip_y = G[v.bones["hips"]][1, 3]
         cut = r.get("hair_cut")  # hair ends at this many metres below the head pivot (None = as modelled)
         ref = []
         for pr in v.prims:
+            if stage and pr['mat'].startswith(stock):
+                continue  # replace the clothes; do not hide the original shells inside the new ones
             if r.get("wardrobe") and pr["mat"].startswith("Hair"):
                 continue
             if pr["mat"].startswith("HairBack") and r.get("hair_back") is False:
@@ -1139,6 +1156,10 @@ class Generator:
                 # ribbon UV edges. Its geometry now defines the taper; retain the crease.
                 uv[uv[:, 1] > .25] = [.72, .35]
             idx = pr["idx"]
+            if stage and pr['mat'].startswith('Body'):
+                stage_suit.emit_body(out, pr, P, N, f'{name}_t9', T[9], f'{name}_t8', T[8], rider=rider)
+                ref.append((P, pr['body_w'], pr['part']))
+                continue
             if pr["mat"].startswith("Body"):
                 dist, _ = cloth_tree.query(P)
                 hidden = dist < 0.012
@@ -1190,6 +1211,14 @@ class Generator:
                 if not is_face:  # keep moving eye/lip ink bathed in the same light as skin
                     plane = np.maximum(plane, .93)
                 n = N * (1. - .70*plane[:, None]) + (up*1.20 + front*.20)*plane[:, None]
+                if rider:
+                    lift = rider_portrait.support(p, not is_face)[:,None]
+                    n = N*(1-lift)+(up*.93+front*.38)*lift
+                    if is_face:
+                        pigment = rider_portrait.complexion(p)
+                        packed = out.mesh.parts[-1][0]
+                        packed['c'][:,:3] = np.rint(np.clip(pigment,0,1)*255).astype(np.uint8)
+                        out.items[-1]['C'] = pigment
                 n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-8)
                 out.mesh.parts[-1][0]['n'][:, :3] = np.rint(n*127).astype(np.int8)
                 out.items[-1]['N'] = n
@@ -1327,6 +1356,7 @@ class Generator:
             wardrobe.add(out, v, G, r, *strand_layer)
             if r.get('strand_atlas'):
                 wardrobe.strand_paint.apply_surface(out.layers[strand_layer[0]])
+                if rider: rider_cloth.surface(out.layers[strand_layer[0]])
         garments(out, v, G, r, head_c)
         import catfolk  # here, not at the top: catfolk builds on this module
         catfolk.add(out, r, head_c, ("anime_t15", tint(im[15], "#ffffff")), ("anime_t15", "anime_t5"))
@@ -1667,9 +1697,9 @@ class SeedGenerator:
 
 
 RECIPES = {
-    "mara": dict(skin_base='onizaki', face_study='copper', portrait_planes=True, strand_atlas=True, skin="#ffdebf", eyes=("#99345c", "#de7385"), brow="#a26c55", hair="#e4ae84", top="#46573e",
-                 bottom="#5a4636", shoes="#3a2c22", wardrobe="mara", waist_lift=0.022,
-                 skirt=(0.06, 0.30, "#6b5640"), scarf="#a8492e", height=1.0, head=0.95, arm_down=63, elbow=28, tilt=1.0, turn=-2.5, head_roll=3.5,
+    "mara": dict(skin_base='onizaki', face_study='copper', portrait_planes=True, strand_atlas=True, skin="#f5cfb3", eyes=("#784357", "#bc7a80"), brow="#a26c55", hair="#c99675", top="#853e43",
+                 bottom="#514e49", shoes="#75513a", wardrobe="mara_rider", waist_lift=0.022,
+                 height=1.0, head=0.95, arm_down=63, elbow=28, tilt=1.0, turn=-2.5, head_roll=3.5,
                  bust=(1.0, 0.5),
                  morph={"Fcl_EYE_Natural": 0.6, "Fcl_MTH_Fun": 0.25, "Fcl_BRW_Sorrow": 0.25},
                  jaw=0.78, lid_plane=0.92, face=dict(blush=0.38, porcelain=True)),

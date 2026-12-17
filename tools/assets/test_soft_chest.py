@@ -63,21 +63,37 @@ def main():
         # parts; the garments - the verts the cloth fit seats on the skin - are never claimed into
         # them: they take the bust morph but keep their part, so cloth rides no tissue sim (soft.h)
         vp = np.array(e["vertexPart"])
-        P = meshes[name][0].merged()[0]["p"]
+        mesh = meshes[name][0]
+        vertices = mesh.merged()[0]
+        P = vertices['p']
         assert len(vp) == len(P)
         counts = np.bincount(vp, minlength=len(e["parts"]))
         assert counts.min() > 0, f"{name}: part {counts.argmin()} has no vertices"
         seated = np.linalg.norm(P - nofit[name].merged()[0]["p"], axis=1) > 0.002
         side_stats = {s["name"]: s for s in anime.SOFT_STATS[name]["sides"]}
-        # chain parts (cloth_scarf links) sit in the band by design: they belong to the cloth sim
-        on_chain = np.isin(vp, [i for i, p in enumerate(e["parts"]) if p["name"].startswith("cloth_")])
+        # Identify the actual body surface independently of movement or its assigned
+        # rig labels. Fitted jacket facings can be within 2 mm of their final position.
+        # On Mara the base suit *is* the body; the bolero and all its hardware are not.
+        layer = np.asarray(mesh.layers)[vertices['layer']]
+        if anime.RECIPES[name].get('wardrobe') in ('mara_stage','mara_rider'):
+            from wardrobe.stage_suit import SUIT, HOSE
+            from onizaki import BODY_ROWS
+            vcoord = vertices['uv'][:,1]
+            eps = 1.e-5
+            fabrics = ((vcoord>=SUIT[0]-eps) & (vcoord<=SUIT[1]+eps)) | ((vcoord>=HOSE[0]-eps) & (vcoord<=HOSE[1]+eps))
+            body = ((layer == name+'_t8') & fabrics) | ((layer == name+'_t9') & (vcoord >= BODY_ROWS[0]/512))
+        else:
+            body = layer == 'anime_t0'  # Odile: stock Twist skin; no shared clothing uses this atlas
+        assert body.any() and (~body).any(), name
+        assert not seated[body].any(), f'{name}: cloth fitting moved underlying body geometry'
         for i, side in ((iL, "soft_L"), (iR, "soft_R")):
             pv, rad = np.array(e["parts"][i]["pivot"]), side_stats[side]["radius"] * HEIGHT[name]
             d = np.linalg.norm(P - pv, axis=1)
             near = vp == i
-            assert not (near & seated & ~on_chain).any(), \
-                f"{name}.{side}: {int((near & seated & ~on_chain).sum())} garment verts claimed into the soft part"
-            core = (d < 0.35 * rad) & ~seated & ~on_chain  # the body's own chest, skin: must be claimed
+            assert not (near & ~body).any(), \
+                f"{name}.{side}: {int((near & ~body).sum())} non-body verts claimed into the soft part"
+            core = (d < 0.35 * rad) & body
+            assert core.any(), f'{name}.{side}: empty core skin selection'
             assert (vp[core] == i).all(), \
                 f"{name}.{side}: {int((vp[core] != i).sum())} core skin verts not on the soft part"
             assert near.sum() >= 30, f"{name}.{side}: only {near.sum()} soft verts"

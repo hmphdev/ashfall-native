@@ -331,6 +331,17 @@ def rook():
     strap('torso_brass_brooch',[(.062,1.239,.119,.008,.005),(.062,1.227,.125,.016,.007),(.062,1.213,.126,.01,.006),(.062,1.209,.124,.004,.003)])
 
 
-for style, dress in [('mara',mara),('hobb',hobb),('rook',rook)]:
-    pack.clear(); hair(style); dress()
+only = os.environ.get('WARDROBE_ONLY')
+if only not in ('mara_stage','mara_rider'):
+    for style, dress in [('mara',mara),('hobb',hobb),('rook',rook)]:
+        pack.clear(); hair(style); dress()
+        np.savez_compressed(Path(__file__).with_name(style+'.npz'), **pack)
+
+# Rebuild this style from its own art recipe, not from the retired cloak/scarf.
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stage_hair, stage_outfit, rider_outfit
+for style,pattern in [('mara_stage',stage_outfit),('mara_rider',rider_outfit)]:
+    if only and style!=only: continue
+    pack.clear(); stage_hair.bake(loft,oval,blade); pattern.bake(loft,oval,blade,strap,panel)
     np.savez_compressed(Path(__file__).with_name(style+'.npz'), **pack)
