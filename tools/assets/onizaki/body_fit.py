@@ -1,4 +1,4 @@
-"""Build-time Mara body retarget. All fit coordinates are metres, y up, +z forward.
+"""Build-time female body retarget. All fit coordinates are metres, y up, +z forward.
 
 Geometry belongs to the Onizaki intake. Twist contributes bind pivots, the clothing
 fit target and a skin palette, never vertices or triangle indices to the output.
@@ -203,7 +203,7 @@ def _primitive(v, donor, p, tri, uv, w):
 
 
 def primitive(v, donor):
-    """Replacement for the single Mara Body primitive; does not alter the donor.
+    """Replacement for the single Twist Body primitive; does not alter the donor.
 
     UVs retain the split source loops, flipped once to top-left. source_vertex
     maps each returned vertex to the original Blender ID (also on the head rim).

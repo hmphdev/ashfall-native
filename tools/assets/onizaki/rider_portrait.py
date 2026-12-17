@@ -1,4 +1,4 @@
-"""Medieval Mara: fit and light the same Onizaki portrait, not a second head.
+"""Shared fit and lighting from Mara's Onizaki rider portrait.
 A smooth bind-space map is shared by the skin, eye sockets, lashes and the iris.
 Units: metres. +Z faces forward; the neck ring and scalp are outside the map.
 """
@@ -38,6 +38,49 @@ def fitted(v):
         pr['pos']=shape(p);pr['nrm']=n/np.maximum(np.linalg.norm(n,axis=1,keepdims=True),1e-9)
         new.prims.append(pr)
     return new
+
+
+def fit_fringe(pr, p):
+    """Ease the stock Twist fringe over the slightly fuller Onizaki forehead."""
+    x, y, z = p.T
+    p[:, 2] += .004*ramp((z-.022)/.032)*ramp((y-1.455)/.035)*ramp((1.6-y)/.04)
+
+
+def express(p, morph, lashes=None):
+    """Translate Twist expression cues to the fitted head, including its overlays.
+
+    The source has no expression keys. Work on the per-actor copy in bind space,
+    not the cached head. The neck seam and scalp are outside these fields.
+    """
+    x, y, z = p.T.copy()
+    a = abs(x)
+    front = ramp((z-.020)/.028)
+    joy = morph.get('Fcl_ALL_Joy', 0.)
+    smile = joy + morph.get('Fcl_MTH_Fun', 0.) - morph.get('Fcl_MTH_Angry', 0.)
+    mouth = front*np.exp(-((y-1.387)/.017)**2-(x/.026)**4)
+    p[:, 1] += .005*smile*mouth*np.minimum((x/.014)**2, 1.)
+    p[:, 0] += .22*smile*mouth*x
+    jaw = front*np.exp(-((y-1.383)/.034)**2)
+    p[:, 0] += .095*(morph['jaw']-.32)*jaw*x
+
+    angry = morph.get('Fcl_EYE_Angry', 0.)
+    squint = .23*angry + .15*morph.get('Fcl_EYE_Natural', 0.) + .18*morph.get('Fcl_EYE_Fun', 0.)
+    squint += .22*(morph['lid_plane']-.48)
+    # Strong joy closes both eyes into an arc; Mika winks on her right only.
+    closed = np.maximum(ramp((joy-.47)/.34), morph.get('Fcl_EYE_Joy_R', 0.)*(x < 0))
+    squint = (squint+.22*joy)*(1-closed) + .96*closed
+    orbit = front*ramp((a-.006)/.011)*ramp((.083-a)/.016)*ramp((y-1.400)/.023)*ramp((1.482-y)/.021)
+    arch = .005 - .004*np.minimum(((a-.041)/.022)**2, 1.)
+    p[:, 1] += orbit*(squint*(1.444-y) + .14*angry*(a-.041) + arch*closed)
+    if lashes is not None:
+        # The lid closes to a line, but the ink ribbon must retain thickness.
+        # Use the original lash island only, not the iris or the brow above it.
+        stroke = closed*lashes
+        p[:, 1] += .35*stroke*(y-1.453)
+        p[:, 2] += .003*stroke
+    brow = morph.get('Fcl_BRW_Angry', 0.) - morph.get('Fcl_BRW_Sorrow', 0.)
+    arc = front*ramp((a-.006)/.013)*np.exp(-((y-1.478)/.009)**2)
+    p[:, 1] += arc*(.28*brow*(a-.045) + .003*(joy+morph.get('Fcl_BRW_Joy', 0.)))
 
 
 def complexion(p):

@@ -1,4 +1,4 @@
-"""Anime character generator: one VRM base body -> many distinct characters from short recipes.
+"""Anime character generator: shared rigged bases, distinct characters from short recipes.
 
 A recipe picks proportions, a pose, an expression (the base's own blendshapes), skin/eye/hair/outfit
 palettes, procedural face details (iris style, blush, freckles, scars), a hair cut (length, ponytail,
@@ -7,7 +7,8 @@ engine layout plus its texture layers. The vertex wind byte carries the head wei
 colour alpha the upper-body weight (breathing; characters have no metal) and the normal's w the
 ink-outline width (0 for eyes, brows and other face decals).
 
-Base body: pixiv's VRM1_Constraint_Twist_Sample (VRM Public License 1.0: modification and
+Female head and body: David Onizaki (CC BY 4.0, see onizaki/ATTRIBUTION.md).
+Rig, hair and stock clothes: pixiv's VRM1_Constraint_Twist_Sample (VRM Public License 1.0: modification and
 redistribution allowed, violent use allowed, no credit required).
 """
 import io
@@ -244,7 +245,7 @@ def flat(color, size=64):
     return Image.new("RGB", (size, size), tuple(int(c * 255) for c in hex2(color)))
 
 
-def splatter(img, amount, seed, region=(0, 0, 1, 1)):
+def splatter(img, amount, seed, region=(0, 0, 1, 1), scale=1.):
     """Blood: splats with satellite drops, drips and smears; darkens towards deep red."""
     W, H = img.size
     rng = np.random.default_rng(seed + 99)
@@ -253,7 +254,7 @@ def splatter(img, amount, seed, region=(0, 0, 1, 1)):
     x0, y0, x1, y1 = region
     for _ in range(max(1, int(6 * amount))):
         cx, cy = rng.uniform(x0, x1) * W, rng.uniform(y0, y1) * H
-        r = rng.uniform(0.01, 0.04) * W
+        r = rng.uniform(0.01, 0.04) * W * scale
         dr.ellipse([cx - r, cy - r * 0.8, cx + r, cy + r * 0.8], fill=255)
         for _ in range(int(rng.integers(4, 12))):
             a, dd, rr = rng.uniform(0, 2 * math.pi), rng.uniform(1.2, 3.2) * r, rng.uniform(0.1, 0.3) * r
@@ -900,8 +901,13 @@ def garments(out, v, G, r, face_c):
         ang = np.linspace(0, 2 * math.pi, A + 1)[:-1]
         c = np.asarray(face_c, float)
         y_top, y_bot = c[1] - 0.022, c[1] - 0.072
-        band = head_pts[(head_pts[:, 1] > y_bot - 0.02) & (head_pts[:, 1] < y_top + 0.01)]
-        band = band[np.hypot(band[:, 0] - c[0], band[:, 2] - c[2]) < 0.095]  # the face, not the hair around it
+        if r.get('skin_base') == 'onizaki':
+            # The rider's nose projects beyond the old 95 mm cutoff. Sample the
+            # posed face itself rather than mistaking the nose tip for hair.
+            band = np.concatenate([it['P'] for it in out.items if it['face']])
+        else:
+            band = head_pts[np.hypot(head_pts[:, 0] - c[0], head_pts[:, 2] - c[2]) < 0.095]
+        band = band[(band[:, 1] > y_bot - 0.02) & (band[:, 1] < y_top + 0.01)]
         d = band[:, [0, 2]] - c[[0, 2]]
         a = np.arctan2(d[:, 0], d[:, 1]) % (2 * math.pi)
         rr = np.zeros(A)
@@ -1006,26 +1012,25 @@ class Generator:
             return self.seed.build(name, r)
         v = self.vrm
         onizaki = r.get('skin_base') == 'onizaki'
+        rider = r.get('wardrobe') == 'mara_rider'
+        stage = rider or r.get('wardrobe') == 'mara_stage'
+        portrait = onizaki and (rider or not stage)
         if onizaki:
-            # Only this recipe gets the new anatomy. Do not replace the shared
-            # generator rig: clothes and other cast members still depend on it.
-            from onizaki import fitted_base
+            # Keep the original Twist rig intact for the first-person arms.
+            from onizaki import fitted_base, rider_portrait
             if not hasattr(self, '_onizaki'):
                 self._onizaki = fitted_base(v)
             v = self._onizaki
-        rider = r.get('wardrobe') == 'mara_rider'
-        stage = rider or r.get('wardrobe') == 'mara_stage'
+        if portrait:
+            if not hasattr(self, '_portrait'):
+                self._portrait = rider_portrait.fitted(v)
+            v = self._portrait
         if stage:
+            # Only the two tailored outfits reshape the body under the clothes.
             from wardrobe import stage_suit
-            if not hasattr(self, '_stage'):
-                self._stage = stage_suit.fitted(v)
-            v = self._stage
+            v = stage_suit.fitted(v)
         if rider:
-            from onizaki import rider_portrait
             from wardrobe import rider_cloth
-            if not hasattr(self, '_rider'):
-                self._rider = rider_portrait.fitted(v)
-            v = self._rider
         hs = r.get("head", 1.0)
         arm = r.get("arm_down", 68)
         sleeves = lambda s: [f"J_Bip_{s}_UpperArm", f"J_Aim_{s}_TopsUpperArm", f"J_Roll_{s}_UpperArm"]
@@ -1050,19 +1055,22 @@ class Generator:
         # textures
         T = {}
         im = v.images
-        T[0] = tint(im[0], r["skin"])
+        mara_face = r.get('face_study') == 'copper'  # also fit recipe copies (LOD/rig regression builds)
         if onizaki:
             from onizaki import portrait_texture
-            T[9] = portrait_texture(r['skin'], r['eyes'])
+            details = {} if mara_face else dict(brow=r['brow'], body_blood=r.get('blood', 0.), **r.get('face', {}))
+            T[9] = portrait_texture(r['skin'], r['eyes'], r.get('iris', 'round'), **details)
         else:
+            T[0] = tint(im[0], r["skin"])
             T[9] = face_texture(im[9], r["skin"], **r.get("face", {}))
-        mara_face = r.get('face_study') == 'copper'  # also fit recipe copies (LOD/rig regression builds)
-        T[8] = _mara_iris(im[8], r["eyes"]) if mara_face else draw_iris(im[8], r["eyes"], r.get("iris", "round"))
+        if not onizaki or r.get('strand_atlas'):
+            T[8] = _mara_iris(im[8], r["eyes"]) if mara_face else draw_iris(im[8], r["eyes"], r.get("iris", "round"))
         if r.get('strand_atlas'):
             T[8] = wardrobe.strand_paint.paint(T[8])
         if stage:
             T[8] = rider_cloth.atlas(T[8]) if rider else stage_suit.cloth_atlas(T[8])
-        T[13] = tint(im[13], r["brow"])
+        if not onizaki:
+            T[13] = tint(im[13], r["brow"])
         T[15] = tint(im[15], r["hair"])
         T[5] = tint(im[5], r["hair"])
         T[4] = tint(im[4], r["top"])
@@ -1071,7 +1079,8 @@ class Generator:
         if r.get("blood"):
             T[4] = splatter(T[4], r["blood"], 4)
             T[2] = splatter(T[2], r["blood"], 2)
-            T[0] = splatter(T[0], r["blood"] * 0.6, 7, region=(0, 0.5, 1, 1))
+            if not onizaki:
+                T[0] = splatter(T[0], r["blood"] * 0.6, 7, region=(0, 0.5, 1, 1))
         tops_white = im[4]
         cloth = tint(tops_white, "#ffffff")  # shared neutral cloth: colour comes from the vertices
 
@@ -1139,6 +1148,11 @@ class Generator:
             if mara_face and pr["mat"].startswith("EyeHighlight"):
                 continue  # the two registered catchlights are in her iris layer
             shape = _mara_face if not onizaki and mara_face and pr["mesh"] == "Face" else None
+            if portrait and not stage:
+                if pr['mesh'] == 'OnizakiHead':
+                    shape = lambda pr, p: rider_portrait.express(p, morph, pr.get('lashes'))
+                elif pr['mesh'] == 'Hair':
+                    shape = rider_portrait.fit_fringe
             P, N = v.skin(pr, G, morph, bind_shape=shape)
             if pr["mat"].startswith(("Hair", "HairBack")) and cut is not None:
                 # shorter cuts: everything below the line is gathered up into a soft bob
@@ -1211,7 +1225,7 @@ class Generator:
                 if not is_face:  # keep moving eye/lip ink bathed in the same light as skin
                     plane = np.maximum(plane, .93)
                 n = N * (1. - .70*plane[:, None]) + (up*1.20 + front*.20)*plane[:, None]
-                if rider:
+                if portrait:
                     lift = rider_portrait.support(p, not is_face)[:,None]
                     n = N*(1-lift)+(up*.93+front*.38)*lift
                     if is_face:
@@ -1696,22 +1710,27 @@ class SeedGenerator:
         return out.finish(r.get("height", 1.0), r.get('waist_lift', 0.))
 
 
+def female(**recipe):
+    """Cast-only defaults: the unadorned Twist donor is also used outside RECIPES."""
+    return dict(skin_base='onizaki', portrait_planes=True, **recipe)
+
+
 RECIPES = {
-    "mara": dict(skin_base='onizaki', face_study='copper', portrait_planes=True, strand_atlas=True, skin="#f5cfb3", eyes=("#784357", "#bc7a80"), brow="#a26c55", hair="#c99675", top="#853e43",
+    "mara": female(face_study='copper', strand_atlas=True, skin="#f5cfb3", eyes=("#784357", "#bc7a80"), brow="#a26c55", hair="#c99675", top="#853e43",
                  bottom="#514e49", shoes="#75513a", wardrobe="mara_rider", waist_lift=0.022,
                  height=1.0, head=0.95, arm_down=63, elbow=28, tilt=1.0, turn=-2.5, head_roll=3.5,
                  bust=(1.0, 0.5),
                  morph={"Fcl_EYE_Natural": 0.6, "Fcl_MTH_Fun": 0.25, "Fcl_BRW_Sorrow": 0.25},
                  jaw=0.78, lid_plane=0.92, face=dict(blush=0.38, porcelain=True)),
-    "pip": dict(skin="#ffe0cf", eyes=("#e2965c", "#8a3f2a"), brow="#a0523d", hair="#e3874f", top="#f1e4c8",
+    "pip": female(skin="#ffe0cf", eyes=("#e2965c", "#8a3f2a"), brow="#a0523d", hair="#e3874f", top="#f1e4c8",
                 bottom="#a1544a", shoes="#6a3b2a", ponytail=0.3, hair_back=False, hair_cut=0.1, height=0.93, head=1.06, tilt=4, turn=-10, arm_down=64,
                 bust=0,
                 jaw=0.12, lid_plane=0.10, morph={"Fcl_ALL_Joy": 0.85}, face=dict(blush=1.0, freckles=True), tie="#3f6e8c"),
-    "rook": dict(skin="#e9c2a6", eyes=("#c23b3b", "#3b0d12"), brow="#1c1a1f", hair="#503638", top="#2d2a30",
+    "rook": female(skin="#e9c2a6", eyes=("#c23b3b", "#3b0d12"), brow="#1c1a1f", hair="#503638", top="#2d2a30",
                  bottom="#3a3238", shoes="#1d1a1c", hair_back=True, height=1.0, head=0.97, blood=1.0, arm_down=74, lean=4, tilt=-7,
                  wardrobe="rook", waist_lift=0.039, trousers="#534850", mantle_color="#725649", morph={"Fcl_BRW_Angry": 0.8, "Fcl_EYE_Angry": 0.6, "Fcl_MTH_Angry": 0.4},
                  jaw=0.93, lid_plane=0.86, face=dict(scar=True, blood=1.0, seed=3)),
-    "sael": dict(skin="#9b6a4e", eyes=("#f2c14e", "#a8641c"), brow="#e8e4dc", hair="#ecebe6", top="#2f5d6b",
+    "sael": female(skin="#9b6a4e", eyes=("#f2c14e", "#a8641c"), brow="#e8e4dc", hair="#ecebe6", top="#2f5d6b",
                  bottom="#2a3340", shoes="#4a3426", iris="slit", ponytail=0.5, hair_back=False, hair_cut=0.16,
                  height=1.03, head=0.95, turn=12, elbow=12, lean=-2, bust=(1.0, 0.5), morph={"Fcl_EYE_Natural": 0.3},
                  face=dict(blush=0.15, paint="#e8e4dc"),
@@ -1750,42 +1769,42 @@ RECIPES = {
                   shoes="#2e2a28", tie="#7a6a50", trim="#9aa8ae", shirt="#bfb8a8", height=0.95, head=0.97, highlight=False,
                   arm_down=62, elbow=14, lean=6, tilt=-6, morph={"Fcl_BRW_Sorrow": 0.4, "eye_zitome": 0.4}),
     # innkeeper: warm plump-looking matron, auburn bun, rose blouse and long apron-brown skirt
-    "odile": dict(skin="#efc3a2", eyes=("#7a4a2a", "#3a2010"), brow="#6a3a24", hair="#8a4a2a", top="#c0706a",
+    "odile": female(skin="#efc3a2", eyes=("#7a4a2a", "#3a2010"), brow="#6a3a24", hair="#8a4a2a", top="#c0706a",
                   bottom="#5a4636", shoes="#4a3022", bun=True, hair_back=False, hair_cut=0.12, skirt=(0.08, 0.34, "#7a5a3e"),
                   height=0.99, head=1.0, arm_down=60, elbow=30, tilt=3, bust=(1.25, 0.6),
                   morph={"Fcl_ALL_Joy": 0.55}, face=dict(blush=0.7, freckles=False)),
     # priestess: serene, very long pale-gold hair, white vestments, gold sash scarf, closed calm eyes
-    "ysolde": dict(skin="#f8e4d6", eyes=("#a8c4e0", "#5a78a0"), brow="#d8c890", hair="#efe1a8", top="#f2efe6",
+    "ysolde": female(skin="#f8e4d6", eyes=("#a8c4e0", "#5a78a0"), brow="#d8c890", hair="#efe1a8", top="#f2efe6",
                    bottom="#e6e2d6", shoes="#c8b890", skirt=(0.04, 0.30, "#f0ede4"), scarf="#d6a845", height=1.02, head=0.97,
                    arm_down=66, elbow=34, tilt=5, bust=(1.0, 0.45), morph={"Fcl_EYE_Natural": 0.5, "Fcl_MTH_Fun": 0.2, "Fcl_BRW_Sorrow": 0.15},
                    face=dict(blush=0.2)),
     # scholar/librarian: dark hair in a tight bun, olive skin, plum-ink long skirt, sharp violet eyes
-    "ines": dict(skin="#c8956e", eyes=("#8a5ab0", "#3a1a5a"), brow="#1c1620", hair="#2a2030", top="#4a3a6a",
+    "ines": female(skin="#c8956e", eyes=("#8a5ab0", "#3a1a5a"), brow="#1c1620", hair="#2a2030", top="#4a3a6a",
                  bottom="#3a2a4a", shoes="#2a2028", bun=True, hair_back=False, hair_cut=0.1, skirt=(0.05, 0.28, "#2e3a5a"),
                  height=1.03, head=0.94, arm_down=62, elbow=40, tilt=-6, turn=8, bust=(0.95, 0.4),
                  morph={"Fcl_BRW_Angry": 0.25, "Fcl_EYE_Natural": 0.4}, face=dict(blush=0.05)),
     # bard: bright teal hair in a long ponytail, magenta tunic, short red cloak, grin
-    "lyra": dict(skin="#f0c8a8", eyes=("#e0509a", "#7a1a4a"), brow="#1a7a7a", hair="#2aa6a0", top="#b03a7a",
+    "lyra": female(skin="#f0c8a8", eyes=("#e0509a", "#7a1a4a"), brow="#1a7a7a", hair="#2aa6a0", top="#b03a7a",
                  bottom="#3a3a5a", shoes="#7a2a3a", ponytail=0.42, hair_back=False, hair_cut=0.13, tie="#f2c84a",
                  cloak=("#a02a3a", 0.85), height=1.0, head=1.03, arm_down=55, elbow=22, turn=-14, tilt=6, sway=1.5, bust=(1.05, 0.55),
                  morph={"Fcl_ALL_Joy": 0.7}, face=dict(blush=0.6, freckles=True, seed=5)),
     # hunter: lean, short chestnut hair, forest-green hooded cloak, moss shorts, wary look
-    "tamsin": dict(skin="#d9a780", eyes=("#c8a040", "#6a4a14"), brow="#3a2618", hair="#5a3a22", top="#4a5a3a",
+    "tamsin": female(skin="#d9a780", eyes=("#c8a040", "#6a4a14"), brow="#3a2618", hair="#5a3a22", top="#4a5a3a",
                    bottom="#5a4a34", shoes="#3a2a1c", hair_back=False, hair_cut=0.09, ponytail=0.18, tie="#2a3a22",
                    cloak=("#3a4a30", 0.62), height=1.04, head=0.96, arm_down=72, lean=3, turn=10, tilt=-3, bust=(0.9, 0.35),
                    morph={"Fcl_EYE_Natural": 0.5, "Fcl_BRW_Angry": 0.2}, face=dict(freckles=True, scar=True, seed=9)),
     # healer/herbalist: gentle, long moss-green hair, sage dress with leaf-brown skirt and cream scarf
-    "brigid": dict(skin="#f1d0b4", eyes=("#6ab07a", "#2a5a3a"), brow="#4a6a3a", hair="#7aa05a", top="#e8e2c4",
+    "brigid": female(skin="#f1d0b4", eyes=("#6ab07a", "#2a5a3a"), brow="#4a6a3a", hair="#7aa05a", top="#e8e2c4",
                    bottom="#6a8a5a", shoes="#6a4a30", skirt=(0.10, 0.32, "#5a7a4a"), scarf="#d8cfa8", height=0.98, head=1.0,
                    arm_down=58, elbow=36, tilt=7, bust=(1.1, 0.5), morph={"Fcl_ALL_Joy": 0.3, "Fcl_BRW_Sorrow": 0.2}, face=dict(blush=0.5, freckles=True, seed=2)),
     # street kid: tiny, scruffy short black hair, grubby grey-brown tunic, mischievous grin, scraped cheek
-    "nell": dict(skin="#b07c58", eyes=("#e8c070", "#8a5a20"), brow="#1c1814", hair="#26201c", top="#8a7a66",
+    "nell": female(skin="#b07c58", eyes=("#e8c070", "#8a5a20"), brow="#1c1814", hair="#26201c", top="#8a7a66",
                  bottom="#4a4036", shoes="#5a4a3a", hair_back=False, hair_cut=0.08, height=0.9, head=1.08, arm_down=60, elbow=20, bust=0,
                  tilt=6, turn=12, morph={"Fcl_MTH_Fun": 0.6, "Fcl_EYE_Fun": 0.3},
                  face=dict(blush=0.4, freckles=True, scar=True, seed=14)),
     # ---- enemies: silhouettes first (hoods, masks, tabards, helmets read at 20 m), faces second ----
     # bandit, hooded scout: dark leather hood and capelet over a ragged cloak, masked, scarred, grimy
-    "bandit_1": dict(skin="#d9b092", eyes=("#8a6a3a", "#3a2a10"), brow="#2a2018", hair="#2a2018", top="#5a4030",
+    "bandit_1": female(skin="#d9b092", eyes=("#8a6a3a", "#3a2a10"), brow="#2a2018", hair="#2a2018", top="#5a4030",
                      bottom="#3a3028", shoes="#2a201a", hair_back=False, hair_cut=0.07, height=0.98, head=0.96,
                      arm_down=70, lean=5, tilt=-6, hood="#3e3226", mask="#2a2420", cloak=("#3d3328", 0.6), blood=0.35,
                      morph={"Fcl_BRW_Angry": 0.7, "Fcl_EYE_Angry": 0.5}, face=dict(scar=True, blood=0.4, seed=21)),
@@ -1795,7 +1814,7 @@ RECIPES = {
                      elbow=10, lean=4, mantle="#6a5a48", mask="#7a2a20", highlight=False,
                      morph={"Fcl_BRW_Angry": 0.6, "Fcl_MTH_Angry": 0.3}),
     # bandit runner: short and wiry, long ponytail, dirty scarf, war-paint smudges, bloodied
-    "bandit_3": dict(skin="#b88a68", eyes=("#c8a040", "#5a3a10"), brow="#1c1814", hair="#3a2a1e", top="#4a4a38",
+    "bandit_3": female(skin="#b88a68", eyes=("#c8a040", "#5a3a10"), brow="#1c1814", hair="#3a2a1e", top="#4a4a38",
                      bottom="#3a3a30", shoes="#2a2620", hair_back=False, hair_cut=0.08, ponytail=0.34, tie="#6a2a20",
                      scarf="#6a5a3a", height=0.92, head=1.02, arm_down=58, elbow=24, lean=8, turn=-10, blood=0.7,
                      morph={"Fcl_MTH_Fun": 0.4, "Fcl_EYE_Angry": 0.4},
@@ -1816,7 +1835,7 @@ RECIPES = {
                       tabard=("#6a1418", "#141214", 0.38), helmet=("#2a2628", "crest", "#9a1e22"), highlight=False,
                       morph={"Fcl_BRW_Angry": 0.45, "Fcl_EYE_Angry": 0.3}),
     # ash cultist: pale, ash-grey hooded robe to the ground with an ember-red stole and ember face paint
-    "cultist_1": dict(skin="#f2e6e0", eyes=("#e0602a", "#7a1a0a"), brow="#c8c0b8", hair="#d8d2cc", top="#6a625c",
+    "cultist_1": female(skin="#f2e6e0", eyes=("#e0602a", "#7a1a0a"), brow="#c8c0b8", hair="#d8d2cc", top="#6a625c",
                       bottom="#4a4440", shoes="#2a2624", hair_back=False, hair_cut=0.08, height=1.0, head=0.95,
                       skirt=(0.03, 0.30, "#5a5450"), scarf="#c2401e", hood="#4a4440", arm_down=72, elbow=38,
                       tilt=-10, morph={"Fcl_EYE_Natural": 0.6, "Fcl_MTH_Close": 0.0},
@@ -1824,14 +1843,14 @@ RECIPES = {
     # ---- catfolk (catfolk.py): the human face and body of the cast, cat eyes, ears and tail ----
     # playful catgirl: ginger hair, cream ears and tail with orange tabby rings, amber slits, coral top and a
     # short flared skirt, winking
-    "mika": dict(skin="#f8dcc6", eyes=("#f4b23e", "#a0521a"), brow="#b86a3a", hair="#e39256", top="#e2684a",
+    "mika": female(skin="#f8dcc6", eyes=("#f4b23e", "#a0521a"), brow="#b86a3a", hair="#e39256", top="#e2684a",
                  bottom="#3a4664", shoes="#6a3a2a", hair_back=False, hair_cut=0.11, skirt=(0.6, 0.27, "#f0e2c4"),
                  tie="#3a4664", height=0.94, head=1.05, arm_down=58, elbow=26, tilt=7, turn=-12,
                  iris="slit", ears=True, tail=0.6, fur="#f2dcb4", tabby="#d9843e", fur_tip="#b8642c",
                  ear_inner="#e7a29a", morph={"Fcl_BRW_Joy": 0.6, "Fcl_MTH_Fun": 0.5, "Fcl_EYE_Joy_R": 0.9}, face=dict(blush=0.8, freckles=True, seed=41)),
     # cold-weather catgirl: long white-silver hair, white fur mantle, ice-blue coat and long navy skirt,
     # silver-tipped ears and tail, pale blue slits, composed
-    "yuki": dict(skin="#fbebe4", eyes=("#cde8f8", "#5a88b8"), brow="#c8ced8", hair="#eef1f6", top="#5a7ca6",
+    "yuki": female(skin="#fbebe4", eyes=("#cde8f8", "#5a88b8"), brow="#c8ced8", hair="#eef1f6", top="#5a7ca6",
                  bottom="#e6e4de", shoes="#4a3a36", hair_back=True, skirt=(0.12, 0.31, "#2e4468"), mantle="#f4f0ea",
                  height=1.01, head=0.97, arm_down=66, elbow=34, tilt=-3, turn=8,
                  iris="slit", ears=True, tail=0.55, fur="#eceff4", fur_tip="#a8b2c2", ear_inner="#dcbcc8",

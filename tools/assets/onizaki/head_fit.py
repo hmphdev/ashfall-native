@@ -1,4 +1,4 @@
-"""Seat the source face, scalp, eyes and mouth together under Mara's retained hair."""
+"""Seat the source face, scalp, eyes and mouth together under the retained hairstyles."""
 from pathlib import Path
 
 import numpy as np
@@ -62,5 +62,8 @@ def head_primitives(v, body):
                 face_detail=is_detail,outline_width=0. if is_detail else .75,pos=p[use],nrm=n[use],uv=uv[use],
                 idx=idx.ravel(),joints=joints[use],weights=weights[use],skin_joints=pal,ibm=body['ibm'],
                 head_w=head_w[use],body_w=body_w[use],source_vertex=ids[use])
+        if is_detail:
+            # Separate eyelash UV island in Character_Face, before atlas packing.
+            pr['lashes'] = (uv[use, 0] < .219) & (uv[use, 1] < .205)
         pr['part']=rig.prim_parts(v,pr);prims.append(pr)
     return prims

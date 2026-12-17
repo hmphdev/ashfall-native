@@ -75,15 +75,14 @@ def main():
         # rig labels. Fitted jacket facings can be within 2 mm of their final position.
         # On Mara the base suit *is* the body; the bolero and all its hardware are not.
         layer = np.asarray(mesh.layers)[vertices['layer']]
+        from onizaki import BODY_ROWS
+        vcoord = vertices['uv'][:,1]
+        body = (layer == name+'_t9') & (vcoord >= BODY_ROWS[0]/512)
         if anime.RECIPES[name].get('wardrobe') in ('mara_stage','mara_rider'):
             from wardrobe.stage_suit import SUIT, HOSE
-            from onizaki import BODY_ROWS
-            vcoord = vertices['uv'][:,1]
             eps = 1.e-5
             fabrics = ((vcoord>=SUIT[0]-eps) & (vcoord<=SUIT[1]+eps)) | ((vcoord>=HOSE[0]-eps) & (vcoord<=HOSE[1]+eps))
-            body = ((layer == name+'_t8') & fabrics) | ((layer == name+'_t9') & (vcoord >= BODY_ROWS[0]/512))
-        else:
-            body = layer == 'anime_t0'  # Odile: stock Twist skin; no shared clothing uses this atlas
+            body |= (layer == name+'_t8') & fabrics
         assert body.any() and (~body).any(), name
         assert not seated[body].any(), f'{name}: cloth fitting moved underlying body geometry'
         for i, side in ((iL, "soft_L"), (iR, "soft_R")):

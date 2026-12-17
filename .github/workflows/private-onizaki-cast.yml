@@ -1,0 +1,64 @@
+name: Onizaki cast review
+on:
+  push:
+    branches: [private/onizaki-cast]
+permissions:
+  contents: write
+jobs:
+  cast:
+    if: github.repository == 'hmphdev/ashfall-house-render' && github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      GH_TOKEN: ${{ github.token }}
+      ACTORS: pip rook sael odile ysolde ines lyra tamsin brigid nell bandit_1 bandit_3 cultist_1 mika yuki
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Use the verified rider packs, wardrobe and rig donors
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri libopengl0
+          pip install numpy scipy pillow trimesh pymeshlab etcpak
+          a=app/src/main/assets
+          gh release download portrait-50000279042-1 -p '*.pak' -p rig.json -D "$a" --clobber
+          (cd "$a" && sha256sum -c ../../../../art/reference/mara-medieval-rider/after-inputs.sha256)
+          cache=tools/assets/.cache/vrm; mkdir -p "$cache"
+          root=https://raw.githubusercontent.com/vrm-c/vrm-specification/94e82dd346fa6cf0337c4421728640e5252dd38e/samples
+          for base in VRM1_Constraint_Twist_Sample Seed-san; do
+            curl -fsSL --retry 3 "$root/$base/vrm/$base.vrm" -o "$cache/$base.vrm"
+          done
+          (cd "$cache" && echo '12c2b97e95e700783a6a550dc0eee2d7880aeedccef9ae67bc4c5a2f0f2631a2  VRM1_Constraint_Twist_Sample.vrm
+          624d0d554bc205bbdc33e22a68a2c3c20edebb3e573011ead8878a65e5329b23  Seed-san.vrm' | sha256sum -c -)
+      - name: Build and check only the selected actors
+        run: |
+          python -u tools/assets/build_assets.py --characters candidate --names $ACTORS
+          python tools/verify_rig.py --assets candidate
+          python tools/assets/check_character_packs.py app/src/main/assets candidate --budget-from art/reference/character-atelier/pack-budget.json
+          (cd candidate && sha256sum meshes.pak textures.pak rig.json) > after-inputs.sha256
+          cp app/src/main/assets/sky_*.sky candidate/
+      - name: Matched native captures
+        run: |
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+          cmake --build build/view --target birch_preview -j3
+          mkdir before after
+          build/view/birch_preview app/src/main/assets app/src/main/assets meshes before $ACTORS
+          build/view/birch_preview candidate candidate meshes after $ACTORS
+          python tools/assets/onizaki/cast_review.py $ACTORS
+          gh release create --draft --target "$GITHUB_SHA" "cast-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            cast-*.jpg after-inputs.sha256 candidate/{meshes.pak,textures.pak,rig.json,character-budget.json} \
+            --title 'Onizaki cast comparison' --notes "Native A/B vs portrait-50000279042-1; source $GITHUB_SHA."
+      - name: Rig and expression regression tests
+        run: |
+          cd tools/assets
+          python -m unittest onizaki.test_body_fit onizaki.test_head_fit wardrobe.test_rider test_character_atelier
+          python test_soft_chest.py

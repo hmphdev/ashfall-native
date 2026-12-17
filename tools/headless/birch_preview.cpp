@@ -52,7 +52,7 @@ bool capture(Renderer& renderer, FrameParams& frame, const std::string& path,
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 5) return fail("usage: birch_preview <stock assets> <pack directory> <pack stem> <out directory>");
+    if (argc < 5) return fail("usage: birch_preview <stock assets> <pack directory> <pack stem> <out directory> [actors...]");
     const bool orbit = std::string(argv[3]) == "meshes_turntable";
     const bool wardrobeStudy = std::string(argv[3]) == "mara_stage_outfit";
     const bool fitStudy = wardrobeStudy || std::string(argv[3]) == "mara_base_fit";
@@ -63,6 +63,11 @@ int main(int argc, char** argv) {
     std::vector<SkyData> sky(1);
     const bool kit = stem == "woodland_kit";
     const bool cast = stem == "meshes";  // packed character inspection stage
+    std::vector<const char*> actors = {"mara", "hobb", "rook"};
+    if (argc > 5) {
+        if (!cast || portrait) return fail("actor selection requires meshes or meshes_turntable");
+        actors.assign(argv+5, argv+argc);
+    }
     const Biome& plains = biomes().at(biomeIndex(kit ? "forest" : "plains"));
     AssetSource::setDirectory(argv[1]);
     if (!textures.load("textures.pak") || !sky[0].load("sky_" + plains.sky + ".sky"))
@@ -80,7 +85,7 @@ int main(int argc, char** argv) {
         appendMesh(stage.opaque, *mesh, Mat4::translation({tree.x, 0, 0}) * Mat4::rotY(PI));
     }
     if (cast) {
-        for (const char* name : {"mara", "hobb", "rook"}) {
+        for (const char* name : actors) {
             const auto* mesh = pack.find(name);
             const auto* rig = pack.rig(name);
             if (!mesh || mesh->idx.empty() || !rig) return fail("cast mesh or matching rig missing");
@@ -154,7 +159,7 @@ int main(int argc, char** argv) {
     bool ok=true;
     if (cast) {
         int index = 0;
-        for (const char* name : {"mara", "hobb", "rook"}) {
+        for (const char* name : actors) {
             FrameParams::PersonPose pose{};
             pose.chunk = &stage;
             pose.index = index++;
@@ -205,6 +210,21 @@ int main(int argc, char** argv) {
                     ok = capture(renderer, frame, prefix+"-"+std::to_string(step*45)+".ppm",
                                  {3.45f*std::sin(angle), .91f, 3.45f*std::cos(angle)}, {0,.82f,0}, 31.f);
                 }
+                if (!ok) break;
+                continue;
+            }
+            if (argc > 5) {
+                // Frame the eyes relative to the neck so short and tall actors share the camera.
+                const auto* rig = pack.rig(name);
+                const int head = rig->find("head");
+                if (head < 0) return fail("actor has no head");
+                const float y = rig->parts[head].pivot.y + .13f;
+                a.sunAzimuth += PI;
+                ok = capture(renderer, frame, prefix+"-face.ppm", {0,y+.04f,.87f}, {0,y,0}, 30.f)
+                  && capture(renderer, frame, prefix+"-turn.ppm", {.56f,y+.04f,.68f}, {0,y,0}, 30.f)
+                  && capture(renderer, frame, prefix+"-front.ppm", {0,.94f,3.58f}, {0,.87f,0}, 31.f)
+                  && capture(renderer, frame, prefix+"-back.ppm", {-1.65f,.98f,-3.17f}, {0,.87f,0}, 31.f);
+                a.sunAzimuth -= PI;
                 if (!ok) break;
                 continue;
             }
