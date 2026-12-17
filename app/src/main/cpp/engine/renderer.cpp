@@ -452,6 +452,48 @@ bool Renderer::buildLit(int debug) {
     return true;
 }
 
+// Upload a contiguous range of pack layers, starting at slice zero in the new array.
+static GLuint uploadTextureArray(const TexturePak& tex, GLenum format, int first, GLsizei count) {
+    GLuint id = 0;
+    glGenTextures(1, &id);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, id);
+    glTexStorage3D(GL_TEXTURE_2D_ARRAY, tex.levels, format, tex.size, tex.size, count);
+    GLenum err = glGetError();
+    if (err == GL_NO_ERROR) {
+        const bool normal = format == GL_COMPRESSED_RG11_EAC;
+        for (GLsizei l = 0; l < count; ++l) {
+            const auto& layer = tex.layers[first + l];
+            const auto& sizes = normal ? layer.normalSizes : layer.albedoSizes;
+            const auto& mips = normal ? layer.normalMips : layer.albedoMips;
+            for (int m = 0; m < tex.levels; ++m) {
+                int s = std::max(1, tex.size >> m);
+                glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, m, 0, 0, l, s, s, 1, format, sizes[m], mips[m]);
+            }
+        }
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        err = glGetError();
+    }
+    if (err != GL_NO_ERROR) {
+        ASH_LOGE("texture array 0x%x (%d layers): GL error 0x%x", format, count, err);
+        glDeleteTextures(1, &id);
+        return 0;
+    }
+    return id;
+}
+
+bool Renderer::ensureFullNormals() {
+    if (!pendingNormals_) return true;
+    const GLuint full = uploadTextureArray(*pendingNormals_, GL_COMPRESSED_RG11_EAC, 0, (GLsizei)pendingNormals_->layers.size());
+    if (!full) return false;  // keep the water array and retry on a later quality change
+    glDeleteTextures(1, &nrmArray_);
+    nrmArray_ = full;
+    pendingNormals_ = nullptr;
+    return true;
+}
+
 bool Renderer::init(const TexturePak& tex, const Quality& q) {
     quality_ = q;
     chunks_.clear();
@@ -598,31 +640,30 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(LineVertex), (void*)12);
     glBindVertexArray(0);
 
-    // ---- texture arrays: ETC2 RGBA (sRGB) albedo + EAC RG11 normals, uploaded straight from the pack ----
-    const GLsizei n = (GLsizei)tex.layers.size(), S = tex.size;
-    for (int arr = 0; arr < 2; ++arr) {
-        GLuint& id = arr ? nrmArray_ : texArray_;
-        GLenum fmt = arr ? GL_COMPRESSED_RG11_EAC : GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC;
-        glGenTextures(1, &id);
-        glBindTexture(GL_TEXTURE_2D_ARRAY, id);
-        glTexStorage3D(GL_TEXTURE_2D_ARRAY, tex.levels, fmt, S, S, n);
-        for (GLsizei l = 0; l < n; ++l)
-            for (int m = 0; m < tex.levels; ++m) {
-                int s = std::max(1, S >> m);
-                const auto& L = tex.layers[l];
-                glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, m, 0, 0, l, s, s, 1, fmt,
-                                          arr ? L.normalSizes[m] : L.albedoSizes[m], arr ? L.normalMips[m] : L.albedoMips[m]);
-            }
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_REPEAT);
-        glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    // ---- texture arrays ----
+    nrmArray_ = 0;  // never reuse or delete a texture name from the previous context
+    pendingNormals_ = &tex;
+    texArray_ = uploadTextureArray(tex, GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC, 0, (GLsizei)tex.layers.size());
+    if (!texArray_) return false;
+    rippleLayer_ = std::max(0, tex.find("water_ripple"));
+    quality_.normalMaps = q.normalMaps && ensureFullNormals();
+    if (!quality_.normalMaps) {
+        // Water samples uRipple from both arrays even with lit normals off. Array sampling clamps
+        // the layer to the available slices, so the same uRipple selects slice 0 here.
+        nrmArray_ = uploadTextureArray(tex, GL_COMPRESSED_RG11_EAC, rippleLayer_, 1);
+        // If the full upload failed, also fall back to the lit programs without normal maps.
+        if (!nrmArray_ || (q.normalMaps && !buildLit(0))) {
+            glDeleteTextures(1, &nrmArray_);
+            glDeleteTextures(1, &texArray_);
+            nrmArray_ = texArray_ = 0;
+            return false;
+        }
     }
     softLayer_ = std::max(0, tex.find("soft"));
-    rippleLayer_ = std::max(0, tex.find("water_ripple"));
     layerMatte_.assign(tex.layers.size(), 0);
     for (size_t l = 0; l < tex.layers.size(); ++l) layerMatte_[l] = layerMinAlpha(tex.layers[l], tex.levels, 192) >= 192;
     ASH_LOGI("matte layers: %d of %zu", (int)std::count(layerMatte_.begin(), layerMatte_.end(), 1), layerMatte_.size());
+    // Anisotropy applies to albedo; both normal array sizes keep the original trilinear filter.
     if (hasAniso_) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
         glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::max(1.f, q.anisotropy));
@@ -734,11 +775,12 @@ void Renderer::setQuality(const Quality& q) {
     if ((q.shadowTaps > 0) != (quality_.shadowTaps > 0)) shadowDirty_ = true;  // not drawn while off
     const bool resized = q.renderShort != quality_.renderShort || (q.dynFps > 0) != (quality_.dynFps > 0);
     quality_ = q;
+    quality_.normalMaps = q.normalMaps && ensureFullNormals();
     if (resized && fxaa_[0].id) {
         updateSceneSize();
         makeSceneTarget();
     }
-    if (litVar_[0].id && (q.shadowTaps != litShadowTaps_ || q.normalMaps != litNormalMaps_)) buildLit(litDebug_);
+    if (litVar_[0].id && (q.shadowTaps != litShadowTaps_ || quality_.normalMaps != litNormalMaps_)) buildLit(litDebug_);
     if (hasAniso_) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
         glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::max(1.f, q.anisotropy));
@@ -1025,14 +1067,6 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
         }
         r.catTris[cat] += r.tris_ - before;
     } } tally{*this, b, before};
-    float nm[9];
-    Mat4::identity().normalMatrix(nm);
-    useLit(mode);
-    if (!shadowed) glUniform1i(lit_.shadowTaps, 0);
-    glUniformMatrix4fv(lit_.model, 1, GL_FALSE, Mat4::identity().m);
-    glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, nm);
-    glBindVertexArray(b.vao);
-    const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
     // Cells are built in (x, z) grid order, not view order. Shading them in that order means a far
     // building can be lit before the near one that covers it, so early-Z rejects almost nothing.
     // Sort the visible cells near-to-far; it costs a few extra draw calls (ranges stop merging) but
@@ -1046,20 +1080,39 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
         bool show = (maxDist <= 0 || d < maxDist) && d < atmos_.hazeEnd + 10.f && visible(c.lo, c.hi);
         if (show) cellOrder_.emplace_back(d, &c);
     }
+    if (cellOrder_.empty()) return;  // no program, uniform or VAO changes for an invisible batch
     std::sort(cellOrder_.begin(), cellOrder_.end(),
               [](const auto& a, const auto& b) { return a.first < b.first; });
+    useLit(mode);
+    if (!shadowed) glUniform1i(lit_.shadowTaps, 0);
+    static constexpr float identity3[] = {1,0,0, 0,1,0, 0,0,1};
+    glUniformMatrix4fv(lit_.model, 1, GL_FALSE, Mat4::identity().m);
+    glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, identity3);
+    glBindVertexArray(b.vao);
+    const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
+    GLsizei first = 0, count = 0;
+    auto flush = [&] {
+        if (!count) return;
+        glDrawElements(GL_TRIANGLES, count, b.indexType, (const void*)(intptr_t)(first * isz));
+        ++draws_;
+        tris_ += count / 3;
+        count = 0;
+    };
     bool shState = shadowed;
     for (const auto& e : cellOrder_) {
         const bool cellSh = shadowed && e.first <= kShadowCull;
         if (cellSh != shState) {
+            flush();
             glUniform1i(lit_.shadowTaps, cellSh ? quality_.shadowTaps : 0);
             shState = cellSh;
         }
-        glDrawElements(GL_TRIANGLES, e.second->count, b.indexType,
-                       (const void*)(intptr_t)(e.second->first * isz));
-        draws_++;
-        tris_ += e.second->count / 3;
+        // Adjacent ranges in the sorted sequence can share a draw without reordering
+        // any geometry (important for coplanar surfaces and the cutout prepass).
+        if (count && first + count != (GLsizei)e.second->first) flush();
+        if (!count) first = (GLsizei)e.second->first;
+        count += e.second->count;
     }
+    flush();
     if (!shState) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
 }
 

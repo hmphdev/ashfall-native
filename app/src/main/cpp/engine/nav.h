@@ -11,6 +11,7 @@
 namespace ash {
 
 struct World;
+struct Vertex;
 
 struct NavGrid {
     static constexpr int kSize = 64;             // 1 m cells across a 64 m chunk
@@ -23,7 +24,10 @@ struct NavGrid {
     std::vector<int32_t> comp;                   // 0 = blocked, >0 = connected component id
 
     bool empty() const { return cost.empty(); }
-    void build(const World& w, const std::vector<std::pair<Vec3, Vec3>>& streets);
+    // Optional makeTerrain surface: 33 x 33 near vertices, x varying fastest, before the skirts.
+    // Borrowed only during build. Without a mesh (e.g. synthetic worlds), sample World::height.
+    void build(const World& w, const std::vector<std::pair<Vec3, Vec3>>& streets,
+               const Vertex* nearTerrain = nullptr);
 
     bool inBounds(int ix, int iz) const { return ix >= 0 && ix < kSize && iz >= 0 && iz < kSize; }
     int index(int ix, int iz) const { return iz * kSize + ix; }

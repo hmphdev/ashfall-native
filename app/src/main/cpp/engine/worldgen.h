@@ -216,6 +216,7 @@ private:
     struct RiverSeg { float x0 = 0, y0 = 0, x1 = 0, y1 = 0, h0 = 0, h1 = 0, w0 = 0, w1 = 0, s0 = 0, s1 = 0; };
     struct RiverNet {
         std::vector<RiverSeg> segs;   // every reach, as segments with their bed height and half width
+        std::unordered_map<int64_t, std::vector<int>> buckets;  // only nonempty 64 m cells
         std::vector<float> lake;      // the water level per raster cell, or kNoLake
         float lakeArea = 0;           // km2, for the diagnostics
         float x0 = 0, z0 = 0;         // the raster's lower corner
@@ -236,15 +237,8 @@ private:
     // The carved height, given the landform height at the same spot.
     void carve(float x, float z, float landH, float* h, float* river, float* water) const;
     RiverField riverField(float x, float z) const;
-    std::shared_ptr<const RiverNet> riverNet() const;
-    mutable Memo<int, RiverNet> riverNetMemo_{8};
-    // Per-64 m cell, the reaches whose bank can reach into it - the same index the trail queries use,
-    // and for the same reason: `riverField` sits on the per-height-query path, so it may not scan the
-    // whole network. Buckets are keyed by the river cell grid id (4), after structures (0/1),
-    // trailDistance (2) and the vista grid (3).
-    struct RiverBucket { std::vector<int> seg; };
-    std::shared_ptr<const RiverBucket> riverBucket(int cx, int cz) const;
-    mutable Memo<int64_t, RiverBucket> riverBucketMemo_{4096};
+    void buildRiverNet();
+    RiverNet riverNet_;  // built before settlement placement, immutable once the seed is published
 
     // Trails, in two cached stages. Stage 1: one raw edge, keyed by its endpoint pair - the rim-to-rim
     // centreline with the ground height at every sample. Stage 2: the edges one structure cell owns

@@ -157,7 +157,7 @@ struct FrameParams {
 
 class Renderer {
 public:
-    // Creates programs, texture arrays and procedural effect meshes on every new GL context.
+    // Creates GL resources on every new context. tex must stay alive and unchanged while normals are deferred.
     bool init(const TexturePak& tex, const Quality& q);
     // Uploads every sky (indexed by Atmosphere::skyA / skyB).
     void setSkies(const std::vector<SkyData>& skies);
@@ -319,6 +319,8 @@ private:
     struct Sky { GLuint tex = 0; float rotation = 0, sunElevation = 0; Vec3 zenith, horizon; };
     std::vector<Sky> skies_;
     GLuint texArray_ = 0, nrmArray_ = 0, shadowTex_ = 0, shadowFbo_ = 0;
+    const TexturePak* pendingNormals_ = nullptr;  // until nrmArray_ holds the full pack; water is always resident
+    bool ensureFullNormals();
     Mat4 shadowVP_{}, lightVP_{};
     Vec3 shadowCentre_{1e9f, 0, 1e9f}, shadowSun_;
     bool shadowDirty_ = true;

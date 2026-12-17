@@ -824,6 +824,45 @@ int navSelftest() {
                "waypoint is walkable and outside colliders");
     }
 
+    // Built-chunk path: a 2 m mesh at a nonzero origin, with no generator to fall back on.
+    {
+        World mesh;
+        mesh.cx = -3;
+        mesh.cz = 7;
+        constexpr int side = 33;
+        auto& verts = mesh.terrain.verts;
+        verts.resize(side * side);
+        for (int j = 0; j < side; ++j)
+            for (int i = 0; i < side; ++i) {
+                Vertex& v = verts[j * side + i];
+                v.px = mesh.x0() + 2 * i;
+                v.pz = mesh.z0() + 2 * j;
+                v.py = kSeaLevel - 0.15f;
+            }
+        // Heights relative to sea level, in row order (00, 10, 01, 11).
+        auto quad = [&](int i, int j, float a, float b, float d, float c) {
+            const int k = j * side + i;
+            verts[k].py = kSeaLevel + a;
+            verts[k + 1].py = kSeaLevel + b;
+            verts[k + side].py = kSeaLevel + d;
+            verts[k + side + 1].py = kSeaLevel + c;
+        };
+        quad(4, 9, -0.25f, 0.75f, -0.25f, -0.25f); // only the +x corner is above water
+        quad(10, 4, 0.f, 2.7f, 0.f, 2.7f);          // x slope exactly 1.35
+        quad(12, 4, 0.f, 4.f, 0.f, 0.f);            // flat on one half; centred slope (1,-1) on diagonal
+        verts.back().py -= 0.004f;                  // last interior centre: 0.151 m deep
+        nav.build(mesh, {}, verts.data());
+
+        expect(nav.walkable(9, 18) && !nav.walkable(8, 19), "x/z orientation on the two triangle halves");
+        expect(!nav.walkable(8, 18) && !nav.walkable(9, 19), "00--11 diagonal stays submerged (not bilinear)");
+        expect(nav.walkable(20, 8), "slope exactly 1.35 accepted");
+        expect(!nav.walkable(24, 8) && nav.walkable(24, 9), "centred slope across diagonal exceeds 1.35; flat half open");
+        expect(nav.walkable(1, 1) && nav.walkable(61, 62) && !nav.walkable(62, 62),
+               "0.15 m depth accepted; last mesh corner takes adjacent cell over threshold");
+        expect(!nav.walkable(0, 1) && !nav.walkable(63, 1) && !nav.walkable(1, 0) && !nav.walkable(1, 63),
+               "one blocked border cell on every mesh edge");
+    }
+
     if (fails) return 1;
     std::printf("NAV SELFTEST PASS\n");
     return 0;

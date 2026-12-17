@@ -9,6 +9,8 @@ set(WORLD_SRC
     ${ENGINE_DIR}/worldgen.cpp
     ${ENGINE_DIR}/biome.cpp)
 
+find_package(Threads REQUIRED)
 add_executable(terrainmap terrainmap.cpp ${WORLD_SRC})
+target_link_libraries(terrainmap PRIVATE Threads::Threads)
 target_include_directories(terrainmap PRIVATE ${ENGINE_DIR})
 target_compile_options(terrainmap PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)

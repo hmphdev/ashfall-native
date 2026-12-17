@@ -20,6 +20,24 @@
 
 namespace ash {
 
+constexpr int kNearTerrainStep = 2;  // metres between near terrain vertices
+
+// Height on makeTerrain's (i,j)--(i+1,j+1) diagonal. x and z are metres from the
+// grid origin: world zero for the collision probe, chunk origin for the built mesh.
+template <class GridHeight>
+inline float sampleNearTerrain(float x, float z, GridHeight gridHeight) {
+    const float fx = x / kNearTerrainStep, fz = z / kNearTerrainStep;
+    const int i = (int)std::floor(fx), j = (int)std::floor(fz);
+    const float u = fx - i, v = fz - j;
+    const float h00 = gridHeight(i, j), h11 = gridHeight(i + 1, j + 1);
+    if (v >= u) {
+        const float h01 = gridHeight(i, j + 1);
+        return h00 + u * (h11 - h01) + v * (h01 - h00);
+    }
+    const float h10 = gridHeight(i + 1, j);
+    return h00 + u * (h10 - h00) + v * (h11 - h10);
+}
+
 struct BoxCollider { float minX, maxX, minZ, maxZ; };
 struct CircleCollider { float x, z, r; };
 
@@ -213,12 +231,12 @@ struct World {
 
 private:
     NavGrid nav_;
-    void makeTerrain(BuildContext& c);
+    size_t makeTerrain(BuildContext& c);  // index of the first surface vertex in terrain.verts
     // The dirt trails: seam-safe decal ribbons clipped to this chunk, junction discs and their
     // standing stones. Called for every chunk; far chunks draw only the stones (the decal pass
     // stops at 90 m, so distance readability is the terrain wear's job).
     void makeTrails(BuildContext& c);
-    void makeWater(BuildContext& c);
+    void makeWater(BuildContext& c, const std::vector<Ground>& ground, int terrainQuads, int terrainStep);
     void buildStructures(BuildContext& c);
     void scatter(BuildContext& c, const ScatterRule& r, int biome, int ruleIndex, const std::vector<Structure>& near);
     ScatterFamily scatterFamily(const BuildContext& c, const ScatterRule& r) const;

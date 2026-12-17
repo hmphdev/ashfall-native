@@ -84,6 +84,8 @@ Python 3 needs numpy, scipy, Pillow, trimesh, pymeshlab, etcpak and (for preview
 
 ## Performance budget (Snapdragon 665 / Adreno 610 class)
 
+Measured loading, map and frame times for the native engine on a Redmi Note 8, with a repeatable A/B harness: [performance report](tools/headless/PERFORMANCE.md).
+
 | Technique | Why |
 |---|---|
 | Render resolution capped by preset (720p short side on BALANCED and HIGH, 540p only on BATTERY) via `SurfaceHolder.setFixedSize` | The display hardware scales it up for free. This is the biggest win on a mid-range GPU. At 720p on a 720p phone the buffer is native, so the textures stay sharp. |
