@@ -8,7 +8,7 @@ permissions:
 jobs:
   packs:
     if: github.event.repository.private && github.repository_owner == 'hmphdev'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # same Blender triangulation and normals as the authored lofts
     timeout-minutes: 55
     env:
       OMP_NUM_THREADS: '1'
