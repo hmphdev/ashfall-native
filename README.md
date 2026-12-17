@@ -84,12 +84,12 @@ Python 3 needs numpy, scipy, Pillow, trimesh, pymeshlab, etcpak and (for preview
 
 ## Performance budget (Snapdragon 665 / Adreno 610 class)
 
-Measured loading, map and frame times for the native engine on a Redmi Note 8, with a repeatable A/B harness: [performance report](tools/headless/PERFORMANCE.md).
+Redmi Note 8 measurements: [720p GPU timings and visual parity](tools/headless/BALANCED_720.md) · [loading, map and earlier frame benchmarks](tools/headless/PERFORMANCE.md).
 
 | Technique | Why |
 |---|---|
 | Render resolution capped by preset (720p short side on BALANCED and HIGH, 540p only on BATTERY) via `SurfaceHolder.setFixedSize` | The display hardware scales it up for free. This is the biggest win on a mid-range GPU. At 720p on a 720p phone the buffer is native, so the textures stay sharp. |
-| One forward pass straight into the window surface; 2x MSAA on every preset | MSAA resolves on-tile on Adreno but isn't free: on a Snapdragon 665 at the fire view (BALANCED) 4x MSAA ran ~15 fps against ~45 fps without it, while removing every effect only recovered ~3 fps. 2x is the ceiling here; without it thin roof and ink edges break into black dots at 540p. There's no HDR render target and no post-processing chain. |
+| Single-sample RGBA8 scene, then FXAA and sun shafts into the output surface | The Android presets request no surface MSAA. The 2× MSAA probe multisamples the output, **not** the world geometry. At native size there is no upscale pass. |
 | Tone mapping (ACES), fog, vignette, grading and dither done in the material shaders | Replaces the web demo's bloom, grade and output passes, which cost 3 full-screen passes there. |
 | Fake bloom: additive halos plus ground light pools | Glow on the windows, fire and lantern for a few hundred pixels instead of a blur chain. |
 | Static scenery in one batch per kind and chunk (one vertex format, every texture in a 2D array), drawn as runs of visible 16 m cells | About 100 draw calls per frame; cheap on this GPU. Triangles are what cost (see the next row). |
@@ -101,12 +101,12 @@ Measured loading, map and frame times for the native engine on a Redmi Note 8, w
 | Normal maps without stored tangents (screen-space derivative frame), skipped beyond 45 m and on BATTERY | No extra vertex data; distant pixels skip the extra normal-map fetch. |
 | Specular only on smooth materials | Matte surfaces (most of the world) skip GGX entirely. |
 | Ink outlines as an inverted-hull pass: characters always, buildings and props on HIGH | One extra draw of the opaque batch, mostly rejected by early-Z. |
-| Foliage cards use alpha-to-coverage with MSAA; cutout casters are alpha-tested in the shadow map | Leaves and needles cast holey shadows. |
+| Alpha-tested foliage depth prepass, then colour at equal depth; cutout casters also test alpha | Leaves and needles retain their coverage on the single-sample scene target and cast shadows with holes. |
 | `mediump` everywhere except positions and shadow coordinates | Adreno runs fp16 at twice the rate. |
 | Depth/stencil invalidated at the end of each frame; 32-byte packed vertices; 16-bit indices where possible | Saves memory bandwidth. |
 | Automatic one-time drop to the BATTERY preset if BALANCED can't hold about 40 fps | Weak or hot devices stay playable. |
 
-Turn the fps counter on in the menu, then tap the fps chip in the top-right corner to cycle the presets: **BATTERY → BALANCED → HIGH**. All three now use 2x MSAA; changing the MSAA probe restarts the activity, because the sample count is fixed when the GL surface is created.
+Turn the fps counter on in the menu, then tap the fps chip in the top-right corner to cycle the presets: **BATTERY → BALANCED → HIGH**. Changing the surface MSAA probe recreates the surface because its sample count is fixed at creation.
 
 Long-press the fps chip to cycle the perf probes. Each one removes a single cost (particles, halos and pools, point lights, the path decal, flames, specular, shadow taps) or overrides MSAA (off, 2x, 4x) or the render resolution (630p, 540p), so its share of the frame can be read straight off the fps counter on the device.
 

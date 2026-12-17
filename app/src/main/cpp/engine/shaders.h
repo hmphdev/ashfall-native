@@ -742,17 +742,17 @@ void main() {
     float lM = luma(m), lNW = luma(nw), lNE = luma(ne), lSW = luma(sw), lSE = luma(se);
     float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
     float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
-    if (lMax - lMin < max(0.0312, lMax * 0.125)) {
-        oColor = vec4(m + godRays(uv) * uRayCol, 1.0);
-        return;
+    vec3 outc = m;
+    if (lMax - lMin >= max(0.0312, lMax * 0.125)) {
+        vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+        float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
+        highp vec2 d = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.0), vec2(8.0)) * uTexel;
+        vec3 a = 0.5 * (tap(uv + d * (1.0 / 3.0 - 0.5)) + tap(uv + d * (2.0 / 3.0 - 0.5)));
+        vec3 b = a * 0.5 + 0.25 * (tap(uv - d * 0.5) + tap(uv + d * 0.5));
+        float lB = luma(b);
+        outc = (lB < lMin || lB > lMax) ? a : b;
     }
-    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
-    float reduce = max((lNW + lNE + lSW + lSE) * 0.03125, 0.0078125);
-    highp vec2 d = clamp(dir / (min(abs(dir.x), abs(dir.y)) + reduce), vec2(-8.0), vec2(8.0)) * uTexel;
-    vec3 a = 0.5 * (tap(uv + d * (1.0 / 3.0 - 0.5)) + tap(uv + d * (2.0 / 3.0 - 0.5)));
-    vec3 b = a * 0.5 + 0.25 * (tap(uv - d * 0.5) + tap(uv + d * 0.5));
-    float lB = luma(b);
-    vec3 outc = (lB < lMin || lB > lMax) ? a : b;
+    // Run the six common shaft samples together, not in both arms of a divergent edge test.
     oColor = vec4(outc + godRays(uv) * uRayCol, 1.0);
 }
 )";
