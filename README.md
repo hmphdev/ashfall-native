@@ -35,6 +35,8 @@ You need JDK 17+, Android SDK platform 35, NDK `27.2.12479018` and CMake `3.22.1
 
 The APK is written to `app/build/outputs/apk/release/app-release.apk`. It is debug-signed so it installs directly with `adb install`. Use your own key before distributing it.
 
+**Woodland walk:** In the regular APK, choose **Visit woodland trail** on the title or pause menu. To build just the same walk as a separate app, use `./gradlew :app:assembleRelease -Pashfall.woodlandWalk=true`. **Ashfall Woodland** (`com.ashfall.game.woodlandwalk`) opens at the trail and does not use the game’s save or signing identity to upgrade it. If an update reports a signature conflict, use the separate app; do not uninstall your game.
+
 ## Melee
 
 Find mercenaries at ruins. Only one engages at a time; townsfolk are not targets.

@@ -77,7 +77,8 @@ class WoodlandWalkActivity : ComponentActivity() {
                     WoodlandStop.entries.forEachIndexed { i, view ->
                         Chip(view.label, accent = stop == i, enabled = ready) { stop = i }
                     }
-                    Chip("Return", onClick = { finish() })
+                    Chip(if (intent.action == android.content.Intent.ACTION_MAIN) "Exit" else "Return",
+                        onClick = { finish() })
                 }
             }
         }

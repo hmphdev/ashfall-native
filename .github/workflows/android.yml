@@ -115,3 +115,23 @@ jobs:
             gh release create "$tag" --title "CI ${GITHUB_REF_NAME}" \
               --notes "Automatic build of ${GITHUB_SHA}."
           gh release upload "$tag" app/build/outputs/apk/release/*.apk --clobber
+
+      # The existing game may have been signed by a different build. This separate
+      # application ID lets the player visit the clearing without replacing a save.
+      - name: Build and verify the standalone woodland walk
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix-woodland-walk-install')
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon :app:assembleRelease -Pashfall.woodlandWalk=true
+          apk=Ashfall-Woodland.apk; cp app/build/outputs/apk/release/app-release.apk "$apk"
+          tools="$ANDROID_HOME/build-tools/35.0.0"; "$tools/apksigner" verify "$apk"
+          python3 tools/headless/verify_woodland_apk.py "$apk" app/src/main/assets --aapt "$tools/aapt" --application-id com.ashfall.game.woodlandwalk
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/woodland.badging"
+          grep -F "launchable-activity: name='com.ashfall.game.WoodlandWalkActivity'" "$RUNNER_TEMP/woodland.badging"
+          grep -Fx "application-label:'Ashfall Woodland'" "$RUNNER_TEMP/woodland.badging"
+          sha256sum "$apk" > Ashfall-Woodland.sha256
+      - name: Publish the verified companion separately from the game
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix-woodland-walk-install')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "ci-${GITHUB_REF_NAME}" Ashfall-Woodland.apk Ashfall-Woodland.sha256 --clobber

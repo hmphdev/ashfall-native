@@ -9,6 +9,10 @@ android {
     compileSdk = 35
     ndkVersion = "27.2.12479018"
 
+    // A separate Android sandbox for players whose installation has a different signing key.
+    val woodlandWalk = providers.gradleProperty("ashfall.woodlandWalk").orNull == "true"
+    if (woodlandWalk) sourceSets.getByName("main").manifest.srcFile("src/woodland/AndroidManifest.xml")
+
     defaultConfig {
         // An opt-in, side-by-side art review APK. Never overwrite the player's main install/save.
         val trailPreview = providers.gradleProperty("ashfall.trailPreview").orNull == "true"
@@ -18,8 +22,9 @@ android {
         val understoryPreview = providers.gradleProperty("ashfall.understoryPreview").orNull == "true"
         val vergePreview = providers.gradleProperty("ashfall.vergePreview").orNull == "true"
         val grassPreview = providers.gradleProperty("ashfall.grassPreview").orNull == "true"
-        require(listOf(trailPreview, pinePreview, rockPreview, treeLodPreview, understoryPreview, vergePreview, grassPreview).count { it } <= 1) { "Select only one art preview" }
+        require(listOf(trailPreview, pinePreview, rockPreview, treeLodPreview, understoryPreview, vergePreview, grassPreview, woodlandWalk).count { it } <= 1) { "Select only one art preview" }
         val (idSuffix, label) = when {
+            woodlandWalk -> ".woodlandwalk" to "Ashfall Woodland"
             grassPreview -> ".grasspreview" to "Ashfall Fine Grass"
             vergePreview -> ".vergepreview" to "Ashfall Trailside Preview"
             understoryPreview -> ".understorypreview" to "Ashfall Foliage Preview"
@@ -32,7 +37,7 @@ android {
         applicationId = "com.ashfall.game$idSuffix"
         manifestPlaceholders["ashfallLabel"] = label
         // Ship the reviewed clearing in the normal game. Keep historic A/B preview APKs on their own settings.
-        val shipWoodland = idSuffix.isEmpty()
+        val shipWoodland = idSuffix.isEmpty() || woodlandWalk
         resValue("bool", "woodland_walk_enabled", shipWoodland.toString())
         minSdk = 26          // GLES 3.0 + AAudio-era devices; covers every SD6xx phone
         targetSdk = 35
@@ -52,6 +57,13 @@ android {
                     "-DASH_WOODLAND_KIT=$woodland", "-DASH_FOREST_BUDGET=$woodland")
             }
         }
+    }
+
+    // On Actions, SDK/Gradle can otherwise choose a different debug-key directory.
+    // Use the restored CI debug key for both APKs, never generate or check in a signing key here.
+    if (providers.environmentVariable("GITHUB_ACTIONS").orNull == "true") {
+        val cachedDebugKey = file("${System.getProperty("user.home")}/.android/debug.keystore")
+        if (cachedDebugKey.isFile) signingConfigs.getByName("debug").storeFile = cachedDebugKey
     }
 
     buildTypes {

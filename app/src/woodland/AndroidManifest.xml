@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Optional, side-by-side woodland walk: only the actual native walk is launchable.
+     This APK cannot open the game's save, doesn't run MainActivity and needs no network. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+    <application android:allowBackup="false" android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher" android:label="${ashfallLabel}"
+        android:theme="@style/Theme.Ashfall" android:appCategory="game" android:hardwareAccelerated="true">
+        <activity android:name="com.ashfall.game.WoodlandWalkActivity" android:exported="true"
+            android:process=":woodland" android:screenOrientation="sensorLandscape" android:resizeableActivity="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
