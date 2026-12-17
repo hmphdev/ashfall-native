@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
+from anime import RECIPES
 from build_assets import CHARACTER_TRIS
 from merge_pak import read_mesh_pak, read_texture_header
 
@@ -20,11 +21,13 @@ def check(base, result):
     report = json.loads((result / 'character-budget.json').read_text())
     recipes = report['triangles']
     records = {}
-    actor_meshes = {name + suffix for name in recipes for suffix in ('', '_lod1', '_lod2')}
+    suffixes = ('', '_lod1', '_lod2')
+    actor_meshes = {name + suffix for name in recipes for suffix in suffixes}
+    cast = {name + suffix for name in RECIPES for suffix in suffixes}
     for directory in (base, result):
         pak = read_mesh_pak(directory / 'meshes.pak')
         # Hash non-character payloads so the large original arrays can be released.
-        actors, world, used = {}, {}, set()
+        actors, world, used, world_layers = {}, {}, set(), set()
         for r in pak['meshes']:
             v, i, n = r['verts'], r['idx'], r['name']
             if n in actor_meshes:
@@ -33,6 +36,8 @@ def check(base, result):
                 used.update(pak['names'][s] for s in np.unique(v['layer']))
                 actors[n] = (len(i) // 3, v.nbytes + i.nbytes)
             else:
+                if n not in cast:
+                    world_layers.update(pak['names'][s] for s in np.unique(v['layer']))
                 h = hashlib.sha256(v)
                 for arr in (i, r['lo'], r['hi']):
                     h.update(arr)
@@ -45,7 +50,7 @@ def check(base, result):
                 f.seek(e['no']); h.update(f.read(e['nl']))
                 blobs[e['name']] = (h.digest(), e['flags'])
         assert used <= blobs.keys(), used - blobs.keys()
-        records[directory] = actors, world, used, blobs, pak['names']
+        records[directory] = actors, world, used, blobs, pak['names'], world_layers
         del pak
     a, b = records[base], records[result]
     assert a[1] == b[1] and b[4][:len(a[4])] == a[4], 'non-character mesh or original layer index changed'
@@ -53,7 +58,8 @@ def check(base, result):
     old_rig, new_rig = (json.loads((p / 'rig.json').read_text()) for p in (base, result))
     assert old_rig.keys() == new_rig.keys(), 'rig manifest names changed'
     assert all(old_rig[k] == new_rig[k] for k in old_rig.keys() - actor_meshes), 'unrelated rig changed'
-    assert all(a[3][k] == b[3][k] for k in a[3].keys() - b[2]), 'unrelated texture changed'
+    untouched_layers = (a[3].keys() - b[2]) | a[5]  # includes textures shared with props/viewmodels
+    assert all(a[3][k] == b[3][k] for k in untouched_layers), 'unrelated texture changed'
     for n, expected in recipes.items():
         levels = [n, n + '_lod1', n + '_lod2']
         counts = [b[0][k][0] for k in levels]

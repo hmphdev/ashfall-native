@@ -33,6 +33,20 @@ class AtelierTests(unittest.TestCase):
         self.assertTrue(np.isfinite(uv).all())
         self.assertGreater(uv[:, 1].max() - uv[:, 1].min(), .7)
 
+    def test_iris_value_structure(self):
+        # Samples in unit-eye coordinates, independent of source atlas layout.
+        # Preserve an upper-lid shadow, a bright lower crescent, a dark rim
+        # and a narrower slit pupil than the ordinary round one.
+        x = np.array([0., 0., 0., 0., .22])
+        y = np.array([0., -.72, .68, .98, 0.])
+        colors = np.array([.45, .57, .32]), np.array([.24, .31, .15])
+        normal = anime._iris_paint(x, y, *colors, 'round').mean(axis=1)
+        slit = anime._iris_paint(x, y, *colors, 'slit').mean(axis=1)
+        self.assertGreater(normal[2], 1.5 * normal[1])
+        self.assertGreater(normal[2], 2 * normal[3])
+        self.assertGreater(normal[1], 2 * normal[0])
+        self.assertGreater(slit[4], 2 * normal[4])
+
     def test_baked_mesh_layout(self):
         for name in ('mara', 'hobb', 'rook'):
             with self.subTest(name=name), np.load(Path(__file__).with_name('wardrobe') / (name+'.npz')) as data:
