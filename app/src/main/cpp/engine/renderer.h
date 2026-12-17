@@ -189,7 +189,7 @@ private:
         GLsizei count = 0;
         GLenum indexType = GL_UNSIGNED_INT;
         const std::vector<uint32_t>* sourceIndices=nullptr; // owned by resident World or nearIndices_
-        struct Selection { GLuint ibo=0; GLsizei count=0; std::vector<uint32_t> key; };
+        struct Selection { GLuint ibo=0; bool uploaded=false; unsigned stable=0; std::vector<uint32_t> key; };
         mutable Selection color,shadow;
     };
     struct LitProgram {
@@ -232,6 +232,7 @@ private:
     LitProgram litVar_[kLitModes];
     int litCur_ = -1;
     unsigned frameNo_ = 0, litStamp_[kLitModes] = {};
+    bool modelIsIdentity_[kLitModes] = {};
     const FrameParams* frame_ = nullptr;
     float toonV_ = 1.f, outlineV_ = 0.f, fadeV_[2] = {0.f, 0.f}, fxAlphaV_ = 1.f, pushV_ = 0.f;
     int skinV_ = 0;

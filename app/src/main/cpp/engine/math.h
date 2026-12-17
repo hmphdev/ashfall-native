@@ -209,8 +209,25 @@ struct Rng {
 };
 
 // Same hash/value-noise/fbm as the web spike, so terrain and foliage shapes match.
+inline double latticeSin(double a) {
+#if defined(__aarch64__)
+    // Bionic's sin takes the general multiword reduction path for ordinary world
+    // coordinates (millions of radians). Fold to the nearest quadrant with two
+    // fused operations. Below 2^26 the integer quadrant is exact; even a rounded
+    // half-way choice just selects the adjacent, equally valid quadrant.
+    if (std::fabs(a) < 0x1p26) {
+        double q = std::nearbyint(a * 0x1.45f306dc9c883p-1);
+        double r = std::fma(q, -0x1.921fb54442d18p+0, a);
+        r = std::fma(q, -0x1.1a62633145c07p-54, r);
+        int quadrant = (int)q;
+        double v = (quadrant & 1) ? std::cos(r) : std::sin(r);
+        return (quadrant & 2) ? -v : v;
+    }
+#endif
+    return std::sin(a);
+}
 inline double hash2(double x, double z) {
-    double s = std::sin(x * 127.1 + z * 311.7) * 43758.5453;
+    double s = latticeSin(x * 127.1 + z * 311.7) * 43758.5453;
     return s - std::floor(s);
 }
 inline double valueNoise(double x, double z) {

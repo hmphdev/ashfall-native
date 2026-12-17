@@ -32,8 +32,14 @@ data class GraphicsSettings(
     val fxaa: Boolean,
     val sunShafts: Boolean,
 ) {
-    /** The scene's short side on a screen whose short side is [screenShort]. */
-    fun renderShort(screenShort: Int): Int = if (resolution <= 0) screenShort else minOf(resolution, screenShort)
+    /** Smooth also budgets the long edge: a 19.5:9 phone otherwise draws 22% more pixels than 16:9. */
+    fun renderShort(screenShort: Int, screenLong: Int = 0): Int {
+        val short = if (resolution <= 0) screenShort else minOf(resolution, screenShort)
+        if (this != Quality.SMOOTH.settings || screenLong <= 0 || screenShort <= 0) return short
+        // Keep the full field of view. On wider displays, scale both axes rather than cropping.
+        val byWidth = SMOOTH_MAX_LONG_SIDE.toLong() * screenShort / screenLong
+        return if (byWidth >= short) short else maxOf(1, (byWidth.toInt() / 8) * 8)
+    }
 
     /** The engine upscales (rather than the display) when SGSR is picked and there is something to upscale. */
     fun engineUpscales(screenShort: Int): Boolean =
@@ -54,7 +60,7 @@ data class GraphicsSettings(
         if (upscaler == Upscaler.SGSR) 1 else 0,
         dynamicFps,
         65,  // dynamic resolution never goes below 65% of the render resolution
-        if (this == Quality.BALANCED.settings) 1 else 0, // pilot only on the exact Balanced preset
+        if (this == Quality.BALANCED.settings || this == Quality.SMOOTH.settings) 1 else 0, // same woodland scene
     )
 
     /** The preset these settings are, or null when they're custom. */
@@ -63,7 +69,8 @@ data class GraphicsSettings(
     fun label(): String = preset()?.label ?: "CUSTOM"
 
     companion object {
-        val RESOLUTIONS = listOf(480, 540, 600, 720, 900, 1080)
+        private const val SMOOTH_MAX_LONG_SIDE = 1120
+        val RESOLUTIONS = listOf(360, 480, 540, 576, 600, 720, 900, 1080)
         val DYNAMIC_FPS = listOf(0, 30, 45, 60)
     }
 }

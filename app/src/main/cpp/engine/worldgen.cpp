@@ -1,4 +1,5 @@
 #include "worldgen.h"
+#include "river_raster_cache.h"
 #include "world.h"
 
 #include <algorithm>
@@ -193,6 +194,9 @@ namespace {
 // the carve is what puts detail back into the channel.
 constexpr float kRiverMpp = 40.f;
 constexpr int kRiverN = 320;
+// Bump when the raster geometry, seed offsets, landform-only math/noise or biome inputs change.
+// Changes to the flood, settlements or trails do not invalidate these pre-flood samples.
+constexpr uint32_t kRiverRasterVersion = 1;
 
 // Drainage over which a cell counts as a channel. In cells: 120 cells x 576 m2 is ~7 hectares of
 // catchment, which over this terrain gives ~178 km of river across the 12 km raster - a density that
@@ -268,12 +272,14 @@ void WorldGen::buildRiverNet() {
                         h[(size_t)j * N + i] = land(x, z, nullptr, nullptr, true);
                     }
         };
-        // Only parallelize the independent samples. The flood and its tie order stay serial.
-        const int lanes = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
-        std::vector<std::thread> samplers;
-        for (int k = 1; k < lanes; ++k) samplers.emplace_back(sampleRows, N * k / lanes, N * (k + 1) / lanes);
-        sampleRows(0, N / lanes);
-        for (auto& t : samplers) t.join();
+        river_cache::loadOrSample(seed_, kRiverRasterVersion, h, [&] {
+            // Only parallelize the independent samples. The flood and its tie order stay serial.
+            const int lanes = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
+            std::vector<std::thread> samplers;
+            for (int k = 1; k < lanes; ++k) samplers.emplace_back(sampleRows, N * k / lanes, N * (k + 1) / lanes);
+            sampleRows(0, N / lanes);
+            for (auto& t : samplers) t.join();
+        });
 
         // 2. Fill the depressions: a priority flood from every cell already under the sea, each
         //    hollow raised to the lowest rim that reaches it. 1e-4 of slope per step keeps every cell
@@ -511,13 +517,15 @@ void WorldGen::buildRiverNet() {
     // Scatter the reaches into their old conservative query boxes once, in segment
     // order (ties choose the first reach). Height queries now read immutable buckets
     // without scanning the whole network on misses or locking any shared memo on hits.
-    const float pad = kRiverHalfWidthMax + kChunk * 0.7072f + kRiverHalfWidthMax;
+    // A reach farther than the maximum bank width can never affect the carve
+    // (including the nearest-reach tie rule). Index only boxes it can touch.
+    const float pad = kRiverHalfWidthMax + 0.01f;
     for (size_t i = 0; i < net.segs.size(); ++i) {
         const RiverSeg& s = net.segs[i];
-        const int x0 = (int)std::ceil((std::min(s.x0, s.x1) - pad) / kChunk - 0.5f);
-        const int x1 = (int)std::floor((std::max(s.x0, s.x1) + pad) / kChunk - 0.5f);
-        const int z0 = (int)std::ceil((std::min(s.y0, s.y1) - pad) / kChunk - 0.5f);
-        const int z1 = (int)std::floor((std::max(s.y0, s.y1) + pad) / kChunk - 0.5f);
+        const int x0 = (int)std::floor((std::min(s.x0, s.x1) - pad) / kChunk);
+        const int x1 = (int)std::floor((std::max(s.x0, s.x1) + pad) / kChunk);
+        const int z0 = (int)std::floor((std::min(s.y0, s.y1) - pad) / kChunk);
+        const int z1 = (int)std::floor((std::max(s.y0, s.y1) + pad) / kChunk);
         for (int z = z0; z <= z1; ++z)
             for (int x = x0; x <= x1; ++x) net.buckets[cellKey(4, x, z)].push_back((int)i);
     }
@@ -1249,10 +1257,14 @@ void insertTrailVertexImpl(std::vector<Vec2>& poly, std::vector<float>& h, const
 
 void WorldGen::trailNodes(float x, float z, float radius, std::vector<Structure>& out) const {
     out.clear();
-    std::vector<Structure> near;
-    structuresNear(x, z, radius, near);
-    for (const Structure& s : near)
+    // Camps never link to trails. Rolling the smaller camp grid here used to
+    // dominate cold partner searches, only for every result to be discarded.
+    const int r = (int)std::ceil((radius + 90.f) / kBigCell);
+    const int cx = (int)std::floor(x / kBigCell), cz = (int)std::floor(z / kBigCell);
+    for (int dz = -r; dz <= r; ++dz) for (int dx = -r; dx <= r; ++dx) {
+        const Structure s = cellStructure(0, cx + dx, cz + dz);
         if (isTrailNode(s.kind) && distXZ(s.x, s.z, x, z) <= radius) out.push_back(s);
+    }
 }
 
 std::shared_ptr<const std::vector<int64_t>> WorldGen::pickedPartners(int64_t nodeId) const {
@@ -1400,6 +1412,7 @@ bool WorldGen::buildRawTrail(const Structure& s, const Structure& t, RawTrail& o
     const float phase = r.range(0.f, 4000.f), phase2 = r.range(0.f, 4000.f);
     const int ncp = std::max(4, (int)std::lround(span / kTrailCp) + 1);
     std::vector<Vec2> cp(ncp);
+    std::vector<bool> settled(ncp, false);
     auto lay = [&](int i, float wob) {
         const float u = (float)i / (ncp - 1);
         const float along = span * u;
@@ -1417,8 +1430,11 @@ bool WorldGen::buildRawTrail(const Structure& s, const Structure& t, RawTrail& o
     for (int it = 0; it < 6; ++it) {
         bool moved = false;
         for (int i = 1; i < ncp - 1; ++i) {
+            // The hazard depends on this point, not on the neighbouring control
+            // points. An unchanged optimum cannot move on any later sweep.
+            if (settled[i]) continue;
             float best = trailHazard(cp[i].x, cp[i].y, dx, dy, foreign);
-            if (best <= 0.f) continue;
+            if (best <= 0.f) { settled[i] = true; continue; }
             Vec2 bestP = cp[i];
             for (int k = 0; k < 9; ++k) {
                 const float off = ((float)k - 4.f) * 6.f;
@@ -1444,7 +1460,7 @@ bool WorldGen::buildRawTrail(const Structure& s, const Structure& t, RawTrail& o
             if (bestP.x != cp[i].x || bestP.y != cp[i].y) {
                 cp[i] = bestP;
                 moved = true;
-            }
+            } else settled[i] = true;
         }
         if (!moved) break;
     }
@@ -1785,8 +1801,12 @@ float WorldGen::trailDistance(float x, float z) const {
         const float reach = 64.f + kChunk * 0.7072f + kTrailHalfWidth + 1.f;
         trailsNear((cx + 0.5f) * kChunk, (cz + 0.5f) * kChunk, reach, edges);
         for (const TrailEdge& e : edges)
-            for (size_t i = 0; i + 1 < e.poly.size(); ++i)
-                segs.push_back(TrailSeg{e.poly[i].x, e.poly[i].y, e.poly[i + 1].x, e.poly[i + 1].y});
+            for (size_t i = 0; i + 1 < e.poly.size(); ++i) {
+                const Vec2 a = e.poly[i], b = e.poly[i + 1];
+                if (std::max(a.x, b.x) < cx*kChunk-64.f || std::min(a.x, b.x) > (cx+1)*kChunk+64.f ||
+                    std::max(a.y, b.y) < cz*kChunk-64.f || std::min(a.y, b.y) > (cz+1)*kChunk+64.f) continue;
+                segs.push_back(TrailSeg{a.x, a.y, b.x, b.y});
+            }
         return segs;
     });
     float best = 1e9f;

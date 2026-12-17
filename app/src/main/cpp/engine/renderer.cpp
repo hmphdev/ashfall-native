@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <chrono>
 #include <string>
 
+#include "program_cache.h"
 #include "shaders.h"
 
 namespace {
@@ -38,6 +40,7 @@ namespace {
 
 GLuint compileShader(GLenum type, const std::string& src) {
     GLuint s = glCreateShader(type);
+    if (!s) return 0;
     const char* c = src.c_str();
     glShaderSource(s, 1, &c, nullptr);
     glCompileShader(s);
@@ -53,10 +56,19 @@ GLuint compileShader(GLenum type, const std::string& src) {
     return s;
 }
 
-GLuint linkProgram(const std::string& vs, const std::string& fs) {
-    GLuint v = compileShader(GL_VERTEX_SHADER, vs), f = compileShader(GL_FRAGMENT_SHADER, fs);
-    if (!v || !f) return 0;
+GLuint linkProgram(ProgramCache& cache, const std::string& slot, const std::string& vs, const std::string& fs) {
+    uint64_t key = 0;
+    if (cache.enabled()) {
+        key = cache.key(vs, fs);
+        if (GLuint p = cache.load(slot, key)) return p;
+    }
+    GLuint v = compileShader(GL_VERTEX_SHADER, vs);
+    if (!v) return 0;
+    GLuint f = compileShader(GL_FRAGMENT_SHADER, fs);
+    if (!f) { glDeleteShader(v); return 0; }
     GLuint p = glCreateProgram();
+    if (!p) { glDeleteShader(v); glDeleteShader(f); return 0; }
+    const bool save = cache.enabled() && cache.requestBinary(p);
     glAttachShader(p, v);
     glAttachShader(p, f);
     glLinkProgram(p);
@@ -71,6 +83,7 @@ GLuint linkProgram(const std::string& vs, const std::string& fs) {
         glDeleteProgram(p);
         return 0;
     }
+    if (save) cache.store(slot, key, p);
     return p;
 }
 
@@ -403,6 +416,7 @@ static int layerMinAlpha(const TextureLayerData& L, int levels, int floor) {
 }
 
 bool Renderer::buildLit(int debug) {
+    ProgramCache cache;
     for (auto& lp : litVar_)
         if (lp.id) glDeleteProgram(lp.id), lp.id = 0;
     std::string fsHead = shaders::kLitFSHead;
@@ -426,7 +440,9 @@ bool Renderer::buildLit(int debug) {
         if (m == kTerrainMatteMode) defs += "#define FIXED_SPEC 0\n";
         fs.insert(afterVersion, defs);
         LitProgram& lp = litVar_[m];
-        lp.id = linkProgram(vs, fs + shaders::kFinalize + shaders::kLitFSBody);
+        // A probe can replace the last debug variant, but never the normal return-launch entry.
+        const std::string slot = (debug ? "debug-lit-" : "lit-") + std::to_string(m);
+        lp.id = linkProgram(cache, slot, vs, fs + shaders::kFinalize + shaders::kLitFSBody);
         if (!lp.id) return false;
         GLuint p = lp.id;
         auto U = [&](const char* n) { return glGetUniformLocation(p, n); };
@@ -444,6 +460,13 @@ bool Renderer::buildLit(int debug) {
         lp.tex = U("uTex"); lp.nrm = U("uNrm"); lp.shadow = U("uShadow"); lp.debug = U("uDebug");
         lp.shadowTaps = U("uShadowTaps"); lp.normalMap = U("uNormalMap"); lp.terrain = U("uTerrain");
         lp.glowCol = U("uGlowCol"); lp.toon = U("uToon"); lp.outline = U("uOutline"); lp.weather = U("uWeather");
+        // Sampler assignments belong to the program, not the frame. Binary loads
+        // start with default uniforms too, so initialize on both link paths.
+        glUseProgram(p);
+        if (lp.tex >= 0) glUniform1i(lp.tex, 0);
+        if (lp.shadow >= 0) glUniform1i(lp.shadow, 1);
+        if (lp.nrm >= 0) glUniform1i(lp.nrm, 2);
+        modelIsIdentity_[m] = false;
         litStamp_[m] = 0;
     }
     lit_ = litVar_[0];
@@ -463,13 +486,24 @@ static GLuint uploadTextureArray(const TexturePak& tex, GLenum format, int first
     GLenum err = glGetError();
     if (err == GL_NO_ERROR) {
         const bool normal = format == GL_COMPRESSED_RG11_EAC;
-        for (GLsizei l = 0; l < count; ++l) {
-            const auto& layer = tex.layers[first + l];
-            const auto& sizes = normal ? layer.normalSizes : layer.albedoSizes;
-            const auto& mips = normal ? layer.normalMips : layer.albedoMips;
-            for (int m = 0; m < tex.levels; ++m) {
-                int s = std::max(1, tex.size >> m);
-                glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, m, 0, 0, l, s, s, 1, format, sizes[m], mips[m]);
+        // GLES accepts tightly packed slices of one mip in a single upload. The
+        // pack is layer-major; gather small batches instead of entering the
+        // driver for each of ~1,700 subimages (most of them tiny tail mips).
+        std::vector<uint8_t> packed;
+        for (int m = 0; m < tex.levels; ++m) {
+            const int side = std::max(1, tex.size >> m);
+            const size_t bytes = tex.layers[first].albedoSizes[m]; // both block formats are 16 bytes
+            const GLsizei batch = std::max<size_t>(1, (2u << 20) / bytes);
+            for (GLsizei l = 0; l < count; l += batch) {
+                const GLsizei n = std::min(batch, count - l);
+                auto data = [&](int i) { const auto& layer = tex.layers[first + l + i];
+                    return normal ? layer.normalMips[m] : layer.albedoMips[m]; };
+                if (n > 1) {
+                    packed.resize(n * bytes);
+                    for (int i = 0; i < n; ++i) std::memcpy(packed.data() + i * bytes, data(i), bytes);
+                }
+                glCompressedTexSubImage3D(GL_TEXTURE_2D_ARRAY, m, 0, 0, l, side, side, n, format,
+                                          (GLsizei)(n * bytes), n == 1 ? data(0) : packed.data());
             }
         }
         glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -515,15 +549,16 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     // ---- programs ---- (ids from a previous GL context mean nothing in this one)
     for (auto& lp : litVar_) lp.id = 0;
     if (!buildLit(0)) return false;
-    shadowProg_ = linkProgram(shaders::kShadowVS, shaders::kShadowFS);
+    ProgramCache cache;
+    shadowProg_ = linkProgram(cache, "shadow", shaders::kShadowVS, shaders::kShadowFS);
     // cutout casters: the same program with the leaf-dab billboarding compiled in (dabs face the light)
-    { std::string vs = shaders::kShadowVS; vs.insert(vs.find('\n') + 1, "#define FIXED_DAB 1\n"); shadowCutProg_ = linkProgram(vs, shaders::kShadowCutFS); }
-    skyProg_ = linkProgram(shaders::kSkyVS, std::string(shaders::kSkyFSHead) + shaders::kFinalize + shaders::kSkyFSBody);
+    { std::string vs = shaders::kShadowVS; vs.insert(vs.find('\n') + 1, "#define FIXED_DAB 1\n"); shadowCutProg_ = linkProgram(cache, "shadow-cut", vs, shaders::kShadowCutFS); }
+    skyProg_ = linkProgram(cache, "sky", shaders::kSkyVS, std::string(shaders::kSkyFSHead) + shaders::kFinalize + shaders::kSkyFSBody);
     for (int v = 0; v < 2; ++v) {
         std::string fs = shaders::kFxaaFS;
         if (v) fs.insert(fs.find('\n') + 1, "#define NO_FXAA\n");
         FxaaProg& P = fxaa_[v];
-        P.id = linkProgram(shaders::kFxaaVS, fs);
+        P.id = linkProgram(cache, v ? "post" : "post-fxaa", shaders::kFxaaVS, fs);
         if (!P.id) return false;
         auto U = [&](const char* n) { return glGetUniformLocation(P.id, n); };
         P.tex = U("uScene"); P.texel = U("uTexel"); P.uvScale = U("uUvScale"); P.uvMax = U("uUvMax");
@@ -542,7 +577,7 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
             std::string fs = ver + (v ? std::string("#define SGSR\n") + (hasGather_ ? "#define HAS_GATHER\n" : "") : "") +
                              shaders::kUpscaleFS;
             UpProg& P = up_[v];
-            P.id = linkProgram(vs, fs);
+            P.id = linkProgram(cache, v ? "up-sgsr" : "up-linear", vs, fs);
             if (!P.id) return false;
             P.src = glGetUniformLocation(P.id, "uSrc");
             P.srcInfo = glGetUniformLocation(P.id, "uSrcInfo");
@@ -557,12 +592,12 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     sceneFbo_ = sceneTex_ = sceneDepth_ = postFbo_ = postTex_ = 0;  // ids of a previous context
     glGenVertexArrays(1, &fxaaVao_);
     glBindVertexArray(0);
-    glowProg_ = linkProgram(shaders::kGlowVS, shaders::kGlowFS);
-    particleProg_ = linkProgram(shaders::kParticleVS, shaders::kParticleFS);
-    waterProg_ = linkProgram(shaders::kWaterVS, std::string(shaders::kWaterFSHead) + shaders::kFinalize + shaders::kWaterFSBody);
-    lineProg_ = linkProgram(shaders::kLineVS, shaders::kLineFS);
-    swordProg_.id = linkProgram(kSwordVS, std::string(kSwordFS) + shaders::kFinalize + kSwordFSBody);
-    combatMark_.id = linkProgram(kCombatMarkVS, kCombatMarkFS);
+    glowProg_ = linkProgram(cache, "glow", shaders::kGlowVS, shaders::kGlowFS);
+    particleProg_ = linkProgram(cache, "particle", shaders::kParticleVS, shaders::kParticleFS);
+    waterProg_ = linkProgram(cache, "water", shaders::kWaterVS, std::string(shaders::kWaterFSHead) + shaders::kFinalize + shaders::kWaterFSBody);
+    lineProg_ = linkProgram(cache, "line", shaders::kLineVS, shaders::kLineFS);
+    swordProg_.id = linkProgram(cache, "sword", kSwordVS, std::string(kSwordFS) + shaders::kFinalize + kSwordFSBody);
+    combatMark_.id = linkProgram(cache, "combat-mark", kCombatMarkVS, kCombatMarkFS);
     if (!shadowProg_ || !shadowCutProg_ || !skyProg_ || !glowProg_ || !particleProg_ || !waterProg_ || !lineProg_ ||
         !swordProg_.id || !combatMark_.id) return false;
     GLuint p = 0;
@@ -711,25 +746,28 @@ void Renderer::addChunk(const World& w, bool replacing) {
     ChunkGpu c;
     c.w = &w;
     c.treeLods.fill(World::TREE_UNSET);
-    c.opaque = uploadMesh(w.opaque);
-    c.foliage = uploadMesh(w.foliage);
-    c.grass = uploadMesh(w.grass);
-    c.blades = uploadMesh(w.blades);
-    c.clutter = uploadMesh(w.clutter);
-    c.clutterCut = uploadMesh(w.clutterCut);
-    c.terrain = uploadMesh(w.terrain);
+    // Far chunks often have no water, people or clutter. A zero-count batch is
+    // already skipped at draw time; don't allocate a VAO and two empty buffers.
+    auto resident = [this](const MeshBuilder& m) { return m.idx.empty() ? Batch{} : uploadMesh(m); };
+    c.opaque = resident(w.opaque);
+    c.foliage = resident(w.foliage);
+    c.grass = resident(w.grass);
+    c.blades = resident(w.blades);
+    c.clutter = resident(w.clutter);
+    c.clutterCut = resident(w.clutterCut);
+    c.terrain = resident(w.terrain);
     c.terrainMatte = true;
     for (int L : w.terrainLayers)
         c.terrainMatte = c.terrainMatte && L >= 0 && L < (int)layerMatte_.size() && layerMatte_[L];
-    c.water = uploadMesh(w.water);
-    c.decals = uploadMesh(w.decals);
-    c.characters = uploadMesh(w.characters);
+    c.water = resident(w.water);
+    c.decals = resident(w.decals);
+    c.characters = resident(w.characters);
     if(!w.budgetCasters.idx.empty()){c.casters=uploadMesh(w.budgetCasters);c.casters.sourceIndices=&w.budgetCasters.idx;}
     c.opaque.sourceIndices=&w.opaque.idx; c.foliage.sourceIndices=&w.foliage.idx;
     c.terrain.sourceIndices=&w.terrain.idx; c.clutter.sourceIndices=&w.clutter.idx;
     c.grass.sourceIndices=&w.grass.idx; c.blades.sourceIndices=&w.blades.idx; c.clutterCut.sourceIndices=&w.clutterCut.idx;
-    c.halos = uploadGlow(w.halos, w.haloIdx);
-    c.pools = uploadGlow(w.pools, w.poolIdx);
+    if (!w.haloIdx.empty()) c.halos = uploadGlow(w.halos, w.haloIdx);
+    if (!w.poolIdx.empty()) c.pools = uploadGlow(w.pools, w.poolIdx);
     chunks_.push_back(std::move(c));
     order_.clear();
     // a new chunk that reaches the shadow map's area has to be in it. (Its centre within 120 m used to
@@ -1119,9 +1157,12 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     if (cellOrder_.empty()) return;  // no program, uniform or VAO changes for an invisible batch
     useLit(mode);
     if (!shadowed) glUniform1i(lit_.shadowTaps, 0);
-    static constexpr float identity3[] = {1,0,0, 0,1,0, 0,0,1};
-    glUniformMatrix4fv(lit_.model, 1, GL_FALSE, Mat4::identity().m);
-    glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, identity3);
+    if (!modelIsIdentity_[mode]) {
+        static constexpr float identity3[] = {1,0,0, 0,1,0, 0,0,1};
+        if (lit_.model >= 0) glUniformMatrix4fv(lit_.model, 1, GL_FALSE, Mat4::identity().m);
+        if (lit_.nrmMat >= 0) glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, identity3);
+        modelIsIdentity_[mode] = true;
+    }
     glBindVertexArray(b.vao);
     if (budgetFrame_ && b.sourceIndices) {
         const float limit=shadowReach()*.92f+1.f;
@@ -1140,6 +1181,34 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     std::sort(cellOrder_.begin(), cellOrder_.end(),
               [](const auto& a, const auto& b) { return a.first < b.first; });
     const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
+    // Keep the original near-to-far order and the shadow split. When a static
+    // selection keeps recurring, issue its disjoint spans from one index buffer.
+    // While moving, draw the original spans immediately instead of uploading
+    // a new buffer every frame. Cap both individual and per-frame uploads.
+    if (b.sourceIndices && cellOrder_.size() >= 4) {
+        spanKey_.clear();
+        int nearCount = 0, total = 0;
+        for (const auto& e : cellOrder_) {
+            const auto& c = *e.second;
+            if (shadowed && e.first <= kShadowCull) nearCount += c.count;
+            total += c.count;
+            if (!spanKey_.empty() && spanKey_[spanKey_.size()-2] + spanKey_.back() == c.first)
+                spanKey_.back() += c.count;
+            else { spanKey_.push_back(c.first); spanKey_.push_back(c.count); }
+        }
+        if (spanKey_.size() >= 8 && total <= (128 * 1024) / isz) {
+            auto& sel = b.color;
+            if (sel.key != spanKey_) {
+                sel.key = spanKey_;
+                sel.uploaded = false;
+                sel.stable = 0;
+            } else if (sel.uploaded || (++sel.stable >= 3 && uploadBytes_ + total * isz <= 256 * 1024)) {
+                drawSelection(b, sel, false, shadowed, nearCount);
+                if (!shadowed) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
+                return;
+            }
+        }
+    }
     GLsizei first = 0, count = 0;
     auto flush = [&] {
         if (!count) return;
@@ -1181,7 +1250,7 @@ bool Renderer::drawSelection(const Batch& b,Batch::Selection& cache,bool shadow,
     if(!contiguous) {
         if(!cache.ibo)glGenBuffers(1,&cache.ibo);
         glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,cache.ibo);
-        if(cache.key!=spanKey_) {
+        if(!cache.uploaded || cache.key!=spanKey_) {
             const auto& src=*b.sourceIndices;
             auto pack=[&](auto& dst) {dst.clear();dst.reserve(count);
                 for(size_t i=0;i<spanKey_.size();i+=2) {
@@ -1190,7 +1259,7 @@ bool Renderer::drawSelection(const Batch& b,Batch::Selection& cache,bool shadow,
                 glBufferData(GL_ELEMENT_ARRAY_BUFFER,count*stride,dst.data(),GL_DYNAMIC_DRAW);
             };
             if(small)pack(packed16_);else pack(packed32_);
-            cache.key=spanKey_;uploadBytes_+=int(count*stride);
+            cache.key=spanKey_;cache.uploaded=true;uploadBytes_+=int(count*stride);
         }
     }
     auto issue=[&](int offset,int n) {
@@ -1415,8 +1484,11 @@ void Renderer::drawLit(const Batch& b, const Mat4& model, int mode, GLsizei firs
     float nm[9];
     model.normalMatrix(nm);
     useLit(mode);
-    glUniformMatrix4fv(lit_.model, 1, GL_FALSE, model.m);
-    glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, nm);
+    // Embers share mode 0 with the static buildings and rocks. Their moving
+    // transform must never leak into the next static draw, including next frame.
+    modelIsIdentity_[mode] = false;
+    if (lit_.model >= 0) glUniformMatrix4fv(lit_.model, 1, GL_FALSE, model.m);
+    if (lit_.nrmMat >= 0) glUniformMatrix3fv(lit_.nrmMat, 1, GL_FALSE, nm);
     glBindVertexArray(b.vao);
     const GLsizei isz = b.indexType == GL_UNSIGNED_INT ? 4 : 2;
     issueElements(GL_TRIANGLES, count < 0 ? b.count : count, b.indexType, (const void*)(intptr_t)(first * isz));
@@ -1448,9 +1520,6 @@ void Renderer::frameUniforms() {
     const Atmosphere& a = atmos_;
     const Mat4 viewProj = f.proj * f.view;
     const float invRes[2] = {1.f / sceneW_, 1.f / sceneH_};
-    glUniform1i(lit_.tex, 0);
-    glUniform1i(lit_.shadow, 1);
-    glUniform1i(lit_.nrm, 2);
     glUniformMatrix4fv(lit_.viewProj, 1, GL_FALSE, viewProj.m);
     glUniformMatrix4fv(lit_.shadowVP, 1, GL_FALSE, shadowVP_.m);
     glUniform1f(lit_.time, f.time);
@@ -2001,7 +2070,10 @@ void Renderer::render(const FrameParams& f) {
     glUniform1f(skyScale_, atm.skyScaleA);
     glUniform1f(skySat_, atm.skySat);
     glUniform3f(skyPrm2_, skyB.rotation + cloudDrift + sunAzDelta, atm.skyLiftB, atm.skyScaleB);
-    glUniform1f(skyMix_, clampf(atm.skyMix, 0.f, 1.f));
+    // A settled sky is often bound to both samplers. Skip the duplicate
+    // equirectangular fetch when its projection and exposure are identical.
+    glUniform1f(skyMix_, skyA.tex == skyB.tex && atm.skyLiftA == atm.skyLiftB && atm.skyScaleA == atm.skyScaleB
+                            ? 0.f : clampf(atm.skyMix, 0.f, 1.f));
     setVec3(skySun_, skySunDir_);
     setVec3(skyDisc_, sunDisc_ * (1.f - clampf(f.overcast, 0.f, 1.f)));
     setVec3(skyFog_, fogCol_);

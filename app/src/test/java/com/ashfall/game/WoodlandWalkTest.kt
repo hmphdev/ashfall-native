@@ -4,11 +4,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WoodlandWalkTest {
-    @Test fun onlyTheBalancedPresetSelectsTheBudget() {
+    @Test fun onlyBalancedAndItsSmoothVariantSelectTheBudget() {
         for (q in Quality.entries) {
             val v = q.settings.toNative()
             assertEquals(14, v.size)
-            assertEquals(if (q == Quality.BALANCED) 1 else 0, v.last())
+            assertEquals(if (q == Quality.BALANCED || q == Quality.SMOOTH) 1 else 0, v.last())
         }
         assertEquals(0, Quality.BALANCED.settings.copy(outlines = true).toNative().last())
     }

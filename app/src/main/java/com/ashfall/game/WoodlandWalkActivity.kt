@@ -43,13 +43,14 @@ class WoodlandWalkActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.systemBars())
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+        NativeEngine.setCacheDirectory(cacheDir.absolutePath)
         NativeEngine.setAssetManager(applicationContext.assets)
-        NativeEngine.setSeed(12345)
+        NativeEngine.preload()
+        NativeEngine.startSeed(12345)
         NativeEngine.setGraphics(Quality.BALANCED.settings.toNative())
         NativeEngine.setWeather(Weather.CLEAR.ordinal)
         NativeEngine.setDebugFlags(0)
         NativeEngine.setSoundEnabled(false)
-        NativeEngine.preload()
         surface = GameSurfaceView(this).apply { applyGraphics(Quality.BALANCED.settings) }
         setContent {
             val stick = remember { StickState() }

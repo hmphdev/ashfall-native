@@ -101,7 +101,7 @@ enum class Weather {
  * offered no 2x config at all.
  *
  * BALANCED renders 720p: on a 720p phone that is native, and 720 is the cap on larger screens.
- * BATTERY is the only preset that upscales, and it is opt-in.
+ * SMOOTH keeps the Balanced scene at a smaller render size; BATTERY also reduces effects.
  */
 enum class Quality(val label: String, val maxShortSide: Int, val engineLevel: Int, val msaaSamples: Int,
                    val settings: GraphicsSettings) {
@@ -113,7 +113,9 @@ enum class Quality(val label: String, val maxShortSide: Int, val engineLevel: In
         outlines = false, grassDistance = 32, detailDistance = 100, anisotropy = 4, fxaa = true, sunShafts = true)),
     // same native resolution, full effects (4 tap shadows, normal maps, outlines)
     HIGH("HIGH", 720, 2, 0, GraphicsSettings(720, Upscaler.BILINEAR, 0, shadows = 3, normalMaps = true,
-        outlines = true, grassDistance = 48, detailDistance = 100, anisotropy = 4, fxaa = true, sunShafts = true));
+        outlines = true, grassDistance = 48, detailDistance = 100, anisotropy = 4, fxaa = true, sunShafts = true)),
+    // Append: older installs persist BATTERY, BALANCED and HIGH by ordinal.
+    SMOOTH("SMOOTH", 576, 1, 0, BALANCED.settings.copy(resolution = 576));
 
     fun next(): Quality = entries[(ordinal + 1) % entries.size]
 }

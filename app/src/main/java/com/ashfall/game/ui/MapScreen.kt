@@ -48,7 +48,13 @@ import com.ashfall.game.game.SaveState
 import com.ashfall.game.game.Site
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+// Native painting cannot be interrupted once entered. Let stale requests waiting
+// behind it cancel instead of running several four-thread paints during a drag.
+private val mapPaint = Mutex()
 
 /** Where a fast travel to a place puts you: just outside it, on its south side, looking in. */
 fun arrivalNear(s: Site): Triple<Float, Float, Float> {
@@ -71,11 +77,15 @@ fun MapScreen(save: SaveState, px: Float, pz: Float, yaw: Float,
     var bmCentre by remember { mutableStateOf(Triple(px, pz, zooms[1])) }
     var selected by remember { mutableStateOf<Site?>(null) }
     val imgSize = 192
+    var firstRequest by remember { mutableStateOf(true) }
     LaunchedEffect(cx, cz, zoom) {
-        delay(120)  // let a drag settle
+        if (!firstRequest) delay(120)  // debounce drags, not opening
+        firstRequest = false
         val mpp = zooms[zoom]
         val (x, z) = cx to cz
-        val px2 = withContext(Dispatchers.Default) { NativeEngine.mapImage(x, z, mpp, imgSize) }
+        val px2 = withContext(Dispatchers.Default) {
+            mapPaint.withLock { NativeEngine.mapImage(x, z, mpp, imgSize) }
+        }
         if (px2.size == imgSize * imgSize) {
             bitmap = Bitmap.createBitmap(px2, imgSize, imgSize, Bitmap.Config.ARGB_8888)
             bmCentre = Triple(x, z, mpp)

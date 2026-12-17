@@ -91,6 +91,8 @@ public:
     // ---- the world ----
     // Starts (or switches to) the world of this seed; you appear at its spawn unless a pose is restored.
     void setSeed(uint32_t seed);
+    // App startup: allow Compose and GL initialization to proceed during the first seed build.
+    void startSeed(uint32_t seed);
     uint32_t seed() const { return seed_.load(); }
     // Puts the player here (x, z, yaw), e.g. loading a save or fast travel; the ground there is built first.
     void restorePose(float x, float z, float yaw, float pitch = 2.f); // 2 = retain current pitch
@@ -204,6 +206,9 @@ private:
     std::unordered_map<int64_t, int> pending_;       // GL thread: requested lod per chunk
     std::shared_ptr<const WorldGen> gen_;
     mutable std::mutex genMutex_;
+    std::mutex seedRequestMutex_; // serializes seed requests, never taken by the builder
+    std::thread firstSeedThread_;
+    void selectSeed(uint32_t seed, bool asyncFirst);
     std::mutex worldStateMutex_;  // serializes seed changes with GL-thread streaming
     std::atomic<uint32_t> seed_{0}, genId_{0};
     uint32_t builtGen_ = 0;

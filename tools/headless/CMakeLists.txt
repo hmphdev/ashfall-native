@@ -43,6 +43,16 @@ else()
     set_target_properties(headless PROPERTIES BUILD_RPATH "${GL_LIB_DIR}")
 endif()
 
+# These small cache tests do not initialize EGL or run a renderer. The program
+# cache test supplies its own GLES entry points to simulate driver rejection.
+if(NOT ANDROID)
+    add_executable(lattice_sin_test EXCLUDE_FROM_ALL lattice_sin_test.cpp)
+    add_executable(river_raster_cache_test EXCLUDE_FROM_ALL river_raster_cache_test.cpp)
+    add_executable(program_cache_test EXCLUDE_FROM_ALL program_cache_test.cpp
+                   ${ENGINE_DIR}/program_cache.cpp ${ENGINE_DIR}/assets.cpp)
+    target_include_directories(program_cache_test SYSTEM PRIVATE ${GLES_INCLUDE})
+endif()
+
 add_executable(birch_preview EXCLUDE_FROM_ALL birch_preview.cpp ${ENGINE_SRC})
 target_include_directories(birch_preview PRIVATE ${ENGINE_DIR})
 target_include_directories(birch_preview SYSTEM PRIVATE ${GLES_INCLUDE})

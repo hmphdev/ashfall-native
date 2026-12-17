@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
 
+        NativeEngine.setCacheDirectory(cacheDir.absolutePath)
         NativeEngine.setAssetManager(applicationContext.assets)
         NativeEngine.preload()  // read the packs while Compose builds the UI
         val prefs = GamePrefs(this)
@@ -60,7 +61,7 @@ class MainActivity : ComponentActivity() {
             else -> SaveState.newWorld()
         }.also { saves.save(it) }
         val newEngine = NativeEngine.seed() == 0 // Android can reclaim the game while the isolated walk is open.
-        NativeEngine.setSeed(save.seed)
+        NativeEngine.startSeed(save.seed)
         NativeEngine.setWorldTime(save.clock)
         if (save.hasPose && (savedInstanceState == null || newEngine)) NativeEngine.restorePose(save.x, save.z, save.yaw)
         surface = GameSurfaceView(this, msaaSamples = prefs.surfaceSamples)
