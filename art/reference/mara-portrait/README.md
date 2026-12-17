@@ -1,5 +1,7 @@
 # Mara · Cissia portrait study
 
+These portraits record `38eb758`. For the subsequent hair-only pass, see the [strand and silhouette comparison](../mara-hair/README.md).
+
 The target is the **face in the user's 335×597 `images (2).jpeg`**, not the outfit and not a generated concept sheet. The frontal face is about 50 pixels wide. Use the cheek-to-eye spacing, eyelid cant, value grouping and fringe overlap as the evidence; hidden profile geometry and fine iris markings are interpretations. The source image is kept on the device, not redistributed in this repo.
 
 The previous studio preview made Mara appear better lit than she was in the native renderer. Both rows in `native-portrait-study.jpg` are actual native captures: previous atelier pass `ba59adc` above, new Mara below. The camera, stock plains atmosphere, render settings and mesh pose are held constant in each column. No preview shader, exposure change or post-capture color correction is used. `native-lighting-check.jpg` also shows the previous and new mesh under the same front daylight (sun azimuth rotated 180° on **both** revisions). That separate diagnostic is not the default plains lighting.
