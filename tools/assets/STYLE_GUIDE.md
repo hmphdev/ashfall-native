@@ -40,7 +40,7 @@ The character pipeline also has three structural tricks:
 
 ## 2. Making a new character (the common task)
 
-Start at `RECIPES` in `tools/assets/anime.py`. The atelier studies (Mara, Hobb and Rook) use [design sheets](../../art/reference/character-atelier/README.md) and fitted components from [`wardrobe/`](wardrobe/README.md). Keep the front/body, three-quarter and portrait references together. Judge the packed result against the old pack under the same native cameras, not against Blender's viewport.
+Start at `RECIPES` in `tools/assets/anime.py`. The atelier studies (Mara, Hobb and Rook) use [design sheets](../../art/reference/character-atelier/README.md) and fitted components from [`wardrobe/`](wardrobe/README.md). Keep the front/body, three-quarter and portrait references together. Judge the packed result against the old pack under the same native cameras, not against Blender's viewport. See the [native portrait and body comparison](../../art/reference/character-atelier/comparison-native.jpg) and [eight-angle turnarounds](../../art/reference/character-atelier/turnaround-native.jpg).
 
 - `jaw` and `lid_plane` shape the face in bind space, including the eye overlays. Smooth normals against the head proxy, not across disconnected eyelash geometry.
 - `waist_lift` raises the waist in metres while fixing feet and shoulders; the same mapping applies to cloth and rig pivots. Use it sparingly (0.022–0.039 in the three studies).
