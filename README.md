@@ -84,7 +84,7 @@ Python 3 needs numpy, scipy, Pillow, trimesh, pymeshlab, etcpak and (for preview
 
 ## Performance budget (Snapdragon 665 / Adreno 610 class)
 
-Redmi Note 8 measurements: [720p GPU timings and visual parity](tools/headless/BALANCED_720.md) · [loading, map and earlier frame benchmarks](tools/headless/PERFORMANCE.md).
+Redmi Note 8: [six-run loading and map comparison](tools/headless/STARTUP_WORK2.md). On the tested Adreno 610 driver, native engine startup to the first playable frame fell from 3.86 s to 1.05 s with an empty app cache. This is a loading improvement, not an FPS gain. For shorter frames at the cost of a softer world, choose **Graphics → Render resolution → 360p** with bilinear upscaling; BALANCED stays at 720p by default. [Earlier 720p GPU study](tools/headless/BALANCED_720.md) · [earlier loading benchmarks](tools/headless/PERFORMANCE.md).
 
 | Technique | Why |
 |---|---|

@@ -43,7 +43,7 @@ struct Reader {
 void AssetSource::setAndroidManager(AAssetManager* mgr) { gManager = mgr; }
 void AssetSource::setDirectory(const std::string& dir) { gDirectory = dir; }
 
-bool AssetSource::read(const std::string& name, std::vector<uint8_t>& out) {
+static bool readAsset(const std::string& name, std::vector<uint8_t>& out, size_t maxBytes, bool optional) {
     auto t0 = std::chrono::steady_clock::now();
     auto log = [&](bool ok) {
         if (out.size() >= 2'000'000)
@@ -54,22 +54,35 @@ bool AssetSource::read(const std::string& name, std::vector<uint8_t>& out) {
 #if defined(__ANDROID__)
     if (gManager) {
         AAsset* a = AAssetManager_open(gManager, name.c_str(), AASSET_MODE_BUFFER);
-        if (!a) { ASH_LOGE("asset %s not found", name.c_str()); return false; }
-        out.resize((size_t)AAsset_getLength(a));
+        if (!a) { if (!optional) ASH_LOGE("asset %s not found", name.c_str()); return false; }
+        const auto size = AAsset_getLength64(a);
+        if (size < 0 || static_cast<uint64_t>(size) > maxBytes) { AAsset_close(a); return false; }
+        out.resize(static_cast<size_t>(size));
         int n = AAsset_read(a, out.data(), out.size());
         AAsset_close(a);
-        return log(n == (int)out.size());
+        return log(n >= 0 && static_cast<size_t>(n) == out.size());
     }
 #endif
     std::string path = gDirectory + "/" + name;
     FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) { ASH_LOGE("asset %s not found", path.c_str()); return false; }
-    std::fseek(f, 0, SEEK_END);
-    out.resize((size_t)std::ftell(f));
-    std::fseek(f, 0, SEEK_SET);
+    if (!f) { if (!optional) ASH_LOGE("asset %s not found", path.c_str()); return false; }
+    const long size = std::fseek(f, 0, SEEK_END) == 0 ? std::ftell(f) : -1;
+    if (size < 0 || static_cast<uint64_t>(size) > maxBytes || std::fseek(f, 0, SEEK_SET)) {
+        std::fclose(f);
+        return false;
+    }
+    out.resize(static_cast<size_t>(size));
     size_t n = std::fread(out.data(), 1, out.size(), f);
     std::fclose(f);
     return log(n == out.size());
+}
+
+bool AssetSource::read(const std::string& name, std::vector<uint8_t>& out) {
+    return readAsset(name, out, SIZE_MAX, false);
+}
+
+bool AssetSource::readOptional(const std::string& name, std::vector<uint8_t>& out, size_t maxBytes) {
+    return readAsset(name, out, maxBytes, true);
 }
 
 AssetMap::~AssetMap() {

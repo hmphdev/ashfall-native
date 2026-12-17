@@ -350,7 +350,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 yaw.floatValue = pose[2]
                 poseCellX = pose[0].roundToInt() / 4
                 poseCellZ = pose[1].roundToInt() / 4
-                if (mapOpen) mapPose = pose.copyOf()
+                if (mapOpen && !pose.contentEquals(mapPose)) mapPose = pose.copyOf()
 
                 if (now - lastTalk > 250_000_000L) {
                     lastTalk = now
@@ -374,7 +374,12 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
             }
         }
     }
-    DisposableEffect(Unit) { onDispose { persist() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            // A cold or interrupted arrival has no authoritative player pose yet.
+            if (NativeEngine.stateFlags() and NativeEngine.FLAG_READY != 0) persist()
+        }
+    }
 
     DisposableEffect(keyboard, combatInput) {
         keyboard.combatEnabled = ::combatActionAllowed

@@ -63,7 +63,7 @@ data class GraphicsSettings(
     fun label(): String = preset()?.label ?: "CUSTOM"
 
     companion object {
-        val RESOLUTIONS = listOf(480, 540, 600, 720, 900, 1080)
+        val RESOLUTIONS = listOf(360, 480, 540, 600, 720, 900, 1080)
         val DYNAMIC_FPS = listOf(0, 30, 45, 60)
     }
 }

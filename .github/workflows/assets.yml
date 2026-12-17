@@ -136,6 +136,12 @@ jobs:
           cmake -S tools/headless -B build/headless \
             -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
           cmake --build build/headless -j"$(nproc)"
+      - name: Loading cache regressions (CPU only)
+        run: |
+          cmake --build build/headless --target program_cache_test river_raster_cache_test -j2
+          build/headless/program_cache_test
+          build/headless/river_raster_cache_test
+          python tools/assets/test_pack_gles_programs.py
       - name: world-gen selftest
         run: |
           mkdir -p out
@@ -144,6 +150,7 @@ jobs:
         run: |
           mkdir -p out
           ASH_ASSETS=app/src/main/assets ASH_STREAMTEST=1 build/headless/headless out 320 200
+          ASH_ASSETS=app/src/main/assets ASH_SEED=12345 ASH_RESTORETEST=1 build/headless/headless out 320 200
       - name: soft-rig selftest
         run: |
           mkdir -p out

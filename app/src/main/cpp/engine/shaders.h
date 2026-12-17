@@ -131,8 +131,16 @@ void main() {
         n = normalize(mix(uNrmMat * ln, uNrmMat2 * ln, wind));
         wind = 0.0;
     } else {
+        // These non-skinned passes only draw vertices already in world space:
+        // foliage (including its depth pass), blades, street decals and hulls.
+        // Mode 0 is shared with moving embers; flames and characters move too.
+#if defined(FIXED_MODE) && !FIXED_SKIN && (FIXED_BLADE || FIXED_MODE == 1 || FIXED_MODE == 2 || FIXED_MODE == 3 || FIXED_MODE == 6 || FIXED_MODE == 7 || FIXED_MODE == 8)
+        wp = vec4(aPos, 1.0);
+        n = normalize(aNrm.xyz);
+#else
         wp = uModel * vec4(aPos, 1.0);
         n = normalize(uNrmMat * aNrm.xyz);
+#endif
         if (wind > 0.0) {
             // One world-space wind field for everything that moves: a low-frequency travelling gust
             // front plus two cross waves. Every wind-weighted mesh samples the same field, so a gust

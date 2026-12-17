@@ -5,6 +5,7 @@
 //
 // ASH_ASSETS=<dir> points at the built packs (default app/src/main/assets), ASH_SEED=<n> picks the world
 // (default 20251029), ASH_DEBUG_FLAGS=<bits> sets DebugFlags, ASH_WEATHER=1/2 forces clear / rain (or snow).
+// ASH_CACHE_DIR=<existing directory> opts into on-disk caches; unset or empty keeps cold CPU runs cold.
 //
 // ASH_SHOTS="name:x:z:yaw:pitch[:seconds];..." renders custom views; x, z are metres from the spawn point.
 // A name starting with "@<biome id>" puts the camera in the nearest stretch of that biome instead (x, z
@@ -68,6 +69,7 @@ thread_local char tlsAlignPad __attribute__((used, aligned(64)));
 }
 #endif
 
+#include "../../app/src/main/cpp/engine/cache_dir.h"
 #include "../../app/src/main/cpp/engine/cloth.h"
 #include "../../app/src/main/cpp/engine/engine.h"
 #include "../../app/src/main/cpp/engine/mind/mind.h"
@@ -1139,6 +1141,7 @@ int main(int argc, char** argv) {
 #if defined(__ANDROID__)
     (void)tlsAlignPad;
 #endif
+    if (const char* dir = std::getenv("ASH_CACHE_DIR")) ash::setCacheDirectory(dir);
     std::string out = argc > 1 ? argv[1] : ".";
     int W = argc > 3 ? std::atoi(argv[2]) : 1280;
     int H = argc > 3 ? std::atoi(argv[3]) : 600;
@@ -1268,9 +1271,11 @@ int main(int argc, char** argv) {
     engine.onSurfaceChanged(W, H);
 
     const uint32_t seed = std::getenv("ASH_SEED") ? (uint32_t)std::atoll(std::getenv("ASH_SEED")) : 20251029u;
-    const bool streamTest = std::getenv("ASH_STREAMTEST") != nullptr;
+    const bool restoreTest = std::getenv("ASH_RESTORETEST") != nullptr;
+    const bool streamTest = restoreTest || std::getenv("ASH_STREAMTEST") != nullptr;
     engine.setSynchronous(!streamTest);
-    engine.setSeed(seed);
+    if (streamTest) engine.startSeed(seed);  // same entry point and readiness gate as Activity startup
+    else engine.setSeed(seed);
     if (streamTest) {
         using Clock = std::chrono::steady_clock;
         const int timeout = std::getenv("ASH_STREAM_TIMEOUT") ? std::max(1, std::atoi(std::getenv("ASH_STREAM_TIMEOUT"))) : 25;
@@ -1288,6 +1293,28 @@ int main(int argc, char** argv) {
                         std::chrono::duration<double, std::milli>(Clock::now() - begin).count(), engine.info().c_str());
             return true;
         };
+        if (restoreTest) {
+            // A restored Activity supplies its clock and position after requesting the seed,
+            // but before the async builder necessarily publishes the world. Recreating it may
+            // request that same seed a second time. Neither request may overwrite the save.
+            constexpr float x = -8056.481f, z = -3331.590f, yaw = -1.3122f, hour = 17.5f;
+            engine.setWorldTime(hour);
+            engine.restorePose(x, z, yaw);
+            engine.startSeed(seed);
+            if (!waitForGround("restored world")) return 1;
+            glFinish();
+            float p[3]; engine.pose(p);
+            if (engine.seed() != seed || std::hypot(p[0]-x, p[1]-z) > .05f ||
+                std::fabs(p[2]-yaw) > .01f || std::fabs(engine.worldTime()-hour) > .01f) {
+                std::fprintf(stderr, "restore failed: seed %u at %.3f %.3f yaw %.3f clock %.4f\n", engine.seed(), p[0], p[1], p[2], engine.worldTime());
+                return 1;
+            }
+            const uint32_t nextSeed = seed == 98765u ? 1234u : 98765u;
+            engine.setSeed(nextSeed);
+            if (engine.seed() != nextSeed || (engine.stateFlags() & ash::STATE_READY) || engine.worldTime() != 8.f) return 1;
+            std::puts("ASH_RESTORETEST passed");
+            return 0;
+        }
         if (!waitForGround("spawn")) return 1;
         glFinish();
         std::printf("surface to first completed playable frame: %.0f ms\n",

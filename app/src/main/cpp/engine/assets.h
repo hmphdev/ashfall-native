@@ -19,6 +19,8 @@ public:
     static void setAndroidManager(AAssetManager* mgr);
     static void setDirectory(const std::string& dir);
     static bool read(const std::string& name, std::vector<uint8_t>& out);
+    // Quiet on a missing asset; check its size before allocating the buffer.
+    static bool readOptional(const std::string& name, std::vector<uint8_t>& out, size_t maxBytes);
 };
 
 // A whole asset, mapped straight out of the APK when it is stored uncompressed (AAsset_getBuffer)

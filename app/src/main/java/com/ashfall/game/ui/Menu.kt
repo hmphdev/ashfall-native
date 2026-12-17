@@ -180,7 +180,7 @@ fun GraphicsMenu(g: GraphicsSettings, screenShort: Int, fps: Int, gpuMs: Float, 
         }
         Option(
             "Render resolution",
-            "The biggest GPU cost: pixels drawn scale with its square. 600p draws 30% fewer than 720p.",
+            "Lower resolutions soften the world, not the menus. 360p draws one quarter as many pixels as 720p.",
             resOptions, g.resolution,
         ) { onChange(g.copy(resolution = it)) }
         Option(

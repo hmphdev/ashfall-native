@@ -18,6 +18,9 @@ object NativeEngine {
         System.loadLibrary("ashfall")
     }
 
+    /** App-private, disposable caches only. Set before preload or seed setup. */
+    @JvmStatic external fun setCacheDirectory(path: String)
+
     /** Must be called before the first surface is created: the engine loads its packs through it. */
     @JvmStatic external fun setAssetManager(assets: android.content.res.AssetManager)
 
@@ -32,6 +35,8 @@ object NativeEngine {
     // ---- the world (any thread)
     /** Starts the endless world of this seed; you appear at its spawn village unless a pose is restored. */
     @JvmStatic external fun setSeed(seed: Int)
+    /** Initial Activity load: prepare the first seed off the UI thread. Wait for FLAG_READY to play. */
+    @JvmStatic external fun startSeed(seed: Int)
     @JvmStatic external fun seed(): Int
     /** Puts the player at (x, z) facing yaw; the loading veil shows until the ground there is built. */
     @JvmStatic external fun restorePose(x: Float, z: Float, yaw: Float)

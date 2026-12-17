@@ -100,6 +100,7 @@ Engine::~Engine() {
     for (auto& t : workers_) if (t.joinable()) t.join();
     if (nearThread_.joinable()) nearThread_.join();
     if (loader_.joinable()) loader_.join();
+    if (firstSeedThread_.joinable()) firstSeedThread_.join();
 }
 
 void Engine::nearWorker() {
@@ -250,27 +251,42 @@ std::shared_ptr<const WorldGen> Engine::gen() const {
     return gen_;
 }
 
-void Engine::setSeed(uint32_t seed) {
+void Engine::startSeed(uint32_t seed) { selectSeed(seed, true); }
+void Engine::setSeed(uint32_t seed) { selectSeed(seed, false); }
+
+void Engine::selectSeed(uint32_t seed, bool asyncFirst) {
+    std::lock_guard<std::mutex> request(seedRequestMutex_);
     if (!seed) seed = 1;
-    if (seed_.load() == seed) return;  // activity recreation keeps the native world
-    const auto start = std::chrono::steady_clock::now();
-    auto g = std::make_shared<const WorldGen>(seed);
-    ASH_LOGI("seed setup in %.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-    std::lock_guard<std::mutex> stateLock(worldStateMutex_);
-    {
-        std::lock_guard<std::mutex> lock(genMutex_);
-        if (gen_ && gen_->seed() == seed) return;
-        gen_ = g;
+    if (asyncFirst && seed_.load() == seed) return; // Activity recreation during first load
+    if (firstSeedThread_.joinable()) firstSeedThread_.join();
+    if (seed_.load() == seed) return;
+    const bool first = seed_.load() == 0;
+    if (first) {
+        // Set the default before returning: the Activity may immediately restore its
+        // saved clock and pose. The worker must not overwrite them when it publishes.
+        clockHours_.store(8.f);
+        seed_.store(seed);
     }
-    seed_.store(seed);
-    clockHours_.store(8.f);  // a new world starts in the morning
-    {
-        std::lock_guard<std::mutex> lock(jobMutex_);
-        jobs_.clear();
-    }
-    genId_.fetch_add(1);
-    flags_.fetch_and(~STATE_READY);
-    spawnPending_ = true;
+    auto build = [this, seed, first] {
+        const auto start = std::chrono::steady_clock::now();
+        auto g = std::make_shared<const WorldGen>(seed);
+        ASH_LOGI("seed setup in %.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        std::lock_guard<std::mutex> stateLock(worldStateMutex_);
+        {
+            std::lock_guard<std::mutex> lock(genMutex_);
+            gen_ = std::move(g);
+        }
+        if (!first) { seed_.store(seed); clockHours_.store(8.f); }
+        {
+            std::lock_guard<std::mutex> lock(jobMutex_);
+            jobs_.clear();
+        }
+        genId_.fetch_add(1);
+        flags_.fetch_and(~STATE_READY);
+        spawnPending_ = true;
+    };
+    if (asyncFirst && first) firstSeedThread_ = std::thread(build);
+    else build();
 }
 
 void Engine::restorePose(float x, float z, float yaw, float pitch) {

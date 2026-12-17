@@ -5,6 +5,7 @@
 
 #include <algorithm>
 
+#include "engine/cache_dir.h"
 #include "engine/engine.h"
 
 namespace {
@@ -17,6 +18,12 @@ jstring str(JNIEnv* env, const std::string& s) { return env->NewStringUTF(s.c_st
 
 #define ASH_JNI(ret, name) extern "C" JNIEXPORT ret JNICALL Java_com_ashfall_game_NativeEngine_##name
 
+ASH_JNI(void, setCacheDirectory)(JNIEnv* env, jclass, jstring path) {
+    const char* dir = env->GetStringUTFChars(path, nullptr);
+    if (!dir) return;
+    ash::setCacheDirectory(dir);
+    env->ReleaseStringUTFChars(path, dir);
+}
 ASH_JNI(void, setAssetManager)(JNIEnv* env, jclass, jobject mgr) {
     // the Java AssetManager outlives the engine (it belongs to the Application), so a global ref keeps it valid
     static jobject keep = nullptr;
@@ -24,6 +31,7 @@ ASH_JNI(void, setAssetManager)(JNIEnv* env, jclass, jobject mgr) {
     keep = env->NewGlobalRef(mgr);
     ash::AssetSource::setAndroidManager(AAssetManager_fromJava(env, keep));
 }
+ASH_JNI(void, startSeed)(JNIEnv*, jclass, jint seed) { engine()->startSeed((uint32_t)seed); }
 ASH_JNI(void, setSeed)(JNIEnv*, jclass, jint seed) { engine()->setSeed((uint32_t)seed); }
 ASH_JNI(void, preload)(JNIEnv*, jclass) { engine()->preload(); }
 ASH_JNI(jint, seed)(JNIEnv*, jclass) { return (jint)engine()->seed(); }
