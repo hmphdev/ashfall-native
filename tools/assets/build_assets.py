@@ -19,7 +19,8 @@ the wolf from beast.py. Characters, beasts and viewmodels get <name>_lod1 / _lod
 Biomes pick from this library at runtime and load only the layers they reference, so adding a biome
 means adding entries here (if it needs new assets) plus a biome definition in the engine.
 
-    python3 tools/assets/build_assets.py            # everything
+    python3 tools/assets/build_assets.py            # regenerate the base world library
+    python3 tools/assets/build_assets.py --characters out  # just the cast; preserve all installed world assets
     python3 tools/assets/build_assets.py --only mara  # quick iteration on a subset (by name); written to
                                                       # tools/assets/.cache/preview, never to the app
 """
@@ -29,6 +30,7 @@ import os
 import sys
 import time
 import warnings
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 warnings.filterwarnings("ignore")
@@ -79,6 +81,67 @@ SKIES = {"dusk": "dusk", "ember": "ember", "day": "day", "arid": "arid", "cold":
 BARK = ("bark_pine", "bark_oak", "bark_charred", "bark_redwood", "cactus", "bark_palm", "bark_cherry", "mesa_rock")
 
 
+CHARACTER_TRIS = (35000, 12000, 3700)
+
+
+def character_lods(gen, name):
+    """Spend oversize VRM geometry on the large donor surfaces, not eyes, locks,
+    tailored edges or joint caps. Keep vertexPart in exactly the exported order."""
+    import numpy as np
+    from common import Mesh
+    mesh, layers, _ = gen.build(name, anime.RECIPES[name])
+    vp = mesh.rig['vertexPart']
+    # Collapse only intact imported donor surfaces: no rig controls, secondary
+    # shapes, procedural hair or silhouettes are removed as whole parts.
+    donors = {'anime_t15', 'anime_t0', 'seed_hair', 'seed_skin', f'{name}_clothes'}
+    for k in sorted(range(mesh.lod_parts), key=lambda i: -len(mesh.parts[i][1])):
+        over = mesh.tris() - CHARACTER_TRIS[0]
+        if over <= 0:
+            break
+        v, idx = mesh.parts[k]
+        count = len(idx) // 3
+        if mesh.layers[v['layer'][0]] not in donors or count < 2000:
+            continue
+        one = Mesh(name)
+        one.parts, one.layers = [(v, idx)], mesh.layers
+        ratio = max(.35, (count - over - 64) / count)
+        light, parts = lod.lod_mesh(one, name, ratio=ratio, keep_below=0, floor=4, vparts=[vp[k]])
+        # Don't discard the last representative of a rig control.
+        if set(np.unique(vp[k])) <= set(np.unique(parts[0])):
+            mesh.parts[k], vp[k] = light.parts[0], parts[0]
+    levels = [mesh, *lod.lods(mesh, budgets=CHARACTER_TRIS[1:])]
+    for m, cap in zip(levels, CHARACTER_TRIS):
+        if m.tris() > cap:
+            raise ValueError(f'{m.name}: {m.tris()} triangles exceeds {cap}')
+    return levels, layers
+
+
+def build_characters(out, names):
+    """Replace ONLY character entries in the installed packs. The full world
+    includes later merged props/terrain not produced by build() alone."""
+    import merge_pak
+    src, out = Path(OUT), Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    for f in ('rig.json', 'meshes.pak', 'textures.pak'):
+        merge_pak._guard_distinct(src / f, out / f)
+    rigs = json.loads((src / 'rig.json').read_text())
+    gen, meshes, textures, tris = anime.Generator(), [], {}, {}
+    for name in names:
+        levels, layers = character_lods(gen, name)
+        textures.update(layers)
+        meshes.extend(levels)
+        tris[name] = [m.tris() for m in levels]
+        rigs.update((m.name, rig.entry(m)) for m in levels)
+    merge_pak.merge_meshes(src / 'meshes.pak', out / 'meshes.pak', meshes)
+    merge_pak.merge_textures(src / 'textures.pak', out / 'textures.pak', textures.values())
+    (out / 'rig.json').write_text(json.dumps(rigs, separators=(',', ':')))
+    sizes = {p: (out / p).stat().st_size for p in ('textures.pak', 'meshes.pak')}
+    report = {'triangles': tris, 'pack_bytes': sizes,
+              'baseline_bytes': {p: (src / p).stat().st_size for p in sizes}}
+    (out / 'character-budget.json').write_text(json.dumps(report, indent=2) + '\n')
+    print(report)
+
+
 def build(only=None):
     # a partial build never overwrites the app's packs: it goes to a preview folder in the cache
     out = os.path.join(ROOT, ".cache", "preview") if only else OUT
@@ -116,14 +179,11 @@ def build(only=None):
     print("characters")
     gen = None
     rigs = {}
-    for name, recipe in anime.RECIPES.items():
+    for name in anime.RECIPES:
         if want(name):
             gen = gen or anime.Generator()
-            mesh, char_layers, _ = gen.build(name, recipe)
-            meshes.append(mesh)
-            rigs[name] = rig.entry(mesh)
-            # distance LODs (lod.py), rigged like the full mesh, no joint caps
-            for m in lod.lods(mesh):
+            levels, char_layers = character_lods(gen, name)
+            for m in levels:
                 meshes.append(m)
                 rigs[m.name] = rig.entry(m)
             layers.update(char_layers)
@@ -186,5 +246,14 @@ def build(only=None):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--only", nargs="*")
-    build(ap.parse_args().only)
+    group = ap.add_mutually_exclusive_group()
+    group.add_argument("--only", nargs="*")
+    group.add_argument("--characters", metavar="OUT_DIR", help="merge rebuilt characters into copies of the shipped packs")
+    ap.add_argument("--names", choices=anime.RECIPES, nargs="+", help="exact actors for --characters (default: all)")
+    args = ap.parse_args()
+    if args.characters:
+        build_characters(args.characters, args.names or anime.RECIPES)
+    elif args.names:
+        ap.error('--names requires --characters')
+    else:
+        build(args.only)

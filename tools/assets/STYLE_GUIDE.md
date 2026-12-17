@@ -40,7 +40,12 @@ The character pipeline also has three structural tricks:
 
 ## 2. Making a new character (the common task)
 
-Everything happens in `tools/assets/anime.py`, in the `RECIPES` dictionary at the bottom.
+Start at `RECIPES` in `tools/assets/anime.py`. The atelier studies (Mara, Hobb and Rook) use [design sheets](../../art/reference/character-atelier/README.md) and fitted components from [`wardrobe/`](wardrobe/README.md). Keep the front/body, three-quarter and portrait references together. Judge the packed result against the old pack under the same native cameras, not against Blender's viewport.
+
+- `jaw` and `lid_plane` shape the face in bind space, including the eye overlays. Smooth normals against the head proxy, not across disconnected eyelash geometry.
+- `waist_lift` raises the waist in metres while fixing feet and shoulders; the same mapping applies to cloth and rig pivots. Use it sparingly (0.022–0.039 in the three studies).
+- `wardrobe` names a set of Blender-baked lofts for the matching VRM base. Reuse its hair and white layers. Roughness has its own packed byte; do **not** use the vertex alpha for metallic on actors, since that is a rig weight.
+- To test a character-only change without dropping the separately merged world props: `python3 tools/assets/build_assets.py --characters out`. Check with `python3 tools/verify_rig.py --assets out` and `python3 tools/assets/check_character_packs.py app/src/main/assets out` **before** installing `rig.json` and the two packs together. `--names mara hobb rook` is a quicker exact-name subset. The ordinary full-library build uses the same budgeted character path.
 
 > **Limitation:** the base body is a young woman. Recipes can vary age (head size, grey hair, expression),
 > build, colours and clothes a lot, but they can't produce a convincing man or a large adult. For male

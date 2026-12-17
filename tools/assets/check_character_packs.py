@@ -1,0 +1,72 @@
+"""Check the installed character-only merge against the original shipped world.
+
+    python tools/assets/check_character_packs.py app/src/main/assets out
+
+Checks actual packed data, not Blender or preview triangle counts. Pack bytes
+are storage; per-actor mesh bytes below count VBO+IBO, not driver overhead.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+
+from build_assets import CHARACTER_TRIS
+from merge_pak import read_mesh_pak, read_texture_header
+
+
+def check(base, result):
+    report = json.loads((result / 'character-budget.json').read_text())
+    recipes = report['triangles']
+    records = {}
+    actor_meshes = {name + suffix for name in recipes for suffix in ('', '_lod1', '_lod2')}
+    for directory in (base, result):
+        pak = read_mesh_pak(directory / 'meshes.pak')
+        # Hash non-character payloads so the large original arrays can be released.
+        actors, world, used = {}, {}, set()
+        for r in pak['meshes']:
+            v, i, n = r['verts'], r['idx'], r['name']
+            if n in actor_meshes:
+                assert len(i) % 3 == 0 and i.max() < len(v), n
+                assert np.isfinite(v['p']).all() and np.isfinite(v['uv']).all(), n
+                used.update(pak['names'][s] for s in np.unique(v['layer']))
+                actors[n] = (len(i) // 3, v.nbytes + i.nbytes)
+            else:
+                h = hashlib.sha256(v)
+                for arr in (i, r['lo'], r['hi']):
+                    h.update(arr)
+                world[n] = h.digest()
+        tex = read_texture_header(directory / 'textures.pak')
+        blobs = {}
+        with (directory / 'textures.pak').open('rb') as f:
+            for e in tex['entries']:
+                f.seek(e['ao']); h = hashlib.sha256(f.read(e['al']))
+                f.seek(e['no']); h.update(f.read(e['nl']))
+                blobs[e['name']] = (h.digest(), e['flags'])
+        assert used <= blobs.keys(), used - blobs.keys()
+        records[directory] = actors, world, used, blobs, pak['names']
+        del pak
+    a, b = records[base], records[result]
+    assert a[1] == b[1] and b[4][:len(a[4])] == a[4], 'non-character mesh or original layer index changed'
+    assert a[3].keys() <= b[3].keys(), 'missing original layer'
+    assert all(a[3][k] == b[3][k] for k in a[3].keys() - b[2]), 'unrelated texture changed'
+    for n, expected in recipes.items():
+        levels = [n, n + '_lod1', n + '_lod2']
+        counts = [b[0][k][0] for k in levels]
+        assert counts == expected and all(t <= cap for t, cap in zip(counts, CHARACTER_TRIS)), (n, counts)
+    for p, size in report['pack_bytes'].items():
+        assert (result / p).stat().st_size == size
+        if size > (base / p).stat().st_size:
+            raise ValueError(f'{p} grew past its shipped footprint ({size:,} bytes)')
+    print(f'{len(recipes)} characters; {len(b[1])} unrelated meshes unchanged. '
+          f'Largest character VBO + IBO: {max(size for _, size in b[0].values()):,} bytes.')
+    print('New texture layers:', sorted(b[3].keys() - a[3].keys()))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('base', type=Path)
+    parser.add_argument('result', type=Path)
+    args = parser.parse_args()
+    check(args.base, args.result)

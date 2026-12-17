@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 import rig
+import wardrobe
 from common import LAYER_SIZE, Layer, Mesh, fetch
 
 BASE_URL = ("https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/"
@@ -272,34 +273,36 @@ def splatter(img, amount, seed, region=(0, 0, 1, 1)):
     return Image.fromarray((np.clip(a * (1 - k) + blood * k, 0, 1) * 255).astype(np.uint8))
 
 
+def _iris_paint(x, y, top, bottom, style):
+    """Paint in unit-oval coordinates. Catchlights belong to the moving highlight meshes."""
+    r = np.hypot(x, y)
+    t = np.clip((y + 0.7) / 1.5, 0, 1)[..., None]
+    col = top * (1 - t) + bottom * t
+    # A broad lower jewel crescent, rather than spokes which shimmer in the mips.
+    crescent = np.clip((y + 0.08) * 2, 0, 1) * np.clip(1 - abs(r - 0.68) / 0.31, 0, 1)
+    col = col + crescent[..., None] * (0.48 * top + [0.09, 0.07, 0.035])
+    col *= (0.52 + 0.48 * np.clip((y + 0.7) / 0.43, 0, 1))[..., None]
+    col *= (1 - 0.68 * np.clip((r - 0.83) / 0.11, 0, 1))[..., None]
+    if style != "none":
+        pupil = np.hypot(x / (0.13 if style == "slit" else 0.33),
+                         (y + 0.07) / (0.68 if style == "slit" else 0.44))
+        ink = np.clip((1.06 - pupil) / 0.12, 0, 1)[..., None]
+        col = col * (1 - ink) + (bottom * 0.15) * ink
+    return col
+
+
 def draw_iris(base, colors, style):
-    """Procedural anime iris in the base's EyeIris layout: gradient, radial streaks, limbal ring,
-    pupil (round, slit or none), lash shadow."""
     W, H = base.size
-    src = np.asarray(base, np.float32)
-    mask = src.sum(-1) > 40
-    ys, xs = np.nonzero(mask)
-    c1, c2 = np.array(hex2(colors[0])), np.array(hex2(colors[1]))
+    ys, xs = np.nonzero(np.asarray(base, np.float32).sum(-1) > 40)
     out = np.zeros((H, W, 3), np.float32)
-    yy, xx = np.mgrid[0:H, 0:W]
+    yy, xx = np.ogrid[:H, :W]
+    top, bottom = (np.array(hex2(c)) for c in colors)
     for side in (xs < W / 2, xs >= W / 2):
         cx, cy = xs[side].mean(), ys[side].mean()
-        rx, ry = (xs[side].max() - xs[side].min()) / 2, (ys[side].max() - ys[side].min()) / 2
-        r = np.sqrt(((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2)
-        t = np.clip((yy - (cy - ry)) / (2 * ry), 0, 1)[..., None]
-        col = c1 * (1 - t) + c2 * t
-        col = col * (0.55 + 0.45 * np.clip(r, 0, 1))[..., None] ** 0.6
-        col = col * (0.88 + 0.12 * np.sin(np.arctan2(yy - cy, xx - cx) * 22))[..., None]
-        col = col * np.where(r > 0.86, 0.35, 1.0)[..., None]
-        if style == "slit":
-            pupil = (np.abs(xx - cx) / rx < 0.12) & (r < 0.8)
-        elif style == "none":
-            pupil = np.zeros_like(r, bool)
-        else:
-            pupil = r < 0.38
-        col = np.where(pupil[..., None], c2 * 0.12, col)
-        col = col * np.where(t[..., 0] < 0.28, 0.55 + 0.45 * t[..., 0] / 0.28, 1.0)[..., None]
-        out = np.where((r < 1.0)[..., None], col, out)
+        x = (xx - cx) / (np.ptp(xs[side]) * 0.5)
+        y = (yy - cy) / (np.ptp(ys[side]) * 0.5)
+        col = _iris_paint(x, y, top, bottom, style)
+        out = np.where((x*x + y*y < 1.05)[..., None], col, out)
     return Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8))
 
 
@@ -309,20 +312,25 @@ def face_texture(base, skin, blush=0.0, freckles=False, scar=False, blood=0.0, s
     rng = np.random.default_rng(seed)
     over = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     dr = ImageDraw.Draw(over)
+    # Follow the lower vermilion at v=.76 on the actual skin UVs. Let the
+    # separate moving mouth mesh draw the dark line; no fixed painted smile.
+    yy, xx = np.ogrid[:H, :W]
+    lip = np.exp(-((xx / W - .5) / .039)**4 - ((yy / H - .763) / .008)**2)
+    glaze = Image.new('RGBA', img.size, (161, 76, 72, 0))
+    glaze.putalpha(Image.fromarray((lip * 65).astype(np.uint8)))
+    img = Image.alpha_composite(img, glaze)
+    # The VRoid cheekbones sit below the eyes at v=.63 (not the iris line at .53).
     if blush:
-        for cx in (0.30, 0.70):
-            for k in range(14):
-                r = 70 - k * 4
-                dr.ellipse([cx * W - r * 1.4, 0.53 * H - r * 0.7, cx * W + r * 1.4, 0.53 * H + r * 0.7],
-                           fill=(235, 110, 120, int(9 * blush)))
-        for cx in (0.27, 0.33, 0.67, 0.73):
-            dr.line([cx * W - 10, 0.535 * H + 6, cx * W + 4, 0.52 * H], fill=(220, 90, 100, int(110 * blush)), width=3)
+        cheek = np.exp(-((np.abs(xx / W - 0.50) - 0.17) / 0.065)**2 - ((yy / H - 0.633) / 0.023)**2)
+        wash = Image.new("RGBA", img.size, (211, 104, 100, 0))
+        wash.putalpha(Image.fromarray((cheek * 82 * blush).clip(0, 255).astype(np.uint8)))
+        img = Image.alpha_composite(img, wash)
     if freckles:
-        for _ in range(40):
-            x, y = rng.uniform(0.25, 0.75), rng.uniform(0.5, 0.58)
-            if 0.43 < x < 0.57:
-                continue
-            dr.ellipse([x * W - 2, y * H - 2, x * W + 2, y * H + 2], fill=(150, 90, 70, 120))
+        for cx in (0.34, 0.66):
+            for _ in range(17):
+                x, y = (cx + rng.uniform(-0.052, 0.052)) * W, rng.normal(0.637, 0.009) * H
+                rad = rng.uniform(0.0013, 0.0026) * W
+                dr.ellipse([x-rad, y-rad, x+rad, y+rad], fill=(141, 84, 61, 126))
     if scar:
         dr.line([0.66 * W, 0.40 * H, 0.74 * W, 0.62 * H], fill=(170, 80, 80, 200), width=6)
         dr.line([0.66 * W, 0.40 * H, 0.74 * W, 0.62 * H], fill=(230, 160, 150, 160), width=2)
@@ -334,7 +342,7 @@ def face_texture(base, skin, blush=0.0, freckles=False, scar=False, blood=0.0, s
         col = tuple(int(c * 255) for c in hex2(paint)) + (210,)
         for cx in (0.3, 0.7):
             for k in range(2):
-                dr.line([cx * W - 30, (0.56 + k * 0.03) * H, cx * W + 30, (0.58 + k * 0.03) * H], fill=col, width=7)
+                dr.line([cx * W - 30, (0.62 + k * 0.03) * H, cx * W + 30, (0.64 + k * 0.03) * H], fill=col, width=7)
     img = Image.alpha_composite(img, over.filter(ImageFilter.GaussianBlur(1.2))).convert("RGB")
     if blood:
         img = splatter(img, blood, seed, region=(0.15, 0.35, 0.85, 0.8))
@@ -367,6 +375,43 @@ def tube(path, radii, segs=10):
             a, b = i * (segs + 1) + k, i * (segs + 1) + k + 1
             I += [a, a + segs + 1, b, b, a + segs + 1, b + segs + 1]
     return np.array(P), np.array(N), np.array(UV), np.array(I)
+
+
+def swept_tail(path, radius, row_parts):
+    """Four overlapping lenticular locks about the fitted fall line. Stagger just the tips;
+    rig breaks are measured down the original path, not separately along each lock."""
+    path = np.asarray(path)
+    rows = np.linspace(0, 1, len(path))
+    sections, n = [], 8
+    q = np.arange(n + 1) * (2 * np.pi / n)
+    for k, reach in enumerate((1., .93, .87, .96)):
+        t = rows * reach
+        ctr = np.stack([np.interp(t, rows, c) for c in path.T], axis=1)
+        theta = k * np.pi / 2 + .76 * np.sin(rows * 2.5) - .25 * rows
+        radial = np.stack([np.cos(theta), np.zeros_like(t), np.sin(theta)], axis=1)
+        wide = np.stack([-np.sin(theta), np.zeros_like(t), np.cos(theta)], axis=1)
+        spread = .14 + .31 * np.sin(np.pi * rows) + .29 * rows
+        ctr += radial * (radius * spread)[:, None]
+        # Wide belly turning to a pinched wedge instead of a cylindrical end.
+        scale = radius * (.46 + .43*np.sin(np.pi*rows)**.75) * (1 - .96*rows**3)
+        offset = (wide[:, None] * np.cos(q)[None, :, None] +
+                  radial[:, None] * (.64*np.sin(q))[None, :, None]) * scale[:, None, None]
+        P = ctr[:, None] + offset
+        along = np.gradient(P, axis=0)
+        across = (-wide[:, None] * np.sin(q)[None, :, None] + radial[:, None] * (.64*np.cos(q))[None, :, None])
+        N = np.cross(across, along)
+        N *= np.sign((N * offset).sum(2, keepdims=True))
+        N /= np.maximum(np.linalg.norm(N, axis=2, keepdims=True), 1e-8)
+        UV = np.stack(np.broadcast_arrays(q[None, :] / (2*np.pi), (.08+.82*rows)[:, None]), axis=-1)
+        a = np.arange(len(rows)-1)[:, None]*(n+1) + np.arange(n)
+        I = np.stack([a, a+1, a+n+1, a+1, a+n+2, a+n+1], axis=-1).ravel()
+        # Cap inside the tie and at the cut tip; the last angular sample is a UV seam.
+        cap = np.stack([np.zeros(n-2, int), np.arange(1,n-1), np.arange(2,n)], axis=1).ravel()
+        I = np.r_[I, cap, cap + (len(rows)-1)*(n+1)]
+        row = np.searchsorted(rows, t+1e-8, side='right')-1
+        sections.append((P.reshape(-1,3), N.reshape(-1,3), UV.reshape(-1,2), I, np.repeat(row_parts[row],n+1)))
+    P,N,UV,I,part = zip(*sections)
+    return np.concatenate(P), np.concatenate(N), np.concatenate(UV), np.concatenate([i+k*len(P[0]) for k,i in enumerate(I)]), np.concatenate(part)
 
 
 def ellipsoid(center, radii, seg=14, wobble=0.06):
@@ -459,7 +504,7 @@ class _Out:
         return lname
 
     def emit(self, P, N, UV, I, lname, img, color, head_w, outline, face=False, preview=None, body_w=None,
-             part=None, fit=False, claim=False):
+             part=None, fit=False, claim=False, rough=1.0):
         """color: hex string or per-vertex (n, 3) sRGB array. preview: an already-coloured image for
         the preview renderer (the engine gets the neutral layer + vertex colour instead). part: rig part
         per vertex (default: the part of the nearest body vertex). fit: seat this prim on the body
@@ -487,7 +532,7 @@ class _Out:
             else:  # nothing to copy from yet: the nearest joint
                 part = np.linalg.norm(P[:, None] - self.pivots[None], axis=2).argmin(1)
         part = np.broadcast_to(np.asarray(part, np.uint8), (len(P),)).copy()
-        self.mesh.add(P, N, UV, I, lname, color=col, rough=1.0, wind=np.clip(head_w, 0, 1),
+        self.mesh.add(P, N, UV, I, lname, color=col, rough=rough, wind=np.clip(head_w, 0, 1),
                       metal=np.clip(body_w, 0, 1), outline=1.0 if outline else 0.0)
         self.vpart.append(part)
         self.items.append(dict(P=P, N=N, UV=UV, I=I, img=img if preview is None else preview,
@@ -601,7 +646,22 @@ class _Out:
                 rev[bad] = True
         return part
 
-    def finish(self, height):
+    def leg_line(self, points, floor, lift, normals=None):
+        """Lift the waist without moving feet, shoulders or eye level. Apply the
+        same smooth bind-space warp to cloth, skin and pivots; shear no joint."""
+        if not lift:
+            return
+        hip, shoulder = self.pivots[rig.PART['hips'], 1], self.pivots[rig.PART['upperarm_L'], 1]
+        y = points[:, 1]
+        below = y < hip
+        span = np.where(below, hip-floor, shoulder-hip)
+        t = np.clip(np.where(below, y-floor, shoulder-y) / span, 0, 1)
+        points[:, 1] += lift * t*t*(3-2*t)
+        if normals is not None:
+            normals[:, 1] /= 1 + lift * 6*t*(1-t) * np.where(below, 1., -1.) / span
+            normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-8)
+
+    def finish(self, height, waist_lift=0.):
         """Scale about the feet, feet on the ground."""
         lo = min(p[0]["p"][:, 1].min() for p in self.mesh.parts)
         self.mesh.lod_parts = len(self.mesh.parts)
@@ -609,12 +669,21 @@ class _Out:
             e["emit"]()
         self.soft = None  # the morph is done; what follows (joint caps) lives in final space
         for v_, _ in self.mesh.parts:
+            if waist_lift:
+                n = v_['n'][:, :3].astype(float) / 127
+                self.leg_line(v_['p'], lo, waist_lift, n)
+                v_['n'][:, :3] = np.rint(n * 127).astype(np.int8)
             v_["p"][:, 1] -= lo
             v_["p"] *= height
         for it in self.items:
+            if waist_lift:
+                it['P'], it['N'] = it['P'].copy(), it['N'].copy()
+                self.leg_line(it['P'], lo, waist_lift, it['N'])
             it["P"] = (it["P"] - [0, lo, 0]) * height
         # rig: pivots scaled like the vertices, then joint caps (kept out of the distant LOD)
         piv = (np.concatenate([self.pivots, [p for _, _, p, _ in self.xparts]]) if self.xparts else self.pivots)
+        piv = piv.copy()
+        self.leg_line(piv, lo, waist_lift)
         piv = (piv - [0, lo, 0]) * height
         caps = rig.add_joint_caps(self, piv)
         self.mesh.rig = dict(parts=[(n, p) for (n, _, _), p in zip(rig.PARTS, rig.PARENT)]
@@ -857,6 +926,7 @@ class Generator:
         for pr in v.prims:
             pr["part"] = rig.prim_parts(v, pr, nparts)
         head_nodes = set(v.subtree(v.bones["head"]))
+        _face_model([p for p in v.prims if p["mesh"] == "Face"])
         self.head_joint = {}
         for pr in v.prims:
             hj = np.array([j in head_nodes for j in pr["skin_joints"]])
@@ -882,7 +952,7 @@ class Generator:
         # optional extra rotations applied first, in the base's T-pose (the viewmodel curls fingers this way)
         ops = [(b, _rot(axis, deg)) for b, axis, deg in r.get("pre_ops", ())] + ops
         G = v.pose(ops)
-        morph = r.get("morph", {})
+        morph = dict(r.get("morph", {}), jaw=r.get("jaw", 0.32), lid_plane=r.get("lid_plane", 0.48))
         torso = rig.PART["torso"]
 
         # textures
@@ -959,6 +1029,8 @@ class Generator:
         cut = r.get("hair_cut")  # hair ends at this many metres below the head pivot (None = as modelled)
         ref = []
         for pr in v.prims:
+            if r.get("wardrobe") and pr["mat"].startswith("Hair"):
+                continue
             if pr["mat"].startswith("HairBack") and r.get("hair_back") is False:
                 continue
             P, N = v.skin(pr, G, morph)
@@ -966,11 +1038,6 @@ class Generator:
                 # shorter cuts: everything below the line is gathered up into a soft bob
                 _hair_cut(P, G[v.bones["head"]][1, 3] - cut, head_c)
             face = pr["mat"].startswith(("Face_", "FaceMouth"))
-            if face:  # anime faces shade as a smooth ball, not by their actual creases
-                sph = P - head_c
-                sph /= np.linalg.norm(sph, axis=1, keepdims=True)
-                N = sph * 0.75 + N * 0.25
-                N /= np.linalg.norm(N, axis=1, keepdims=True)
             img = T.get(pr["tex"], im[pr["tex"]])
             uv = pr["uv"]
             idx = pr["idx"]
@@ -1030,15 +1097,16 @@ class Generator:
             zs = np.convolve(np.pad(zs, 2, mode="edge"), np.ones(5) / 5, mode="valid")  # no kinks
             pts = [np.array([0.03 * t * t * r.get("sway", 0), ry - L * t, z - 0.012])
                    for t, z in zip(ts, zs)]
-            rad = [0.045 * hs * (1 - 0.7 * t) * (1 + 0.3 * math.sin(t * math.pi)) for t in np.linspace(0, 1, 14)]
-            P, N, UV, I = tube(pts, rad, 12)
-            part = None
+            row_parts = np.full(len(pts), rig.PART['head'])
             if L >= 0.25:  # long ponytails swing: a 3-part chain from the head (short ones stay rigid)
                 ids = out.chain("cloth_hair", "head", [pts[0], pts[5], pts[10]], swing=0.8)
-                part = np.repeat([ids[0]] * 5 + [ids[1]] * 5 + [ids[2]] * 4, 13)
-            emit(P, N, UV * [1, 0.5], I, hair_img, 15, np.ones(len(P)), True, part=part)
+                row_parts[:] = np.repeat(ids, (5, 5, 4))
+            P, N, UV, I, part = swept_tail(pts, .045 * hs, row_parts)
+            out.emit(P, N, UV, I, 'anime_t15', tint(im[15], '#ffffff'), r['hair'], np.ones(len(P)), True,
+                     part=part, rough=.46)
             P, N, UV, I = ellipsoid(root + np.array([0, 0, 0.005]), [0.03, 0.02, 0.03], 8, 0)
-            emit(P, N, UV, I, flat("#ffffff"), "anime_white", np.ones(len(P)), True, color=r.get("tie", "#7a2d2d"))
+            emit(P, N, UV, I, flat("#ffffff"), "anime_white", np.ones(len(P)), True, color=r.get("tie", "#7a2d2d"),
+                 part=rig.PART['head'])
         if r.get("bun"):
             by = top_y - 0.12 * hs
             c = np.array([0, by, back_at(by) - 0.025])
@@ -1061,8 +1129,22 @@ class Generator:
                                    [P[kc], P[mid * (A + 1) + kc]], swing=0.8)
                 part[(strip == st) & (ring > 0) & (ring < mid)] = ia
                 part[(strip == st) & (ring >= mid)] = ib
+            # Roll the existing hem under, then rise on the lining. Each new corner
+            # inherits the exact strip label of its outer corner (including the UV seam).
+            n = A + 1
+            hem_P, hem_N, hem_UV = P[-n:], N[-n:].copy(), UV[-n:]
+            hem_N[:, 1] = 0
+            hem_part = part[-n:]
+            for inset, lift, tilt in ((.004,-.003,-.8), (.009,.001,-.5), (.011,.018,.1)):
+                start = len(P) - n + np.arange(A)
+                I = np.r_[I, np.stack([start,start+1,start+n,start+1,start+n+1,start+n],axis=-1).ravel()]
+                P = np.vstack([P, hem_P - inset*hem_N + [0,lift,0]])
+                side = 1 if inset == .004 else -1
+                N = np.vstack([N, side*hem_N + [0,tilt,0]])
+                UV = np.vstack([UV, hem_UV + [0,inset+lift]])
+                part = np.r_[part, hem_part]
             emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=color, part=part)
-        if r.get("scarf"):
+        if r.get("scarf") and not r.get("wardrobe"):
             nk = G[v.bones["neck"]][:3, 3]
             for k, (dy, rr) in enumerate(((-0.018, 0.016), (0.006, 0.014))):
                 pts = [nk + np.array([math.sin(a) * (0.066 - 0.004 * k), dy + 0.01 * math.cos(a + k),
@@ -1108,6 +1190,8 @@ class Generator:
             emit(P, np.array(N, float), np.array(UV), np.array(I), img, key, np.zeros(len(P)), True, color=c,
                  part=part)
 
+        if r.get("wardrobe"):
+            wardrobe.add(out, v, G, r, "anime_t15", tint(im[15], "#ffffff"))
         garments(out, v, G, r, head_c)
         import catfolk  # here, not at the top: catfolk builds on this module
         catfolk.add(out, r, head_c, ("anime_t15", tint(im[15], "#ffffff")), ("anime_t15", "anime_t5"))
@@ -1118,7 +1202,7 @@ class Generator:
             e["emit"] = lambda e=e, used=used, remap=remap: emit(
                 e["P"][used], e["N"][used], e["uv"][used], remap[e["idx"]], e["img"], e["key"], e["head_w"][used], True,
                 body_w=e["body_w"][used], part=e["part"][used])
-        return out.finish(r.get("height", 1.0))
+        return out.finish(r.get("height", 1.0), r.get('waist_lift', 0.))
 
 
 # ---------------------------------------------------------------- second base: Seed-san (male)
@@ -1209,15 +1293,16 @@ def _smooth(P, idx, sel, iters=12):
 
 
 def jaw_target(pos, cheek_y, gonion_y, chin_y, gonion_w=0.86, chin_w=0.012, chin_drop=0.008, back_z=-0.05,
-               face_z=0.03):
+               face_z=0.03, skin=None):
     """A morph target for an anime jaw (bind space, face looking along +z): the side of the face runs
     nearly straight down from the cheekbone to a corner (the gonion) at about mouth level, then a
     straight line runs to a narrow chin. gonion_w is the jaw width at the corner as a fraction of the
     cheek width; lower gonion_y and wider gonion_w read older and more masculine."""
-    sel = pos[:, 2] > face_z  # measure the face itself: the ears would make the jaw too wide
+    skin = pos if skin is None else skin  # measure on skin, not the separate lash/mouth sheets
+    sel = skin[:, 2] > face_z  # measure the face itself: the ears would make the jaw too wide
     # the base's own half-width at each height (max |x| per 4 mm slice, smoothed)
     bins = np.arange(chin_y - 0.02, cheek_y + 0.03, 0.004)
-    w0 = np.array([np.abs(pos[sel & (np.abs(pos[:, 1] - y) < 0.004), 0]).max(initial=0.0) for y in bins])
+    w0 = np.array([np.abs(skin[sel & (np.abs(skin[:, 1] - y) < 0.004), 0]).max(initial=0.0) for y in bins])
     w0 = np.maximum(np.convolve(np.pad(w0, 2, mode="edge"), np.ones(5) / 5, "valid"), 1e-3)
     cheek_w = np.interp(cheek_y, bins, w0)
     gw, cw = cheek_w * gonion_w, chin_w
@@ -1233,7 +1318,7 @@ def jaw_target(pos, cheek_y, gonion_y, chin_y, gonion_w=0.86, chin_w=0.012, chin
     k = np.clip((gonion_y - y) / (gonion_y - chin_y), 0, 1)
     point = np.exp(-(pos[:, 0] / 0.03) ** 2)
     ny = y - chin_drop * k * (0.4 + 0.6 * point)
-    scale = target(ny) / np.interp(y, bins, w0)
+    scale = np.clip(target(ny) / np.interp(y, bins, w0), 0.78, 1.18)
     fade = np.clip((pos[:, 2] - back_z) / 0.04, 0, 1) * (y < cheek_y + 0.01)
     d = np.zeros_like(pos)
     d[:, 0] = pos[:, 0] * (scale - 1) * fade
@@ -1243,28 +1328,57 @@ def jaw_target(pos, cheek_y, gonion_y, chin_y, gonion_w=0.86, chin_w=0.012, chin
 
 
 def recolour_iris(img, color, highlight=True, slit=False):
-    """Seed-san's faceparts: the two big iris ovals take a new colour (shading kept); optionally drop the
-    painted highlights for a flat, tired stare. slit: a cat's vertical pupil instead of the painted round one."""
-    a = np.asarray(img, np.float32) / 255
-    H, W = a.shape[:2]
-    yy, xx = np.mgrid[0:H, 0:W] / np.array([H, W])[:, None, None]
-    inside = np.zeros((H, W), bool)
-    for cx in (0.255, 0.745):
-        inside |= ((xx - cx) / 0.21) ** 2 + ((yy - 0.42) / 0.27) ** 2 < 1
-    l = (a * [0.299, 0.587, 0.114]).sum(-1, keepdims=True)
-    c = np.asarray(hex2(color), np.float32)
-    new = np.clip(c * (0.25 + 1.3 * l), 0, 1)
-    if not highlight:
-        new = np.minimum(new, c * 0.9)
-    if slit:  # a soft-edged vertical slit down each iris, lens-shaped (widest at the iris centre)
-        k = np.zeros((H, W))
-        for cx in (0.255, 0.745):
-            dy = (yy - 0.45) / 0.2
-            half = 0.028 * np.sqrt(np.clip(1 - dy ** 2, 0, 1))
-            k = np.maximum(k, np.clip(1.5 - np.abs(xx - cx) / np.maximum(half, 1e-4), 0, 1) * (np.abs(dy) < 1))
-        new = new * (1 - k[..., None]) + (c * 0.07) * k[..., None]
-    out = np.where(inside[..., None], new, a)
-    return Image.fromarray((out * 255).astype(np.uint8))
+    """Seed-san: replace only the two iris ovals; lashes, teeth and glint islands share the atlas."""
+    out = np.asarray(img).copy()
+    H, W = out.shape[:2]
+    yy, xx = np.ogrid[:H, :W]
+    hue = np.asarray(hex2(color))
+    for cx in (0.260, 0.742):
+        x, y = (xx / W - cx) / 0.193, (yy / H - 0.428) / 0.260
+        mask = x*x + y*y < 1.0
+        col = _iris_paint(x, y, hue * 0.85, hue, "slit" if slit else "round")
+        out[mask] = (np.clip(col[mask] * (1 if highlight else 0.88), 0, 1) * 255).astype(np.uint8)
+    return Image.fromarray(out)
+
+
+def _face_model(prims, seed=False):
+    """Author bind-space targets on the skin AND its decal sheets. The same field at a seam
+    keeps lids, eyeballs, lips and their ink together through the original expression morphs."""
+    skin_pr = next(p for p in prims if p["mat"] == "body_bake" or p["mat"].startswith("Face_"))
+    skin = skin_pr["pos"][np.unique(skin_pr["idx"])]
+    cheek, corner, chin = (1.385, 1.338, 1.300) if seed else (1.423, 1.387, 1.353)
+    eye_y, half_eye = (1.410, 0.044) if seed else (1.445, 0.042)
+    for pr in prims:
+        p = pr["pos"]
+        x, y, z = p.T
+        ax = abs(x)
+        front = np.clip((z - (0.055 if seed else 0.020)) / 0.03, 0, 1)
+        jaw = jaw_target(p, cheek, corner, chin, gonion_w=0.88 if seed else 0.80,
+                         chin_w=0.014 if seed else 0.009, skin=skin)
+        # Short planar bridge, fading before the tip; keep the cheeks broad and quiet.
+        jaw[:, 2] += 0.006 * front * np.exp(-(x / 0.013)**2 - ((y - eye_y + 0.014) / 0.022)**2)
+        pr["targets"]["jaw"] = jaw
+        # A shallower aperture and a slightly lifted outer corner. Taper spatially rather
+        # than scaling individual eyelids, so the iris and whites still follow a wink.
+        socket = front * np.exp(-((ax - half_eye) / 0.037)**4 - ((y - eye_y) / 0.043)**4)
+        lid = np.zeros_like(p)
+        lid[:, 1] = socket * (-0.17 * (y - eye_y) + 0.074 * (ax - half_eye))
+        # Pull the outside of the upper ink stroke into a short wedge. Seed's upper
+        # lash shares an atlas with the iris: constrain by bind height as well as UV.
+        if pr["mat"].startswith("FaceEyeline") or pr["mat"] == "eye":
+            upper = ((pr["uv"][:, 1] < 0.198) & (y > 1.414) & (y < 1.432)) if seed else 1
+            wing = np.clip((ax - half_eye - 0.01) / 0.02, 0, 1)**2 * upper
+            lid[:, 0] += np.sign(x) * wing * 0.0027
+            lid[:, 1] += wing * 0.0018
+        pr["targets"]["lid_plane"] = lid
+        if pr is skin_pr:
+            # Ellipsoid gradient in bind space so the broad cheek plane follows tilt and turn.
+            center = [0, eye_y + 0.009, 0.006 if seed else -0.020]
+            proxy = (p - center) / np.square([0.115, 0.157, 0.111])
+            proxy /= np.maximum(np.linalg.norm(proxy, axis=1, keepdims=True), 1e-8)
+            w = (0.40 + 0.43 * front)[:, None]
+            n = proxy * w + pr["nrm"] * (1 - w)
+            pr["nrm"] = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-8)
 
 
 class SeedGenerator:
@@ -1286,9 +1400,7 @@ class SeedGenerator:
         for pr in v.prims:
             pr["part"] = rig.prim_parts(v, pr, nparts)
         self.prims = [pr for pr in v.prims if pr["mat"] in self.KEEP.get(pr["mesh"], ())]
-        for pr in self.prims:
-            if pr["mesh"] == "head":
-                pr["targets"]["jaw"] = jaw_target(pr["pos"], cheek_y=1.385, gonion_y=1.338, chin_y=1.30)
+        _face_model([p for p in self.prims if p["mesh"] == "head"], seed=True)
 
     def build(self, name, r):
         v = self.vrm
@@ -1302,7 +1414,9 @@ class SeedGenerator:
                ("spine", _rot([1, 0, 0], r.get("lean", 0))),
                ("head", _rot([1, 0, 0], r.get("tilt", 0)) @ _rot([0, 1, 0], r.get("turn", 0)) @ np.diag([hs, hs, hs, 1]))]
         G = v.pose(ops)
-        morph = dict(r.get("morph", {}), jaw=r.get("jaw", 0.0))
+        morph = dict(r.get("morph", {}), jaw=r.get("jaw", 0.34), lid_plane=r.get("lid_plane", 0.48))
+        if not r.get("highlight", True):
+            morph["eye_no_hilight"] = 1.0
         im = v.images
         out = _Out(name)
         out.pivots = rig.pivots(v, G)
@@ -1326,6 +1440,8 @@ class SeedGenerator:
             B = pr["pos"]  # bind pose, for regions
             mat, uv, idx = pr["mat"], pr["uv"], pr["idx"]
             if pr["mesh"] == "hair":
+                if r.get("wardrobe"):
+                    continue
                 out.emit(P, N, uv, idx, "seed_hair", tint(im[0], "#ffffff"), r["hair"], pr["head_w"], True,
                          preview=tint(im[0], r["hair"]), body_w=pr["body_w"], part=pr["part"])
             elif mat == "eye":
@@ -1341,8 +1457,8 @@ class SeedGenerator:
                 idx = tri[~np.isin(lab[tri[:, 0]], np.unique(lab[hang]))].reshape(-1)
                 if r.get("tabard"):  # the tunic's flaps behind a tabard's lower panels would push through it
                     hy = G[v.bones["hips"]][1, 3]
-                    skin = cKDTree(np.concatenate([v.skin(q, G, morph)[0] for q in self.prims if q["mat"] == "body_bake"]))
-                    loose = skin.query(P)[0] > 0.015  # the flaps hang off the body; the shorts hug it and stay
+                    skin_tree = cKDTree(np.concatenate([v.skin(q, G, morph)[0] for q in self.prims if q["mat"] == "body_bake"]))
+                    loose = skin_tree.query(P)[0] > 0.015  # the flaps hang off the body; the shorts hug it and stay
                     under = (np.abs(P[:, 0]) < 0.1) & (P[:, 1] < hy) & (P[:, 1] > r["tabard"][2] - 0.02) & loose
                     tri = idx.reshape(-1, 3)
                     idx = tri[~under[tri].all(1)].reshape(-1)
@@ -1351,11 +1467,13 @@ class SeedGenerator:
                 front.append(P[np.abs(P[:, 0]) < 0.03])
             else:
                 col = np.tile(skin, (len(P), 1))
-                if pr["mesh"] == "head":  # anime faces shade as a smooth ball, not by their actual creases
-                    sph = P - head_c
-                    sph /= np.linalg.norm(sph, axis=1, keepdims=True)
-                    N = sph * 0.7 + N * 0.3
-                    N /= np.linalg.norm(N, axis=1, keepdims=True)
+                if pr["mesh"] == "head":
+                    # Sun-warmed cheek and nose planes on the shared neutral skin atlas.
+                    # Bind coordinates anchor the paint as the head turns; the neck stays neutral.
+                    x, y, z = B.T
+                    warm = np.exp(-((abs(x) - 0.054) / 0.026)**2 - ((y - 1.385) / 0.014)**2)
+                    warm += 0.70 * np.exp(-(x / 0.013)**2 - ((y - 1.379) / 0.014)**2)
+                    col *= 1 - (np.clip((z - 0.045) / 0.04, 0, 1) * warm)[:, None] * [0, 0.085, 0.11]
                 elif mat == "body_nm":  # the forearm sleeves; the hands stay skin
                     hj = np.array([j in hand_nodes for j in pr["skin_joints"]])
                     on_hand = (pr["weights"] * hj[pr["joints"]]).sum(1) > 0.5
@@ -1386,7 +1504,7 @@ class SeedGenerator:
                      body_w=pr["body_w"], part=pr["part"])
             ref.append((P, pr["body_w"], pr["part"]))
         _set_body_ref(out, ref)
-        if r.get("tie"):  # a ribbon down the chest from the collar, meeting the tie painted on the blazer
+        if r.get("tie") and not r.get("wardrobe"):  # a ribbon down the chest from the collar, meeting the tie painted on the blazer
             F = np.concatenate(front)
             ys = np.linspace(1.272, 1.17, 8)
             pts = [[0, y, F[np.abs(F[:, 1] - y) < 0.012, 2].max() + 0.004] for y in ys]
@@ -1405,27 +1523,29 @@ class SeedGenerator:
             P, N, UV, I = tube(pts, [0.009] * len(pts), 6)
             out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r.get("shirt", "#f3f0ea"), np.zeros(len(P)), True,
                      part=rig.PART["torso"])
+        if r.get("wardrobe"):
+            wardrobe.add(out, v, G, r, "seed_hair", tint(im[0], "#ffffff"))
         garments(out, v, G, r, head_c)
         import catfolk
         catfolk.add(out, r, head_c, ("seed_hair", tint(im[0], "#ffffff")), ("seed_hair",))
-        return out.finish(r.get("height", 1.0))
+        return out.finish(r.get("height", 1.0), r.get('waist_lift', 0.))
 
 
 RECIPES = {
     "mara": dict(skin="#f1cdb5", eyes=("#7b8a5a", "#3d4a2a"), brow="#8f8a86", hair="#c9c4bf", top="#46573e",
-                 bottom="#5a4636", shoes="#3a2c22", bun=True, hair_back=False, hair_cut=0.13,
+                 bottom="#5a4636", shoes="#3a2c22", wardrobe="mara", waist_lift=0.022,
                  skirt=(0.06, 0.30, "#6b5640"), scarf="#a8492e", height=1.0, head=0.95, arm_down=63, elbow=28, tilt=-5,
                  bust=(1.0, 0.5),
                  morph={"Fcl_EYE_Natural": 0.6, "Fcl_MTH_Fun": 0.25, "Fcl_BRW_Sorrow": 0.25},
-                 face=dict(blush=0.3, freckles=True)),
+                 jaw=0.78, lid_plane=0.92, face=dict(blush=0.3, freckles=True)),
     "pip": dict(skin="#ffe0cf", eyes=("#e2965c", "#8a3f2a"), brow="#a0523d", hair="#e3874f", top="#f1e4c8",
                 bottom="#a1544a", shoes="#6a3b2a", ponytail=0.3, hair_back=False, hair_cut=0.1, height=0.93, head=1.06, tilt=4, turn=-10, arm_down=64,
                 bust=0,
-                morph={"Fcl_ALL_Joy": 0.85}, face=dict(blush=1.0, freckles=True), tie="#3f6e8c"),
-    "rook": dict(skin="#e9c2a6", eyes=("#c23b3b", "#3b0d12"), brow="#1c1a1f", hair="#232029", top="#2d2a30",
+                jaw=0.12, lid_plane=0.10, morph={"Fcl_ALL_Joy": 0.85}, face=dict(blush=1.0, freckles=True), tie="#3f6e8c"),
+    "rook": dict(skin="#e9c2a6", eyes=("#c23b3b", "#3b0d12"), brow="#1c1a1f", hair="#503638", top="#2d2a30",
                  bottom="#3a3238", shoes="#1d1a1c", hair_back=True, height=1.0, head=0.97, blood=1.0, arm_down=74, lean=4, tilt=-7,
-                 cloak=("#3b2f2a", 0.55), morph={"Fcl_BRW_Angry": 0.8, "Fcl_EYE_Angry": 0.6, "Fcl_MTH_Angry": 0.4},
-                 face=dict(scar=True, blood=1.0, seed=3)),
+                 wardrobe="rook", waist_lift=0.039, morph={"Fcl_BRW_Angry": 0.8, "Fcl_EYE_Angry": 0.6, "Fcl_MTH_Angry": 0.4},
+                 jaw=0.93, lid_plane=0.86, face=dict(scar=True, blood=1.0, seed=3)),
     "sael": dict(skin="#9b6a4e", eyes=("#f2c14e", "#a8641c"), brow="#e8e4dc", hair="#ecebe6", top="#2f5d6b",
                  bottom="#2a3340", shoes="#4a3426", iris="slit", ponytail=0.5, hair_back=False, hair_cut=0.16,
                  height=1.03, head=0.95, turn=12, elbow=12, lean=-2, bust=(1.0, 0.5), morph={"Fcl_EYE_Natural": 0.3},
@@ -1457,9 +1577,9 @@ RECIPES = {
                   shoes="#3a2a22", tie="#f2f0ea", trim="#e8c860", shirt="#fbf8f0", height=1.01, head=1.0, arm_down=74, tilt=4, turn=-10,
                   highlight=True, morph={"Fcl_MTH_Fun": 0.3, "Fcl_EYE_Fun": 0.2}),
     # farmer: tanned, ginger tousled hair, sage-green work coat, cheerful
-    "hobb": dict(base="seed", skin="#dba37a", eyes="#4a7a3a", hair="#c8641e", top="#6a7a42", bottom="#6a5a3a",
+    "hobb": dict(base="seed", wardrobe="hobb", waist_lift=0.027, skin="#dba37a", eyes="#4a7a3a", hair="#c8641e", top="#6a7a42", bottom="#6a5a3a",
                  shoes="#4a3626", tie="#a08a4a", trim="#8a7a3a", shirt="#e8dcb8", height=1.0, head=1.01, arm_down=66, elbow=10,
-                 tilt=3, morph={"Fcl_ALL_Joy": 0.45}),
+                 tilt=3, jaw=0.76, lid_plane=0.7, morph={"face_happy": 0.27, "eye_brow_up": 0.16}),
     # old fisherman: short, weathered, white hair, faded oilskin blue-grey, tired eyes
     "osric": dict(base="seed", skin="#c89a78", eyes="#5a7a8a", hair="#e4e4e0", top="#4a6a7e", bottom="#3e4a52",
                   shoes="#2e2a28", tie="#7a6a50", trim="#9aa8ae", shirt="#bfb8a8", height=0.95, head=0.97, highlight=False,
