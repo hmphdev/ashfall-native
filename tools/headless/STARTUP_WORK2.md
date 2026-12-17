@@ -47,7 +47,7 @@ The driver accepted all 26 shipped binaries with the matching preset. Spawn and 
 
 The default BALANCED preset remains 720p. For an optional faster setting, select **Graphics → Render resolution → 360p**, with bilinear upscaling. Touch controls and Compose text still use the display resolution. This is **less detailed world rendering**, not a same-quality speedup.
 
-Separate candidate-only comparisons used 90 timed frames per view, three fresh processes per resolution, alternating with 720p controls. The 854×480 buffer cut spawn/fire from 19.9/15.9 to 11.3/8.9 ms (**43–44% less time**). The 640×360 buffer cut them from **20.4/16.1 to 8.0/6.4 ms** (**60–61% less time**). Other effects and distances were unchanged in the two measured village views. The engine rendered each buffer directly; these times do not include the Android compositor or imply a particular displayed FPS. [All resolution samples](STARTUP_WORK2_RESOLUTION.csv).
+Separate candidate-only comparisons used 90 timed frames per view, three fresh processes per resolution, alternating with 720p controls. The 854×480 buffer cut spawn/fire from 19.9/15.9 to 11.3/8.9 ms (**43–44% less time**). The 640×360 buffer cut them from **20.4/16.1 to 8.0/6.4 ms** (**60–61% less time**). Other effects and distances were unchanged in the two measured village views. The engine rendered each buffer directly; these times do not include the Android compositor or imply a particular displayed FPS. [All resolution samples](STARTUP_WORK2_RESOLUTION.csv). See [what costs time in the 720p spawn render](SPAWN_720_COSTS.md) for individual feature measurements.
 
 ## Low-impact verification while gaming
 
