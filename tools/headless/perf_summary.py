@@ -18,7 +18,16 @@ def sample(directory):
                                  for name in ("stream", "map", "frames"))
     if "ASH_STREAMTEST passed" not in stream:
         raise ValueError(f"{directory}: stream test did not finish")
-    return {
+    hashes = re.findall(r"^map (?:first|redraw) .*?hash ([0-9a-f]+)$", world_map, re.MULTILINE)
+    if len(hashes) != 2 or hashes[0] != hashes[1]:
+        raise ValueError(f"{directory}: inconsistent map on redraw")
+    conditions = []
+    for field in ("gpu", "gl", "surface msaa", "render"):
+        match = re.search(rf"^{field}: (.*)$", stream, re.MULTILINE)
+        if not match:
+            raise ValueError(f"{directory}: missing {field}")
+        conditions.append(match.group(1))
+    return tuple(conditions), hashes[0], {
         "First playable frame": number(r"surface to first completed playable frame: ([\d.]+) ms", stream),
         "Fast travel": number(r"^fast travel: playable after ([\d.]+) ms", stream),
         "Seed setup": number(r"^seed \d+: setup ([\d.]+) ms", world_map),
@@ -31,6 +40,13 @@ def sample(directory):
 
 def main(root):
     runs = {tag: [sample(root / f"{tag}{i}") for i in (1, 2, 3)] for tag in ("before", "after")}
+    conditions = {c for group in runs.values() for c, _, _ in group}
+    if len(conditions) != 1:
+        raise ValueError("GPU, GL version, samples, resolution or quality differed between runs")
+    print(" / ".join(conditions.pop()))
+    hashes = {h for group in runs.values() for _, h, _ in group}
+    print("Map hash: " + ", ".join(sorted(hashes)) + (" (inspect differing map outputs)" if len(hashes) > 1 else ""))
+    runs = {tag: [metrics for _, _, metrics in group] for tag, group in runs.items()}
     print("Metric | Before (ms) | After (ms) | Time saved | Before samples | After samples")
     print("---|---:|---:|---:|---|---")
     for key in runs["before"][0]:
