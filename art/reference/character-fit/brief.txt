@@ -1,0 +1,3 @@
+Fit pass, not a costume redesign. Preserve each NPC's colours and loose hem silhouette. The skirt waistband should meet the shirt, the scarf and collar should rest at the neck, and the tabard should follow the chest/back and hang from the shoulders. Compare the same character, camera, pose and light before and after. Check Mara's waist in profile, Tobin's collar in profile, the soldier's tabard over the belt and Lyra's cloak over the sleeve. Use the actual generator and toon previews, not concept art.
+
+before-after.jpg: matched toon previews from CI runs 49967016777 (before, native 2c5e80b2) and 49970221094 (after). Static views, identical framing and lighting. Row 1 is before; row 2 is after.

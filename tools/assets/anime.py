@@ -20,6 +20,8 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 import rig
+from cloth_shell import SkinSurface, seat
+from garment_fit import WornSurface, grid_normals, smoothstep
 from common import LAYER_SIZE, Layer, Mesh, fetch
 
 BASE_URL = ("https://raw.githubusercontent.com/vrm-c/vrm-specification/master/samples/"
@@ -64,33 +66,6 @@ def _hair_cut(P, y0, c):
     inward = P[below] - c
     inward[:, 1] = 0
     P[below] -= inward * 0.18
-
-
-def _open_rims(P, tri):
-    """Per-vertex mask of the shell's openings - boundary loops that nothing lies alongside, like a
-    collar, a cuff or a hem. A boundary loop with a twin loop next to it is an interior seam between
-    two sheets of the same garment, and must seat on the body like the rest of the cloth."""
-    nv = len(P)
-    e = np.sort(np.concatenate([tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]), axis=1)
-    uniq, cnt = np.unique(e, axis=0, return_counts=True)
-    be = uniq[cnt == 1]
-    rim = np.zeros(nv, bool)
-    if not len(be):
-        return rim
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-    from scipy.spatial import cKDTree
-    g = coo_matrix((np.ones(2 * len(be)), (np.r_[be[:, 0], be[:, 1]], np.r_[be[:, 1], be[:, 0]])), shape=(nv, nv))
-    _, lab = connected_components(g, directed=False)
-    bv = np.unique(be)
-    tree = cKDTree(P[bv])
-    twin = np.zeros(len(bv), bool)
-    for i, near in enumerate(tree.query_ball_point(P[bv], 0.004)):
-        twin[i] = (lab[bv[near]] != lab[bv[i]]).any()
-    seam = np.zeros(nv, bool)
-    seam[bv[twin]] = True
-    rim[bv] = ~seam[bv]
-    return rim
 
 
 class Vrm:
@@ -386,23 +361,27 @@ def ellipsoid(center, radii, seg=14, wobble=0.06):
     return np.array(P), np.array(N), np.array(UV), np.array(I)
 
 
-def skirt(waist_y, hem_y, rw, rh, cz, folds=9):
-    rings, A = 10, 40
-    P, N, UV, I = [], [], [], []
-    for i in range(rings + 1):
-        t = i / rings
-        y = waist_y + (hem_y - waist_y) * t
-        for k in range(A + 1):
-            a = k / A * 2 * math.pi
-            r = (rw + (rh - rw) * t ** 0.8) * (1 + 0.07 * t * math.sin(a * folds))
-            P.append([math.sin(a) * r, y, cz + math.cos(a) * r * 0.85])
-            N.append([math.sin(a), 0.2, math.cos(a)])
-            UV.append((k / A * 3, t * 2))
-    for i in range(rings):
-        for k in range(A):
-            a = i * (A + 1) + k
-            I += [a, a + 1, a + A + 1, a + 1, a + A + 2, a + A + 1]
-    return np.array(P), np.array(N, float), np.array(UV), np.array(I)
+def skirt(surface, waist_y, hem_y, width, center, folds=9):
+    # Cut the first few rows over the *worn* shirt and shorts. Below the hips the folds
+    # release into the original hem, rather than wrapping each leg like trousers.
+    ang = np.linspace(0, 2 * np.pi, 41)
+    dx, dz = np.sin(ang), np.cos(ang)
+    length = waist_y - hem_y
+    drops = np.r_[0., .014, .050, .092, np.linspace(.15, length, 7)]
+    rings = []
+    for drop in drops:
+        t, y = drop / length, waist_y - drop
+        radius = (.15 + (width - .15) * t ** .8) / np.hypot(dx, dz / .85)
+        radius *= 1 + .07 * t * np.sin(ang * folds)
+        if drop < .21:
+            support = surface.radial(center, ang, y, .21, radius - .004)
+            loose = smoothstep((drop - .02) / .18)
+            radius = np.maximum(support + .003, (support + .0035) * (1 - loose) + radius * loose)
+        rings.append(np.stack([center[0] + dx * radius, np.full_like(dx, y), center[2] + dz * radius], 1))
+    grid = np.array(rings)
+    P, N, UV, I = _ring_strip(grid, grid_normals(grid, loop=True).reshape(-1, 3), closed=False)
+    UV[:] = np.stack(np.meshgrid(ang / (2 * np.pi) * 3, drops / length * 2), axis=-1).reshape(-1, 2)
+    return P, N, UV, I
 
 
 def _subtree_weights(v, bone_names):
@@ -434,8 +413,7 @@ class _Out:
         self.xparts = []  # extra rig parts (cloth chains, soft chest): (name, parent index, pivot, fields)
         self.extra = []  # hidden rig geometry emitted after the LOD split (each has an "emit" callable)
         self.soft = None  # (size, [(pivot, radius, part index) x 2]) once the chest region is detected
-        self.body_tree = None  # cKDTree of the posed, bust-morphed skin: the cloth-fit target
-        self.body_n = None  # that skin's normals, aligned with body_tree.data
+        self.fit_skin = None  # triangle surface, separate from nearest-vertex movement labels
 
     def add_part(self, name, parent, pivot, **fields):
         """A rig part beyond rig.PARTS (pivot in generator space); returns its index. fields go into
@@ -540,65 +518,29 @@ class _Out:
                 part[m] = idx
         return part
 
-    # How much air the base clothes keep over the skin, per hugging part group: the torso and the
-    # chest handles read as cloth on skin, sleeves and legs keep a little more looseness. A vert's
-    # gap fades the fit out between _FIT_G0 and _FIT_G1, so hems, collars and modelled flares keep
-    # their looseness instead of snapping to the skin.
-    _FIT_OFF, _FIT_G0, _FIT_G1 = 0.005, 0.03, 0.065
-    _FIT_RIM = 0.6  # share of the pull an opening (collar, cuff, hem) takes: it keeps its cut
+    def set_fit_skin(self, v, G, morph, body):
+        """Real indexed skin before clothing occlusion cuts, posed and morphed exactly once."""
+        ps, ns, ts, parts = [], [], [], []
+        off = 0
+        for pr in body:
+            p, n = v.skin(pr, G, morph)
+            if self.soft is not None:
+                self.soft_chest(p, pr["part"])
+            ps.append(p)
+            ns.append(n)
+            ts.append(pr["idx"].reshape(-1, 3) + off)
+            parts.append(pr["part"])
+            off += len(p)
+        self.fit_skin = SkinSurface(np.concatenate(ps), np.concatenate(ns), np.concatenate(ts), np.concatenate(parts))
 
-    def cloth_fit(self, P, part, tri=None, n=None):
-        """Seats base-clothing verts (the Tops/Bottoms shells) on the posed body: every vert of a
-        hugging part is pulled in along the skin's normal until only a fabric thickness of air times
-        the group's looseness is left. P is morphed in place, like soft_chest, so the preview items
-        stay truthful. Pulling along the normal rather than to the nearest point keeps each vert's
-        tangential cut, so a collar neither slides down the neck nor a hem lifts; openings keep most
-        of their cut anyway, and a triangle the pull would still fold over keeps its cut too."""
-        if self.body_tree is None:
-            return part
-        if part is None:  # resolve the default here so the region test can use it
-            part = self.body_ref[2][self.body_ref[0].query(P)[1]] if self.body_ref else \
-                np.linalg.norm(P[:, None] - self.pivots[None], axis=2).argmin(1)
-        part = np.broadcast_to(np.asarray(part), (len(P),)).astype(np.uint8).copy()
-        groups = (([rig.PART["torso"]] + ([i for _, _, i in self.soft[1]] if self.soft else []), 0.22),
-                  ([rig.PART["upperarm_L"], rig.PART["upperarm_R"]], 0.40),
-                  ([rig.PART["hips"], rig.PART["thigh_L"], rig.PART["thigh_R"]], 0.45))
-        ks = np.zeros(len(P))
-        m = np.zeros(len(P), bool)
-        for ids, k in groups:
-            g = np.isin(part, ids)
-            m |= g
-            ks[g] = k
-        if not m.any():
-            return part
-        pre = P.copy()
-        rim = _open_rims(P, tri) if tri is not None else np.zeros(len(P), bool)
-        d, nn = self.body_tree.query(P[m])
-        q, nq = self.body_tree.data[nn], self.body_n[nn]
-        dn = ((P[m] - q) * nq).sum(1)  # signed air along the skin's normal, not to the nearest point
-        gap = np.maximum(np.abs(dn), 1e-6)
-        t = np.clip((gap - self._FIT_G0) / (self._FIT_G1 - self._FIT_G0), 0, 1)
-        w = 1 - t * t * (3 - 2 * t)  # 1: the cloth hugs, 0: past the fade the shell keeps its cut
-        g_new = self._FIT_OFF + (gap - self._FIT_OFF) * ks[m]
-        # Pull along the skin's normal only. The tangential part of a cloth vert's offset is what gives
-        # a collar its cut and a hem its flare: pulling to the nearest point instead slid a collar down
-        # the neck - its nearest skin point is on the chest, not beside it - and opened the neckline.
-        P[m] -= nq * (np.sign(dn) * (gap - g_new) * w)[:, None]
-        # an opening keeps most of its cut: the fit seats the cloth on the skin, it does not move the
-        # neckline down the neck (its nearest skin point is the chest, not the neck) or lift a hem
-        P[rim] = pre[rim] + (P[rim] - pre[rim]) * self._FIT_RIM
-        if tri is not None and n is not None:  # undo the pull where it folded the shell over
-            ns = n[tri[:, 0]] + n[tri[:, 1]] + n[tri[:, 2]]
-            s0 = (np.cross(pre[tri[:, 1]] - pre[tri[:, 0]], pre[tri[:, 2]] - pre[tri[:, 0]]) * ns).sum(1)
-            rev = np.zeros(len(P), bool)  # once a vert keeps its cut it stays: the set only grows
-            while True:
-                P[rev] = pre[rev]
-                s1 = (np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]]) * ns).sum(1)
-                bad = np.unique(tri[(s1 < 0) & (s0 >= 0)])
-                bad = bad[~rev[bad] & ~rim[bad]]
-                if not len(bad):
-                    break
-                rev[bad] = True
+    def cloth_fit(self, P, part, tri=None, n=None, weight=1.):
+        """Fit only authored base garments. Positions and normals change in place; labels never do."""
+        if self.fit_skin is not None and part is not None and tri is not None and n is not None:
+            labels = np.broadcast_to(part, (len(P),))
+            pull = np.select([labels == rig.PART["torso"], np.isin(labels, [rig.PART["upperarm_L"], rig.PART["upperarm_R"]]),
+                              np.isin(labels, [rig.PART["hips"], rig.PART["thigh_L"], rig.PART["thigh_R"]])],
+                             [.78, .48, .55], default=0.)
+            seat(P, n, tri, labels, pull * weight, self.fit_skin)
         return part
 
     def finish(self, height):
@@ -681,6 +623,42 @@ def _ring_strip(rings, outward, closed=True):
             a, b = i * k + j, i * k + (j + 1) % k
             I += [a, b, a + k, b, b + k, a + k]
     return P, np.asarray(N, float), np.zeros((len(P), 2)) + 0.5, np.array(I)
+
+
+def cloth_grid(grid, loop=False):
+    grid = np.asarray(grid)
+    P, N, UV, I = _ring_strip(grid, grid_normals(grid, loop).reshape(-1, 3), closed=False)
+    UV[:] = np.stack(np.meshgrid(np.linspace(0, 1, grid.shape[1]), np.linspace(0, 1, len(grid))), -1).reshape(-1, 2)
+    return P, N, UV, I
+
+
+def neck_wrap(surface, neck, profile, segments):
+    """Horizontal courses of a collar. The centre front dips towards the throat."""
+    a = np.linspace(0, 2 * np.pi, segments + 1)
+    dx, dz = np.sin(a), np.cos(a)
+    grid = []
+    for dy, ease in profile:
+        ys = neck[1] + dy - .009 * dz
+        radius = surface.radial(neck, a, ys, .13, .048) + ease
+        grid.append(np.stack([neck[0] + dx * radius, ys, neck[2] + dz * radius], 1))
+    return np.array(grid)
+
+
+def front_ribbon(surface, neck, ys, centers, widths, start_z):
+    """The back of the ribbon touches the shirt; its centre has a soft lengthwise ridge."""
+    across = np.array([-1., 0., 1.])
+    rows = []
+    for i, (x, y, w) in enumerate(zip(centers, ys, widths)):
+        xs = x + across * w
+        under = np.array([surface.reach((xx, y, neck[2]), (0, 0, 1), .25, start_z - neck[2]) for xx in xs])
+        zs = neck[2] + under + .003 + .0025 * (1 - np.abs(across))
+        if not i:
+            zs += start_z - zs[1] + .001  # tuck the root directly into the wrap
+        rows.append(np.stack([xs, np.full_like(xs, y), zs], 1))
+    grid = surface.clear_panel(rows, neck, sign=1)
+    # Preserve the seam after the penetration check; only the hanging length is free.
+    grid[0, :, 2] += start_z - grid[0, 1, 2] + .001
+    return grid
 
 
 def garments(out, v, G, r, face_c):
@@ -782,49 +760,70 @@ def garments(out, v, G, r, face_c):
         put(P, N, I, r["mask"], head_id, 1.0)
     if r.get("mantle"):
         # a fur ring over the shoulders, fuller at the back
-        ang = np.linspace(0, 2 * math.pi, 25)
-        pts = [[math.sin(a) * (sh + 0.035), sh_y + 0.035 + 0.01 * math.cos(a), neck[2] - 0.01 + math.cos(a) * 0.11]
-               for a in ang]
-        rad = [0.042 + 0.02 * max(-math.cos(a), 0) for a in ang]
-        P, N, _, I = tube(pts, rad, 10)
+        ang = np.linspace(0, 2 * np.pi, 37)
+        grid = []
+        for t, loft in ((0, .004), (.18, .015), (.48, .023), (.82, .017), (1, .006)):
+            y = neck[1] - .003 - t * (neck[1] - sh_y + .035 - .012 * np.cos(ang))
+            y += .003 * np.sin(9 * ang) * t  # broken edge of the fur, fuller over the back
+            rr = out.worn.radial(neck, ang, y, sh + .12, .05 + .07 * t) + loft * (1.2 - .2 * np.cos(ang))
+            grid.append(np.stack([neck[0] + np.sin(ang) * rr, y, neck[2] + np.cos(ang) * rr], 1))
+        P, N, _, I = cloth_grid(grid, loop=True)
         put(P, N, I, r["mantle"], rig.PART["torso"])
     if r.get("tabard"):
         col, accent, hem = r["tabard"]
-        pts = out.body_ref[0].data
-        w = 0.105
-        top = neck[1] - 0.05
-        ys = np.linspace(top, hem, 18)
-        zf, zb, f_run, b_run = [], [], -1e9, 1e9
-        for y in ys:
-            near = pts[(np.abs(pts[:, 1] - y) < 0.02) & (np.abs(pts[:, 0]) < w + 0.02)]
-            if len(near):
-                f_run, b_run = max(f_run, near[:, 2].max()), min(b_run, near[:, 2].min())
-            zf.append(f_run + 0.012)
-            zb.append(b_run - 0.012)
+        # One curved panel per side, with the faction stripe in the fabric rather than
+        # a second sheet hovering in front. Release the panels at the hip, not the chest.
+        xs = np.array([-.104, -.078, -.052, -.024, -.021, 0., .021, .024, .052, .078, .104])
+        top = neck[1] - .042
         mid = (hips[1] + hem) / 2
-        ids = {}
-        for side, zs, s in (("front", zf, 1), ("back", zb, -1)):
-            k = int(np.argmin(np.abs(ys - hips[1])))
-            km = int(np.argmin(np.abs(ys - mid)))
-            ids[side] = out.chain(f"cloth_tabard_{side}", "hips", [[0, ys[k], zs[k]], [0, ys[km], zs[km]]], swing=0.6)
-            # above the hips the panel follows the body under it (nearest body vertex, like any garment);
-            # below, the two chain segments
-            row_chain = np.where(ys > hips[1], -1, np.where(ys > mid, ids[side][0], ids[side][1]))
-            for xs, c, dz in ((np.linspace(-w, w, 7), col, 0.0), (np.array([-0.022, 0.022]), accent, 0.003)):
-                rings = [np.stack([xs, np.full(len(xs), y), np.full(len(xs), z + s * dz)], 1) for y, z in zip(ys, zs)]
-                P, N, UV, I = _ring_strip(rings, np.tile([0, 0, s], (len(xs), 1)), closed=False)
-                part = np.repeat(row_chain, len(xs))
-                body = out.body_ref[2][out.body_ref[0].query(P)[1]]
-                put(P, N, I, c, np.where(part < 0, body, part), outline=dz == 0)
-            # a chest band of the accent colour across the front (the faction's mark)
+        ys = np.r_[top, top - .03, top - .056, top - .059, top - .087, top - .090,
+                   np.linspace(top - .12, hips[1], 9), np.linspace(hips[1], mid, 5)[1:], np.linspace(mid, hem, 5)[1:]]
+        y_hip = np.flatnonzero(ys == hips[1])[0]
+        edges = []
+        for side, sign in (("front", 1), ("back", -1)):
+            rows = []
+            for y in ys:
+                axis = np.interp(y, [hips[1], top], [hips[2], neck[2]])
+                d = np.array([out.worn.reach((x, y, axis), (0, 0, sign), .25, np.nan) for x in xs])
+                good = np.isfinite(d)
+                d = np.interp(xs, xs[good], d[good]) if good.any() else np.full_like(xs, .085)
+                z = sign * axis + d + .0045
+                if y < hips[1]:
+                    free = (hips[1] - y) / (hips[1] - hem)
+                    # Bridge the gap between the legs, leave some stride room and a soft
+                    # fold in the hanging fabric. Do not shrink-wrap the individual thighs.
+                    z = np.maximum(z + .004 * free, sign * rows[y_hip][:, 2] + free * (.013 + .005 * np.cos(50 * xs)))
+                rows.append(np.stack([xs, np.full_like(xs, y), sign * z], 1))
+            grid = out.worn.clear_panel(rows, hips, sign)
+            edges.append(grid[0])
+            chains = out.chain(f"cloth_tabard_{side}", "hips", grid[[y_hip, np.argmin(abs(ys - mid))], len(xs)//2], swing=.6)
+            parts = np.select([ys > hips[1] + .025, ys >= hips[1], ys > mid],
+                              [rig.PART["torso"], rig.PART["hips"], chains[0]], default=chains[1])
+            stripe = np.broadcast_to(np.abs(xs) <= .021, grid.shape[:2]).copy()
             if side == "front":
-                yb = ys[(ys < top - 0.05) & (ys > top - 0.12)]
-                if len(yb) >= 2:
-                    xs = np.linspace(-w, w, 7)
-                    rings = [np.stack([xs, np.full(len(xs), y), np.full(len(xs), zf[list(ys).index(y)] + 0.003)], 1)
-                             for y in yb]
-                    P, N, UV, I = _ring_strip(rings, np.tile([0, 0, 1.0], (len(xs), 1)), closed=False)
-                    put(P, N, I, accent, out.body_ref[2][out.body_ref[0].query(P)[1]], outline=False)
+                stripe[(ys <= top - .059) & (ys >= top - .087)] = True
+            colors = np.where(stripe[..., None], hex2(accent), hex2(col))
+            P, N, UV, I = cloth_grid(grid)
+            part = np.repeat(parts, len(xs))
+            fitted = P[:, 1] >= hips[1]
+            body = out.body_ref[2][out.body_ref[0].query(P[fitted])[1]]
+            # Only hips or torso anchor the attached panel; never bind it to a passing arm or thigh.
+            part[fitted] = np.where(body == rig.PART["hips"], rig.PART["hips"], rig.PART["torso"])
+            put(P, sign * N, I, colors.reshape(-1, 3), part)
+        # The panels actually go over the shoulders. End each strap on the identical
+        # panel edge with the same torso binding; the neckline between the straps stays open.
+        for cols in (slice(0, 3), slice(-3, None)):
+            front, back = (edge[cols] for edge in edges)
+            bridge = [front]
+            for t in (.2, .4, .6, .8):
+                row = front * (1 - t) + back * t
+                for p in row:
+                    base = top - .04
+                    p[1] = base + out.worn.reach((p[0], base, p[2]), (0, 1, 0), .10,
+                                                 .04 + .025 * np.sin(np.pi * t)) + .003
+                bridge.append(row)
+            P, N, UV, I = cloth_grid(bridge + [back])
+            put(P, -N, I, col, rig.PART["torso"])
 
 
 # ---------------------------------------------------------------- the generator
@@ -916,15 +915,7 @@ class Generator:
         if bust:
             out.soft = _soft_region(out, v, G, morph, r, name, *bust)
 
-        # the cloth-fit target: the posed skin, bust-morphed (a copy - the real body prims morph once,
-        # at their own emit), so the base clothes seat on the chest they follow
-        from scipy.spatial import cKDTree
-        body_pr = [pr for pr in v.prims if pr["mat"].startswith("Body")]
-        body_P = np.concatenate([v.skin(pr, G, morph)[0] for pr in body_pr])
-        out.body_n = np.concatenate([v.skin(pr, G, morph)[1] for pr in body_pr])  # aligned with body_P
-        if out.soft is not None:
-            out.soft_chest(body_P, np.concatenate([pr["part"] for pr in body_pr]))
-        out.body_tree = cKDTree(body_P)
+        out.set_fit_skin(v, G, morph, [pr for pr in v.prims if pr["mat"].startswith("Body")])
 
         def emit(P, N, UV, I, img, key, head_w, outline, smooth_face=False, color="#ffffff", body_w=None, part=None,
                  fit=False, claim=False):
@@ -957,7 +948,7 @@ class Generator:
         hem = r["skirt"][0] if r.get("skirt") else None
         hip_y = G[v.bones["hips"]][1, 3]
         cut = r.get("hair_cut")  # hair ends at this many metres below the head pivot (None = as modelled)
-        ref = []
+        ref, worn = [], []
         for pr in v.prims:
             if pr["mat"].startswith("HairBack") and r.get("hair_back") is False:
                 continue
@@ -995,7 +986,13 @@ class Generator:
                  body_w=pr["body_w"], part=pr["part"], fit=pr["mat"].startswith(("Tops", "Bottoms")),
                  claim=pr["mat"].startswith("Body"))
             ref.append((P, pr["body_w"], pr["part"]))
+            if pr["mat"].startswith(("Body", "Tops", "Bottoms")):
+                worn.append((P, idx, pr["part"]))
         _set_body_ref(out, ref)
+        out.worn = WornSurface(worn)
+        # Outer layers are cut from the already morphed body. Applying the morph again
+        # at emit would lift the ribbon or cloak away from a larger chest.
+        out.soft = None
 
         hair_img = T[15]
         hair_P = np.concatenate([v.skin(pr, G, morph)[0] for pr in v.prims if pr["mat"].startswith("Hair_")])
@@ -1047,7 +1044,7 @@ class Generator:
         if r.get("skirt"):
             hem, width, color = r["skirt"]
             hipy = G[v.bones["hips"]][1, 3]
-            P, N, UV, I = skirt(hipy + 0.07, hem, 0.15, width, G[v.bones["hips"]][2, 3])
+            P, N, UV, I = skirt(out.worn, hipy + 0.07, hem, width, G[v.bones["hips"]][:3, 3])
             # cloth: 8 vertical strips of 2 bands that the engine springs about the waist and the knee line.
             # The skirt is one connected surface, so neighbouring strips stretch rather than part, and the
             # waist ring stays on the hips (it never pulls away from the body).
@@ -1064,47 +1061,63 @@ class Generator:
             emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=color, part=part)
         if r.get("scarf"):
             nk = G[v.bones["neck"]][:3, 3]
-            for k, (dy, rr) in enumerate(((-0.018, 0.016), (0.006, 0.014))):
-                pts = [nk + np.array([math.sin(a) * (0.066 - 0.004 * k), dy + 0.01 * math.cos(a + k),
-                                      math.cos(a) * (0.062 - 0.004 * k) + 0.008]) for a in np.linspace(0, 2 * math.pi, 29)]
-                P, N, UV, I = tube(pts, [rr] * len(pts), 8)
-                emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"], part=torso)
-            tail = [nk + np.array([0.035 + 0.004 * t, -0.03 - 0.055 * t, 0.075 + 0.006 * t]) for t in range(6)]
-            P, N, UV, I = tube(tail, list(np.linspace(0.015, 0.012, 6)), 8)
-            ids = out.chain("cloth_scarf", "torso", [tail[0], tail[2], tail[4]], swing=1.0)
+            wrap = neck_wrap(out.worn, nk, [(.018, .003), (.013, .010), (.004, .009), (-.002, .004),
+                                            (-.009, .012), (-.018, .009), (-.024, .003)], 32)
+            P, N, UV, I = cloth_grid(wrap, loop=True)
+            emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"], part=torso)
+            root = wrap[-1, 2]  # under the front fold, not several cm in front of it
+            t = np.linspace(0, 1, 25)
+            grid = front_ribbon(out.worn, nk, root[1] - .265 * t, root[0] + .022 * t,
+                                .018 - .004 * t, root[2])
+            grid[-1, :, 1] -= [.004, .014, .024]  # bias-cut tip
+            P, N, UV, I = cloth_grid(grid)
+            ids = out.chain("cloth_scarf", "torso", grid[[0, 8, 16], 1], swing=1.0)
+            rows = np.array([torso] + [ids[0]] * 7 + [ids[1]] * 8 + [ids[2]] * 9)
             emit(P, N, UV, I, cloth, "anime_cloth", np.zeros(len(P)), True, color=r["scarf"],
-                 part=np.repeat([ids[0]] * 2 + [ids[1]] * 2 + [ids[2]] * 2, 9))
+                 part=np.repeat(rows, grid.shape[1]))
         if r.get("cloak"):
             # a hooded cloak: a cone from the shoulders, open at the front, down to the knees
             nk = G[v.bones["neck"]][:3, 3]
             col, hem = r["cloak"]
-            rings, A = 9, 36
-            P, N, UV, I = [], [], [], []
-            for i in range(rings + 1):
-                t = i / rings
-                y = nk[1] - 0.03 - (nk[1] - hem) * t
-                for k in range(A + 1):
-                    a = -0.8 * math.pi + k / A * 1.6 * math.pi  # leaves the front open
-                    rr = 0.1 + 0.22 * t ** 0.7 + 0.015 * math.sin(a * 7) * t
-                    P.append([math.sin(a + math.pi) * rr, y, nk[2] + math.cos(a + math.pi) * rr * 0.8 - 0.01])
-                    N.append([math.sin(a + math.pi), 0.25, math.cos(a + math.pi)])
-                    UV.append((k / A * 3, t * 2))
-            for i in range(rings):
-                for k in range(A):
-                    a = i * (A + 1) + k
-                    I += [a, a + 1, a + A + 1, a + 1, a + A + 2, a + A + 1]
+            A = 48
+            ang = np.linspace(.2 * np.pi, 1.8 * np.pi, A + 1)  # open at the front
+            dx, dz = np.sin(ang), np.cos(ang)
+            length = nk[1] - hem
+            drops = np.r_[np.linspace(.006, .18, 10), np.linspace(.22, length, 6)]
+            grid = []
+            for drop in drops:
+                t = drop / length
+                y = nk[1] - drop
+                cut = (.10 + .22 * t ** .7 + .015 * np.sin(7 * ang) * t) / np.hypot(dx, dz / .8)
+                if drop < .25:
+                    touch = out.worn.radial(nk, ang, y, .245, .05 if drop < .025 else cut) + .005
+                    loose = smoothstep((drop - .07) / .17)
+                    cut = np.maximum(touch, (1 - loose) * touch + loose * cut)
+                grid.append(np.stack([nk[0] + dx * cut, np.full_like(dx, y), nk[2] + dz * cut], 1))
+            grid = np.array(grid)
+            # Protect the shoulder yoke, including points between the radial samples. The
+            # lower cloak hangs behind the arms: don't inflate it around the elbows/hands.
+            collar = grid[0].copy()
+            grid[:10] = out.worn.clear_panel(grid[:10], nk, clearance=.006)
+            grid[0] = collar  # neckline stays pinned; allow ease only below the edge
+            P, N, UV, I = cloth_grid(grid)
+            UV *= [3, 2]
             if r.get("blood"):
                 img, key, c = splatter(tint(tops_white, col), r["blood"], 11), f"{name}_cloak", "#ffffff"
             else:
                 img, key, c = cloth, "anime_cloth", col
             P = np.array(P)
             ring, k = np.divmod(np.arange(len(P)), A + 1)
-            part = np.full(len(P), torso)
-            for j, (k0, k1) in enumerate(((0, 12), (12, 25), (25, A + 1))):  # left, back, right panels
+            shoulder = out.body_ref[2][out.body_ref[0].query(P)[1]]
+            arm = np.isin(shoulder, [rig.PART["upperarm_L"], rig.PART["upperarm_R"]])
+            release = int(np.searchsorted(drops, .18))
+            mid = int(np.searchsorted(drops, (.18 + length) / 2))
+            part = np.where((ring < release) & arm, shoulder, torso)
+            for j, (k0, k1) in enumerate(((0, 16), (16, 33), (33, A + 1))):  # left, back, right panels
                 kc = (k0 + min(k1, A)) // 2
-                i0, i1 = out.chain(f"cloth_coat_{j}", "torso", [P[4 * (A + 1) + kc], P[7 * (A + 1) + kc]], swing=0.6)
-                part[(k >= k0) & (k < k1) & (ring >= 4) & (ring < 7)] = i0
-                part[(k >= k0) & (k < k1) & (ring >= 7)] = i1
+                i0, i1 = out.chain(f"cloth_coat_{j}", "torso", grid[[release, mid], kc], swing=0.6)
+                part[(k >= k0) & (k < k1) & (ring >= release) & (ring < mid)] = i0
+                part[(k >= k0) & (k < k1) & (ring >= mid)] = i1
             emit(P, np.array(N, float), np.array(UV), np.array(I), img, key, np.zeros(len(P)), True, color=c,
                  part=part)
 
@@ -1287,6 +1300,22 @@ class SeedGenerator:
             pr["part"] = rig.prim_parts(v, pr, nparts)
         self.prims = [pr for pr in v.prims if pr["mat"] in self.KEEP.get(pr["mesh"], ())]
         for pr in self.prims:
+            if pr["mat"] == "huku_bake":
+                # Only the main front/back tunic islands span both the waist and chest.
+                # Bind-space selection stays stable when the sleeves swing next to the body.
+                from scipy.spatial import cKDTree
+                B = pr["pos"]
+                lab = _islands(pr["idx"], len(B))
+                waist, chest = (v.rest[v.bones[b]][1, 3] for b in ("spine", "chest"))
+                panels = np.zeros(len(B), bool)
+                for k in np.unique(lab):
+                    ys = B[lab == k, 1]
+                    if ys.min() < waist and ys.max() > chest:
+                        panels[lab == k] = True
+                # Leave the entire skirt of the tunic loose and protect the overlapping
+                # collar facings, armholes, piping and belt. No nearest-skin fallback.
+                ease = np.clip((cKDTree(B[~panels]).query(B)[0] - .006) / .018, 0, 1)
+                pr["tunic_fit"] = panels * ease * np.clip((B[:, 1] - waist - .025) / .04, 0, 1)
             if pr["mesh"] == "head":
                 pr["targets"]["jaw"] = jaw_target(pr["pos"], cheek_y=1.385, gonion_y=1.338, chin_y=1.30)
 
@@ -1318,8 +1347,9 @@ class SeedGenerator:
         skin_img = tint(Image.fromarray((neutral_skin * 255).astype(np.uint8)), "#ffffff")
 
         shirt = np.array(hex2(r.get("shirt", "#f3f0ea")))
-        front, ref = [], []  # chest surface points (for the tie); body weights for generated pieces
+        ref, worn = [], []  # body weights; drawn skin/tunic triangles for garment contact
         from scipy.spatial import cKDTree
+        out.set_fit_skin(v, G, morph, [pr for pr in self.prims if pr["mesh"] == "wear" and pr["mat"] == "body_bake"])
         cloth_tree = cKDTree(np.concatenate([v.skin(pr, G, morph)[0] for pr in self.prims if pr["mat"] == "huku_bake"]))
         for pr in self.prims:
             P, N = v.skin(pr, G, morph)
@@ -1346,9 +1376,10 @@ class SeedGenerator:
                     under = (np.abs(P[:, 0]) < 0.1) & (P[:, 1] < hy) & (P[:, 1] > r["tabard"][2] - 0.02) & loose
                     tri = idx.reshape(-1, 3)
                     idx = tri[~under[tri].all(1)].reshape(-1)
+                out.cloth_fit(P, pr["part"], tri=idx.reshape(-1, 3), n=N, weight=pr["tunic_fit"])
                 out.emit(P, N, uv, idx, f"{name}_clothes", blazer_texture(im[2], pr, r), "#ffffff", pr["head_w"], True,
                          body_w=pr["body_w"], part=pr["part"])
-                front.append(P[np.abs(P[:, 0]) < 0.03])
+                worn.append((P, idx, pr["part"]))
             else:
                 col = np.tile(skin, (len(P), 1))
                 if pr["mesh"] == "head":  # anime faces shade as a smooth ball, not by their actual creases
@@ -1378,32 +1409,28 @@ class SeedGenerator:
                                  body_w=np.zeros(len(S)))
                     tri = idx.reshape(-1, 3)
                     idx = tri[~foot[tri].all(1)].reshape(-1)
-                    front.append(P[(np.abs(P[:, 0]) < 0.03) & (B[:, 1] > 1.1)])
                     hidden = cloth_tree.query(P)[0] < 0.012  # under the tunic and shorts
                     tri = idx.reshape(-1, 3)
                     idx = tri[~hidden[tri].all(1)].reshape(-1)
                 out.emit(P, N, uv, idx, "seed_skin", skin_img, col, pr["head_w"], True, face=pr["mesh"] == "head",
                      body_w=pr["body_w"], part=pr["part"])
+                if pr["mesh"] == "wear":
+                    worn.append((P, idx, pr["part"]))
             ref.append((P, pr["body_w"], pr["part"]))
         _set_body_ref(out, ref)
+        out.worn = WornSurface(worn)
         if r.get("tie"):  # a ribbon down the chest from the collar, meeting the tie painted on the blazer
-            F = np.concatenate(front)
-            ys = np.linspace(1.272, 1.17, 8)
-            pts = [[0, y, F[np.abs(F[:, 1] - y) < 0.012, 2].max() + 0.004] for y in ys]
-            wid = np.linspace(0.011, 0.014, len(ys))
-            wid[:2] = 0.016  # the knot
-            P = np.array([[x * w, p[1], p[2]] for p, w in zip(pts, wid) for x in (-1, 1)])
-            N = np.tile([0, 0.1, 1.0], (len(P), 1))
-            UV = np.array([[0.5 + x * 0.1, k / 8] for k in range(len(ys)) for x in (-1, 1)])
-            I = np.array([[2 * k, 2 * k + 1, 2 * k + 2, 2 * k + 1, 2 * k + 3, 2 * k + 2] for k in range(len(ys) - 1)]).ravel()
-            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r["tie"], np.zeros(len(P)), True,
-                     part=rig.PART["torso"])
-            # shirt collar: a ring around the neck base
             nk = G[v.bones["neck"]][:3, 3]
-            pts = [nk + np.array([math.sin(a) * 0.056, -0.012 + 0.012 * math.cos(a), math.cos(a) * 0.055 + 0.008])
-                   for a in np.linspace(0, 2 * math.pi, 25)]
-            P, N, UV, I = tube(pts, [0.009] * len(pts), 6)
-            out.emit(P, N, UV, I, "anime_white", flat("#ffffff"), r.get("shirt", "#f3f0ea"), np.zeros(len(P)), True,
+            collar = neck_wrap(out.worn, nk, [(0.004, .002), (-.002, .004), (-.017, .003)], 24)
+            P, N, UV, I = cloth_grid(collar, loop=True)
+            out.emit(P, N, UV, I, "anime_white", rig.white(), r.get("shirt", "#f3f0ea"), np.zeros(len(P)), True,
+                     part=rig.PART["torso"])
+            start = collar[-1, 0]  # centre front of the collar, even on a leaning character
+            ys = start[1] - np.linspace(0., .102, 9)
+            widths = [.013, .015, .008, .009, .01, .012, .013, .014, .011]
+            grid = front_ribbon(out.worn, nk, ys, np.full_like(ys, start[0]), widths, start[2])
+            P, N, UV, I = cloth_grid(grid)
+            out.emit(P, N, UV, I, "anime_white", rig.white(), r["tie"], np.zeros(len(P)), True,
                      part=rig.PART["torso"])
         garments(out, v, G, r, head_c)
         import catfolk

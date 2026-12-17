@@ -104,6 +104,12 @@ Change at least **four** of these, or players will read the new character as a p
 
 Strong contrast between neighbours helps. Next to a dark-haired fighter, put a light-haired villager.
 
+### Fitting a garment
+
+Cut an outer layer against the **posed, dressed** character, not an ellipse around a bone. `WornSurface` in `garment_fit.py` samples the drawn skin and base clothes, excluding hair, hands and deleted faces. In `anime.py`, the skirt follows that contour for its waistband, the scarf starts at the collar fold, and each tabard panel continues over the shoulders. Keep a few millimetres of ease at contact points. Below the hips, use the authored flare rather than following individual legs. Put cloth-chain pivots on the finished garment and keep attached edges on the supporting rig part.
+
+Run `python3 tools/assets/test_garment_fit.py` for contact and attachment checks. Compare both a three-quarter view and a profile: a front view alone can hide a waist gap or a tie floating in front of the shirt. See the [before/after fit sheet](../../art/reference/character-fit/before-after.jpg). For a cast-only bake, use `tools/assets/bake_npc_pack.py` to stage and verify the mesh/rig pair without replacing textures, unrelated meshes or authored catfolk tail LODs.
+
 ### Step 4: preview, and look at the images
 
 ```bash

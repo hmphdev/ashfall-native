@@ -440,6 +440,7 @@ std::shared_ptr<const ClothRig> ClothRig::build(const PakMesh& full, const PakRi
         int first = 0, count = 0;
         std::vector<Vec3> rest;
         std::vector<std::array<int, 3>> tris;
+        std::vector<bool> parts;  // cloth-chain labels belonging to this garment (shared across LODs)
     };
     std::vector<Local> locals(pieces.size());
     for (size_t g = 0; g < pieces.size(); ++g) {
@@ -512,6 +513,8 @@ std::shared_ptr<const ClothRig> ClothRig::build(const PakMesh& full, const PakRi
         if (!px.ok) { ++r->garmentsSkipped; continue; }
 
         Local& L = locals[g];
+        L.parts.resize(cloth.size());
+        for (uint32_t v : pc.verts) L.parts[rig.vertexPart[v]] = true;
         L.first = (int)r->part.size();
         L.count = (int)px.rest.size();
         L.rest = px.rest;
@@ -724,6 +727,7 @@ std::shared_ptr<const ClothRig> ClothRig::build(const PakMesh& full, const PakRi
     auto extract = [&](const PakMesh& m, const PakRig& rg, ClothRig::Skin& out) {
         const std::vector<bool> cl = clothParts(rg);
         std::vector<int> remap(m.verts.size(), -1);
+        std::vector<uint8_t> sourcePart;  // LOD vertex order can differ; identity comes from its rig
         for (size_t i = 0; i + 2 < m.idx.size(); i += 3) {
             const uint32_t a = m.idx[i], b = m.idx[i + 1], c = m.idx[i + 2];
             if (!cl[rg.vertexPart[a]] && !cl[rg.vertexPart[b]] && !cl[rg.vertexPart[c]]) continue;
@@ -733,6 +737,7 @@ std::shared_ptr<const ClothRig> ClothRig::build(const PakMesh& full, const PakRi
                     out.verts.push_back(m.verts[v]);
                     Fine f;
                     const int part = rg.vertexPart[v];
+                    sourcePart.push_back(rg.vertexPart[v]);
                     f.slot = rigPartSlot(rg.parts[part].name);
                     // a body vertex is an anchor; so is a chain root's first ring where the root is the
                     // only attachment (the same rule the proxy was built with, applied to this mesh)
@@ -760,7 +765,9 @@ std::shared_ptr<const ClothRig> ClothRig::build(const PakMesh& full, const PakRi
             uint16_t bc[3] = {};
             int found = -1;
             for (const Local& L : locals) {
-                if (!L.count) continue;
+                // Close layers are intentional. A fitted scarf with no proxy of its own
+                // must stay on the torso, not get pulled off the shirt by the skirt's hem.
+                if (!L.count || !L.parts[sourcePart[i]]) continue;
                 for (const auto& t : L.tris) {
                     const Vec3 A = L.rest[t[0]], B = L.rest[t[1]], C = L.rest[t[2]];
                     float w[3];

@@ -572,6 +572,32 @@ int clothSelftest() {
     expect(waistPinned, "the waist's fine vertices are anchors");
     expect(hemFree, "the rest simulate");
 
+    // A short trim piece right on the skirt but with no free proxy (all of its little root
+    // triangle is pinned). Proximity to the skirt must not send its LOD vertices onto that sim.
+    {
+        PakMesh layered = m;
+        PakRig layers = rig;
+        const Vertex ref = m.verts[vid(3, 0)];
+        const Vec3 root{ref.px, ref.py, ref.pz};
+        const uint8_t scarf = (uint8_t)layers.parts.size();
+        layers.parts.push_back(part("cloth_scarf_0", 0, root, 0.8f));
+        const uint32_t base = (uint32_t)layered.verts.size();
+        for (int i = 0; i < 3; ++i) {
+            Vertex x = ref;
+            x.px += 0.01f * (i - 1), x.py += (i == 1 ? 0.005f : 0);
+            layered.verts.push_back(x);
+            layers.vertexPart.push_back(scarf);
+        }
+        layered.idx.insert(layered.idx.end(), {base, base + 1, base + 2});
+        PakMesh lod = layered;
+        // Decimation can put a root vertex beyond the full mesh's tiny pin radius. It must
+        // still draw statically, instead of transferring to an unrelated proxy within 8 cm.
+        lod.verts.back().py -= 0.03f;
+        auto layeredRig = ClothRig::build(layered, layers, &lod, &layers);
+        expect(layeredRig && layeredRig->garments.size() == 1 &&
+               layeredRig->skin[1].fine.back().pin > .5f, "fitted trim cannot ride a nearby skirt");
+    }
+
     const Mat4 body = Mat4::translation({2.f, 0.5f, -3.f}) * Mat4::rotY(0.7f) * Mat4::rotZ(0.1f);
     const Mat4 br = Mat4::identity();
     // the rig at rest, and a walk pose like engine.cpp's: the hips' stride twist, the torso's lean

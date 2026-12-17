@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
   push:
     paths:
+      - "app/src/main/cpp/engine/cloth.cpp"
+      - "tools/headless/headless.cpp"
       - "tools/assets/**"
       - "app/src/main/assets/**"
       - "tools/verify_rig.py"
@@ -15,6 +17,8 @@ on:
       - ".github/workflows/assets.yml"
   pull_request:
     paths:
+      - "app/src/main/cpp/engine/cloth.cpp"
+      - "tools/headless/headless.cpp"
       - "tools/assets/**"
       - "app/src/main/assets/**"
       - "tools/verify_rig.py"
@@ -54,6 +58,7 @@ jobs:
           python tools/assets/preview_rig.py out/rig.png
           python tools/assets/preview_weapons.py out/weapons.png
           python tools/verify_rig.py --assets app/src/main/assets
+          python tools/assets/test_garment_fit.py
       - name: Publish previews to the rolling release
         if: github.event_name == 'push'
         env:
