@@ -1,0 +1,32 @@
+name: Private Onizaki fit intake
+on:
+  push:
+    branches: ['intake/onizaki-*']
+  workflow_dispatch:
+permissions:
+  contents: write # only the last step gets the token, to create a private draft release
+jobs:
+  intake:
+    if: github.repository == 'hmphdev/ashfall-house-render' && github.event.repository.private && startsWith(github.ref, 'refs/heads/intake/onizaki-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install headless extraction dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --no-install-recommends -y blender libarchive-tools python3-numpy
+      - name: Verify source and extract the original scene in background Blender
+        run: bash tools/assets/onizaki/intake.sh
+      # Actions artifact storage may be full. Draft download stays private, and does
+      # not update the default branch or publish a release/tag on another branch.
+      - name: Save fit data on the private repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP/onizaki/out"
+          tag="onizaki-intake-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          gh release create --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" "$tag" \
+            base.npz base.json SHA256SUMS --title "$tag" --notes "Private Onizaki source intake from $GITHUB_SHA. No render."

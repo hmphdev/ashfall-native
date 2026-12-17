@@ -59,7 +59,7 @@ The engine contains no hand-placed art. Everything comes from three pack files p
 
 How the art style works, step by step (including how to add characters, props, plants and skies that match, and the traps to avoid): [`tools/assets/STYLE_GUIDE.md`](tools/assets/STYLE_GUIDE.md).
 
-**Characters** are recipes in `tools/assets/anime.py`. One anime base body (pixiv's VRM sample, VRM Public License 1.0) gives many distinct people:
+**Characters** are recipes in `tools/assets/anime.py`. Most use the VRM samples; Mara uses the head and body of [David Onizaki’s female base](tools/assets/onizaki/ATTRIBUTION.md) (CC BY 4.0), fit to her existing outfit and rig. The recipes control:
 
 - proportions, pose and expression (the base's own blendshapes);
 - skin, eye, hair and outfit colours;

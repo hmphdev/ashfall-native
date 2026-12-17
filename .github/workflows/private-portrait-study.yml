@@ -1,0 +1,115 @@
+name: Native Mara portrait study
+on:
+  push:
+    branches: [private/mara-portrait-study, private/mara-strand-study, private/mara-lock-study, private/mara-female-base, private/mara-stage-outfit, private/mara-medieval-rider]
+permissions:
+  contents: write
+jobs:
+  portrait:
+    if: github.repository == 'hmphdev/ashfall-house-render' && github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      EGL_PLATFORM: surfaceless
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      GH_TOKEN: ${{ github.token }}
+      OUTFIT: ${{ github.ref_name == 'private/mara-medieval-rider' && 'mara_rider' || (github.ref_name == 'private/mara-stage-outfit' && 'mara_stage' || '') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1-mesa-dev libgles2-mesa-dev libgl1-mesa-dri libopengl0
+          pip install numpy scipy pillow trimesh pymeshlab etcpak
+      - name: Bake fitted wardrobe with private headless Blender
+        if: env.OUTFIT != ''
+        env:
+          REPO_PRIVATE: 'true'
+          WARDROBE_ONLY: ${{ env.OUTFIT }}
+        run: |
+          sudo apt-get install -y -qq blender python3-numpy
+          blender -b --factory-startup --disable-autoexec --python-exit-code 1 -P tools/assets/wardrobe/bake.py
+      - name: Build the new look against the previous art pass
+        run: |
+          a=app/src/main/assets
+          base=character-pack-49971940270
+          if [[ $GITHUB_REF_NAME == private/mara-strand-study ]]; then base=portrait-49975954590-1; fi
+          if [[ $GITHUB_REF_NAME == private/mara-lock-study ]]; then base=portrait-49977355277-1; fi
+          if [[ $GITHUB_REF_NAME == private/mara-female-base ]]; then base=portrait-49981127489-1; fi
+          if [[ $GITHUB_REF_NAME == private/mara-stage-outfit ]]; then base=portrait-49986560385-1; fi
+          if [[ $OUTFIT == mara_rider ]]; then base=portrait-49989562103-1; fi
+          gh release download "$base" -p '*.pak' -p rig.json -D "$a" --clobber
+          cache=tools/assets/.cache/vrm; mkdir -p "$cache"
+          url=https://raw.githubusercontent.com/vrm-c/vrm-specification/94e82dd346fa6cf0337c4421728640e5252dd38e/samples/VRM1_Constraint_Twist_Sample/vrm/VRM1_Constraint_Twist_Sample.vrm
+          curl --retry 3 -fsSL "$url" -o "$cache/VRM1_Constraint_Twist_Sample.vrm"
+          (cd "$cache" && echo '12c2b97e95e700783a6a550dc0eee2d7880aeedccef9ae67bc4c5a2f0f2631a2  VRM1_Constraint_Twist_Sample.vrm' | sha256sum -c -)
+          if [[ $GITHUB_REF_NAME == private/mara-female-base ]]; then
+            python tools/assets/onizaki/verify.py tools/assets/onizaki
+            (cd tools/assets && python -m unittest onizaki.test_body_fit onizaki.test_head_fit)
+          fi
+          if [[ -n $OUTFIT ]]; then
+            (cd tools/assets && python -m unittest wardrobe.test_stage onizaki.test_head_fit)
+            if [[ $OUTFIT == mara_rider ]]; then (cd tools/assets && python -m unittest wardrobe.test_rider); fi
+          fi
+          python -u tools/assets/build_assets.py --characters candidate --names mara
+          python tools/verify_rig.py --assets candidate
+          python tools/assets/check_character_packs.py "$a" candidate --budget-from art/reference/character-atelier/pack-budget.json
+          if [[ -n $OUTFIT ]]; then
+            python tools/assets/wardrobe/check_stage_release.py "$a" candidate "$OUTFIT"
+            url=https://raw.githubusercontent.com/vrm-c/vrm-specification/94e82dd346fa6cf0337c4421728640e5252dd38e/samples/Seed-san/vrm/Seed-san.vrm
+            curl --retry 3 -fsSL "$url" -o "$cache/Seed-san.vrm"
+            (cd "$cache" && echo '624d0d554bc205bbdc33e22a68a2c3c20edebb3e573011ead8878a65e5329b23  Seed-san.vrm' | sha256sum -c -)
+            python tools/assets/test_soft_chest.py
+            python tools/assets/test_character_atelier.py
+          fi
+          cp "$a"/sky_*.sky candidate/
+      - name: Same camera and plains lighting, both revisions
+        run: |
+          cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
+          cmake --build build/view --target birch_preview -j3
+          mkdir -p shots/{before,after}
+          stage=mara_portrait
+          if [[ $GITHUB_REF_NAME == private/mara-female-base ]]; then stage=mara_base_fit; fi
+          if [[ -n $OUTFIT ]]; then stage=mara_stage_outfit; fi
+          build/view/birch_preview app/src/main/assets app/src/main/assets "$stage" shots/before
+          build/view/birch_preview candidate candidate "$stage" shots/after
+          python - <<'PY'
+          from pathlib import Path
+          from PIL import Image
+          import os
+          views = ['face','three-quarter','reverse','daylight','pony','full']
+          if os.environ['GITHUB_REF_NAME'] == 'private/mara-female-base': views.append('gesture')
+          if os.environ.get('OUTFIT'): views.extend(['gesture','studio','outfit-turn','outfit-back','stride'])
+          for d in ('before','after'):
+              for v in views:
+                  p = Path(f'shots/{d}/native-mara-{v}.ppm'); Image.open(p).save(p.with_suffix('.png')); p.unlink()
+          PY
+          for spec in 'app/src/main/assets before' 'candidate after'; do
+            read -r dir name <<< "$spec"; (cd "$dir" && sha256sum meshes.pak textures.pak rig.json) > shots/"$name"/inputs.sha256
+          done
+          (cd shots && zip -qr ../portraits.zip .)
+          extras=()
+          if [[ -n $OUTFIT ]]; then
+            python tools/assets/wardrobe/stage_review.py shots review
+            if [[ $OUTFIT == mara_rider ]]; then
+              python tools/assets/wardrobe/rider_review.py shots review
+              extras+=(portrait-thumb.jpg)
+            fi
+            (cd review && zip -q ../stage-review.zip *.jpg)
+            cp review/outfit-before-after.jpg review-thumb.jpg
+            python -c "from PIL import Image; im=Image.open('review-thumb.jpg'); im.thumbnail((768,768)); im.save('review-thumb.jpg',quality=92)"
+            # Baseline provenance and the new wardrobe artifact travel with the native release.
+            (cd shots/after && cp inputs.sha256 ../../after-inputs.sha256)
+            (cd shots/before && cp inputs.sha256 ../../before-inputs.sha256)
+            (cd tools/assets/wardrobe && sha256sum "$OUTFIT.npz") > wardrobe.sha256
+            extras+=("tools/assets/wardrobe/$OUTFIT.npz" wardrobe.sha256 stage-review.zip review-thumb.jpg after-inputs.sha256 before-inputs.sha256)
+          fi
+          gh release create --draft --target "$GITHUB_SHA" "portrait-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${extras[@]}" portraits.zip candidate/{meshes.pak,textures.pak,rig.json,character-budget.json} --title 'Mara native portrait study' --notes "Fixed views; source $GITHUB_SHA, baseline hashes in portraits.zip."

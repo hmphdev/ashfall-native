@@ -1,0 +1,7 @@
+Target: the user’s existing Cissia reference, /sdcard/Download/images (2).jpeg (local only). Previous: 878ca11, the Onizaki base in the green sweater, scarf and long skirt.
+
+Give Mara a stage-rider silhouette: cropped wine-red bolero over a continuous fitted charcoal bodysuit and shorts, pale detached sleeves cinched at the wrists, a short fluted overskirt, fine garter straps, thigh-high stockings and broad platform boots. Leave visual space between jacket hem and skirt waist. Copper/brass fastenings and pale seams grouped at collar, waist and boot, not scattered evenly. Pull in the waist at the narrow rib-to-hip transition, give the high hip and upper thighs volume, taper toward the knees without moving any joints. Keep the Onizaki head and original armature. No old sweater, scarf, shorts, shoes or cone skirt underneath.
+
+Hair: retain the copper, off-centre fringe, lifted cowlick and high side tie, but group lengths into broad flat layered ribbons; give the neck and shoulders a back-hair silhouette. A soft crown band should bridge clumps under the stock shader. No new shader or texture layer.
+
+Acceptance: matched full-front and three-quarter body, rear three-quarter, bent-arm and stepping pose, front-light portrait versus plain backlight. Compare full outfits, not just the face. Stay below 35k / 12k / 3.7k triangles. Geometry and native captures in private CI only. Never redistribute the supplied reference.

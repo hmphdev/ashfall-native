@@ -26,33 +26,29 @@ The anime characters work because of four rules. Every asset in the game must fo
 4. **Ink outlines separate shapes.** Characters, buildings and props get a dark outline (an "inverted hull", see
    section 5). Thin, flat things (eye decals, grass cards, terrain) never do.
 
-The character pipeline also has three structural tricks:
+Character setup:
 
-- **One base body, many people.** Everyone is built from the same rigged anime base (`VRM1_Constraint_Twist_Sample`,
-  VRM Public License 1.0). Distinct people come from a *recipe*: colours, face details, hair cut, expression,
-  proportions, garments and damage. Never hand-model a new person. Write a recipe.
-- **Faces are 2D.** Irises, brows, blush, freckles, scars, face paint and blood are drawn into textures
-  (`draw_iris`, `face_texture`, `splatter` in `anime.py`). That's how anime does it, and it's cheap.
-- **Faces shade like a ball.** Face normals are blended towards "away from the head centre", so the face lights as
-  one smooth shape instead of showing nose and cheek creases. Search for `smooth_face` in `anime.py`.
+- **Shared rigs, recipe-specific bases.** Use `female(...)` for the [Onizaki head and body](../../art/reference/mara-female-base/README.md) on the Twist skeleton. The [female cast](../../art/reference/onizaki-cast/README.md) shares the rider portrait fit, not Mara’s hair, clothing or palette. Male characters use `dict(base="seed", ...)`. First-person arms still use Twist directly.
+- **Female portraits.** `onizaki.portrait_texture` paints the recipe’s iris style, brows and cheek marks into the face strip of `<name>_t9`. The lower strip is body skin. `onizaki/rider_portrait.py` shapes and lights the face; its expression fields move the eyelids, irises and lashes together.
 
 ---
 
 ## 2. Making a new character (the common task)
 
-Everything happens in `tools/assets/anime.py`, in the `RECIPES` dictionary at the bottom.
+Start at `RECIPES` in `tools/assets/anime.py`. The atelier studies (Mara, Hobb and Rook) use [design sheets](../../art/reference/character-atelier/README.md) and fitted components from [`wardrobe/`](wardrobe/README.md). Keep the front/body, three-quarter and portrait references together. Judge the packed result against the old pack under the same native cameras, not against Blender's viewport. See the [native portrait and body comparison](../../art/reference/character-atelier/comparison-native.jpg) and [eight-angle turnarounds](../../art/reference/character-atelier/turnaround-native.jpg).
 
-> **Limitation:** the base body is a young woman. Recipes can vary age (head size, grey hair, expression),
-> build, colours and clothes a lot, but they can't produce a convincing man or a large adult. For male
-> characters, add a second base body: a VRM exported from VRoid Studio (free) works with the same `Vrm` loader.
-> Change `BASE_URL` and the bone and material names it relies on (`Body`, `Face_`, `Hair_`, `Tops`,
-> `Bottoms`, `Shoes`, `J_Bip_*`), then preview. Don't fake it with `height` and `head` alone.
+- `jaw` and `lid_plane` shape the face in bind space, including the eye overlays. Smooth normals against the head proxy, not across disconnected eyelash geometry.
+- `waist_lift` raises the waist in metres while fixing feet and shoulders; the same mapping applies to cloth and rig pivots. Use it sparingly (0.022–0.039 in the three studies).
+- For Mara's [feathered bangs and side pony](../../art/reference/mara-feathered-pony/README.md), the Blender lofts define the silhouette; `wardrobe/strand_paint.py` adds fine fibres, roughness and shallow normals inside each lock. U runs across the lock; V runs root to tip. Map narrower locks to fewer strokes and reduce their ink width. The original portrait shared the hair swatch and iris on `mara_t8`; retain that layer for the hairstyle. The Onizaki head and body now share `mara_t9`, with a filtering gutter between their UV strips.
+- Mara’s [medieval rider wardrobe](../../art/reference/mara-medieval-rider/README.md) uses the same base and rig as her [stage costume study](../../art/reference/mara-stage-outfit/README.md). Her linen underlayer, full hose and outer wool grain share `mara_t8` with the ribbon hairstyle. Seat the bodice and lacing with the same displacement field; leave gores and sleeves off the skin. The face’s orbit, nose and cheek fit belongs in `onizaki/rider_portrait.py`, not in the shared VRM or a runtime shader.
+- `wardrobe` names a set of Blender-baked lofts for the matching VRM base. Reuse its hair and white layers. Roughness has its own packed byte; do **not** use the vertex alpha for metallic on actors, since that is a rig weight.
+- To test a character-only change without dropping the separately merged world props: `python3 tools/assets/build_assets.py --characters out`. Check with `python3 tools/verify_rig.py --assets out` and `python3 tools/assets/check_character_packs.py app/src/main/assets out` **before** installing `rig.json` and the two packs together. `--names mara hobb rook` is a quicker exact-name subset. The ordinary full-library build uses the same budgeted character path.
 
 ### Step 1: copy the closest existing recipe
 
 | You want | Copy |
 |---|---|
-| a gentle older woman, a long dress | `mara` |
+| an innkeeper with a long skirt | `odile` |
 | a cheerful kid or young villager | `pip` |
 | a grim fighter, bloodied, cloak | `rook` |
 | an exotic traveller, unusual eyes | `sael` |
@@ -69,7 +65,7 @@ Give it a new lowercase name, for example `"bram"`. The name becomes the mesh na
 | `hair` *required* | hex | hair colour | grey `#c9c4bf`, ginger `#e3874f`, black `#232029` |
 | `top`, `bottom`, `shoes` *required* | hex | shirt, shorts and shoes colours | muted, not neon |
 | `iris` | `"round"`, `"slit"`, `"none"` | pupil style (`slit` = cat or demon, `none` = blank, hollow) | |
-| `morph` | dict name → 0..1 | expression from the base's blendshapes, see the list below | `{"Fcl_ALL_Joy": 0.85}` |
+| `morph` | dict name → 0..1 | expression cues (translated for Onizaki, not one-to-one blendshapes) | `{"Fcl_ALL_Joy": 0.85}` |
 | `face` | dict | `blush` 0..1, `freckles` bool, `scar` bool, `blood` 0..1, `paint` hex (stripes under the eyes), `seed` int | |
 | `hair_cut` | metres | hair stops this far below the head pivot; smaller = shorter | 0.10 short, 0.16 shoulder; leave out for very long |
 | `hair_back` | bool | `False` hides the long back hair (use with buns, ponytails, short cuts) | |
@@ -84,11 +80,7 @@ Give it a new lowercase name, for example `"bram"`. The name becomes the mesh na
 | `head` | scale | bigger = younger or cuter, smaller = older or more mature | 0.94 to 1.07 |
 | `arm_down`, `elbow`, `lean`, `tilt`, `turn` | degrees | pose tweaks | small numbers (≤15) |
 
-Expression blendshapes you can use in `morph` (combine them, keep the total weight per area ≤ 1):
-`Fcl_ALL_Neutral, Fcl_ALL_Angry, Fcl_ALL_Fun, Fcl_ALL_Joy, Fcl_ALL_Sorrow, Fcl_ALL_Surprised`
-(whole face), `Fcl_BRW_*` (brows only), `Fcl_EYE_*` (eyes: `Natural, Close, Angry, Fun, Joy, Sorrow,
-Surprised, Spread`), `Fcl_MTH_*` (mouth: `Close, Angry, Fun, Joy, Sorrow, Surprised, Up, Down, Small, Large,
-A, I, U, E, O`).
+Onizaki expression cues: `Fcl_ALL_Joy`, `Fcl_BRW_` (Angry, Sorrow, Joy), `Fcl_EYE_` (Natural, Angry, Fun, Joy_R for a wink) and `Fcl_MTH_` (Fun, Angry). Use an empty expression for neutral. Mara's copper portrait keeps its authored expression.
 
 ### Step 3: make them a *different person*, not a recolour
 

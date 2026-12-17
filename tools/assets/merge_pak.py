@@ -124,24 +124,19 @@ def _compress_layer(layer):
 def merge_textures(in_path, out_path, new_layers):
     old = read_texture_header(in_path)
 
-    # Old layers keep their order; new layers are appended. A name collision drops the old
-    # entry (spec: replace) and prints a note.
-    entries = []
-    by_name = {}
-    for e in old["entries"]:
-        item = {"name": e["name"], "flags": e["flags"], "old": e}
-        entries.append(item)
-        by_name[item["name"]] = item
-
+    # Replace in the existing texture-array slot, even if the recipe visits its
+    # materials in a different order. Only genuinely new layers are appended.
+    entries = [{"name": e["name"], "flags": e["flags"], "old": e} for e in old["entries"]]
+    slot = {entry["name"]: i for i, entry in enumerate(entries)}
     for layer in new_layers:
         a_bytes, n_bytes, flags = _compress_layer(layer)
-        if layer.name in by_name:
-            prev = by_name.pop(layer.name)
-            entries.remove(prev)
-            print(f"textures: replacing existing layer {layer.name!r}")
         item = {"name": layer.name, "flags": flags, "data": (a_bytes, n_bytes)}
-        entries.append(item)
-        by_name[item["name"]] = item
+        if layer.name in slot:
+            entries[slot[layer.name]] = item
+            print(f"textures: replacing existing layer {layer.name!r}")
+        else:
+            slot[layer.name] = len(entries)
+            entries.append(item)
 
     # Every offset moves because the directory size changes.
     header_size = 16 + sum(1 + len(e["name"].encode()) + 24 for e in entries)

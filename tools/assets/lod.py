@@ -82,14 +82,15 @@ def _weight(lname):
     return WEIGHT.get(lname, 2.5 if lname.endswith("_clothes") else 1.0)
 
 
-def shared(body, name, share, full, vp):
+def shared(body, name, share, full, vp, budget=None):
     """One decimation ratio for every part above KEEP triangles, lowered until the whole mesh fits
     share * full (quadric collapse stops short of the target on small, seam-heavy parts, so the first
     guess can miss). Parts on a KEEP_FULL layer are left intact and their triangles come out of the
     budget, so the rest loses nothing extra."""
     tris = np.array([len(i) // 3 for _, i in body.parts], float)
     intact = np.array([body.layers[v["layer"][0]] in KEEP_FULL for v, _ in body.parts])
-    want = share * full - tris[intact].sum()
+    target = min(share * full, budget) if budget is not None else share * full
+    want = target - tris[intact].sum()
     keep, floor = KEEP, 4
     big = (tris > keep) & ~intact
     # budget per part ~ sqrt(triangles): the big smooth surfaces (hair, skin) take most of the cut, thin
@@ -99,9 +100,9 @@ def shared(body, name, share, full, vp):
     for _ in range(14):
         ratios = np.minimum(c * root / np.maximum(tris, 1), 1.0)
         m, v = lod_mesh(body, name, keep_below=keep, vparts=vp, ratios=list(ratios), floor=floor)
-        if m.tris() <= want:
+        if m.tris() <= target:
             break
-        c *= 0.9 * want / m.tris()
+        c *= 0.9 * want / max(m.tris() - tris[intact].sum(), 1)
     assert m.tris() <= share * full * 1.08, f"{name}: {m.tris()} tris, over the {share:.0%} aim"
     return m, v
 
@@ -175,7 +176,7 @@ def _rescue(body, vp, m, lvp, nparts, take=3):
     return out
 
 
-def lods(mesh, legacy_lod1=False):
+def lods(mesh, legacy_lod1=False, budgets=(None, None)):
     """-> [lod1, lod2] for a full mesh; each gets a .rig (the full parts and pivots, its own vertexPart,
     no caps) when the full mesh has one. legacy_lod1: LOD1 as the packs had it before HANDOFF4 (a quarter
     of every big part); the build uses the shared ratio, which keeps Seed-san's tunic from breaking up."""
@@ -186,8 +187,8 @@ def lods(mesh, legacy_lod1=False):
     if legacy_lod1:
         lod1, vp1 = lod_mesh(body, f"{mesh.name}_lod1", vparts=vp, **LOD1)
     else:
-        lod1, vp1 = shared(body, f"{mesh.name}_lod1", SHARE[1], full, vp)
-    lod2, vp2 = shared(strip_hidden(body)[0], f"{mesh.name}_lod2", SHARE[2], full, vp)
+        lod1, vp1 = shared(body, f"{mesh.name}_lod1", SHARE[1], full, vp, budgets[0])
+    lod2, vp2 = shared(strip_hidden(body)[0], f"{mesh.name}_lod2", SHARE[2], full, vp, budgets[1])
     if rg:
         vp1, vp2 = (_rescue(body, vp, m, v, len(rg["parts"])) for m, v in ((lod1, vp1), (lod2, vp2)))
     out = []

@@ -29,9 +29,9 @@ class GarmentFitTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         gen = anime.Generator()
-        with patch.object(anime._Out, 'finish', lambda out, height: out):
+        with patch.object(anime._Out, 'finish', lambda out, height, waist_lift=0.: out):
             cls.models = {name: gen.build(name, anime.RECIPES[name])
-                          for name in ('mara', 'lyra', 'tobin', 'soldier_1')}
+                          for name in ('ysolde', 'lyra', 'tobin', 'soldier_1')}
 
     def garment(self, out, color):
         # Procedural clothes use baked swatch colours, not a specific position in the draw list.
@@ -64,7 +64,7 @@ class GarmentFitTest(unittest.TestCase):
         np.testing.assert_array_equal(panel[..., :2], xy)
 
     def test_skirt_and_scarf(self):
-        out, recipe = self.models['mara'], anime.RECIPES['mara']
+        out, recipe = self.models['ysolde'], anime.RECIPES['ysolde']
         skirt, = self.garment(out, recipe['skirt'][2])
         top = skirt['P'][:, 1].max()
         waist = skirt['P'][np.isclose(skirt['P'][:, 1], top)]
