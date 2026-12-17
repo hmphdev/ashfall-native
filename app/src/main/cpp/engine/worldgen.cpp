@@ -9,6 +9,7 @@
 #include <map>
 #include <queue>
 #include <set>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -91,6 +92,8 @@ WorldGen::WorldGen(uint32_t seed) : seed_(seed ? seed : 1) {
             case BiomeRole::BEACH: beach_ = i; break;
         }
     }
+
+    buildRiverNet();  // even the first settlement score needs the completed drainage raster
 
     // The game starts in a village near the origin: the nearest one in green country if there is one,
     // else any village, else the first dry lowland cell is made into one.
@@ -242,9 +245,9 @@ float riverHalfWidth(float acc) {
 
 }  // namespace
 
-std::shared_ptr<const WorldGen::RiverNet> WorldGen::riverNet() const {
-    return riverNetMemo_.get(0, [&] {
-        RiverNet net;
+void WorldGen::buildRiverNet() {
+    RiverNet& net = riverNet_;
+    {
         net.x0 = -0.5f * kRiverMpp * (float)kRiverN;
         net.z0 = net.x0;
         net.mpp = kRiverMpp;
@@ -255,12 +258,22 @@ std::shared_ptr<const WorldGen::RiverNet> WorldGen::riverNet() const {
         // 1. The landform, one sample per cell. The detail term is left out entirely (landformOnly),
         //    so at this spacing there is nothing to alias.
         std::vector<float> h(cells);
-        for (int j = 0; j < N; ++j)
-            for (int i = 0; i < N; ++i) {
-                const float x = net.x0 + ((float)i + .5f) * kRiverMpp;
-                const float z = net.z0 + ((float)j + .5f) * kRiverMpp;
-                h[(size_t)j * N + i] = land(x, z, nullptr, nullptr, true);
-            }
+        auto sampleRows = [&](int first, int last) {
+            // Short tiles keep slow-changing climate lattices hot between rows.
+            for (int col = 0; col < N; col += 16)
+                for (int j = first; j < last; ++j)
+                    for (int i = col; i < std::min(col + 16, N); ++i) {
+                        const float x = net.x0 + ((float)i + .5f) * kRiverMpp;
+                        const float z = net.z0 + ((float)j + .5f) * kRiverMpp;
+                        h[(size_t)j * N + i] = land(x, z, nullptr, nullptr, true);
+                    }
+        };
+        // Only parallelize the independent samples. The flood and its tie order stay serial.
+        const int lanes = std::max(1u, std::min(4u, std::thread::hardware_concurrency()));
+        std::vector<std::thread> samplers;
+        for (int k = 1; k < lanes; ++k) samplers.emplace_back(sampleRows, N * k / lanes, N * (k + 1) / lanes);
+        sampleRows(0, N / lanes);
+        for (auto& t : samplers) t.join();
 
         // 2. Fill the depressions: a priority flood from every cell already under the sea, each
         //    hollow raised to the lowest rim that reaches it. 1e-4 of slope per step keeps every cell
@@ -494,54 +507,42 @@ std::shared_ptr<const WorldGen::RiverNet> WorldGen::riverNet() const {
                 net.segs.push_back(s);
             }
         }
-        return net;
-    });
-}
-
-std::shared_ptr<const WorldGen::RiverBucket> WorldGen::riverBucket(int cx, int cz) const {
-    return riverBucketMemo_.get(cellKey(4, cx, cz), [&] {
-        RiverBucket b;
-        const std::shared_ptr<const RiverNet> net = riverNet();
-        if (!net || net->segs.empty()) return b;
-        // every point of a 64 m cell is within half a diagonal of its centre
-        const float wx = (float)cx * kChunk + kChunk * 0.5f;
-        const float wz = (float)cz * kChunk + kChunk * 0.5f;
-        const float reach = kChunk * 0.7072f + kRiverHalfWidthMax;
-        for (size_t i = 0; i < net->segs.size(); ++i) {
-            const RiverSeg& s = net->segs[i];
-            // bounds test against the reach box first: it is a few compares and it rejects almost all
-            const float lo = std::min(s.x0, s.x1) - kRiverHalfWidthMax;
-            const float hi = std::max(s.x0, s.x1) + kRiverHalfWidthMax;
-            if (hi < wx - reach || lo > wx + reach) continue;
-            const float zlo = std::min(s.y0, s.y1) - kRiverHalfWidthMax;
-            const float zhi = std::max(s.y0, s.y1) + kRiverHalfWidthMax;
-            if (zhi < wz - reach || zlo > wz + reach) continue;
-            b.seg.push_back((int)i);
-        }
-        return b;
-    });
+    }
+    // Scatter the reaches into their old conservative query boxes once, in segment
+    // order (ties choose the first reach). Height queries now read immutable buckets
+    // without scanning the whole network on misses or locking any shared memo on hits.
+    const float pad = kRiverHalfWidthMax + kChunk * 0.7072f + kRiverHalfWidthMax;
+    for (size_t i = 0; i < net.segs.size(); ++i) {
+        const RiverSeg& s = net.segs[i];
+        const int x0 = (int)std::ceil((std::min(s.x0, s.x1) - pad) / kChunk - 0.5f);
+        const int x1 = (int)std::floor((std::max(s.x0, s.x1) + pad) / kChunk - 0.5f);
+        const int z0 = (int)std::ceil((std::min(s.y0, s.y1) - pad) / kChunk - 0.5f);
+        const int z1 = (int)std::floor((std::max(s.y0, s.y1) + pad) / kChunk - 0.5f);
+        for (int z = z0; z <= z1; ++z)
+            for (int x = x0; x <= x1; ++x) net.buckets[cellKey(4, x, z)].push_back((int)i);
+    }
 }
 
 WorldGen::RiverField WorldGen::riverField(float x, float z) const {
     RiverField rf;
-    const std::shared_ptr<const RiverNet> net = riverNet();
-    if (!net || net->segs.empty()) return rf;
+    const RiverNet& net = riverNet_;
+    if (net.segs.empty()) return rf;
     // Outside the raster there is no network: the sea, or the far side of the world.
-    const float lo = net->x0, hi = net->x0 + net->mpp * (float)net->n;
+    const float lo = net.x0, hi = net.x0 + net.mpp * (float)net.n;
     if (x < lo - kRiverHalfWidthMax || x > hi + kRiverHalfWidthMax) return rf;
-    if (z < net->z0 - kRiverHalfWidthMax || z > hi + kRiverHalfWidthMax) return rf;
+    if (z < net.z0 - kRiverHalfWidthMax || z > hi + kRiverHalfWidthMax) return rf;
 
     // A lake takes precedence over a channel: a basin is water, not a river bed. The level is taken
     // bilinearly off the raster, so the shoreline follows the ground instead of the 24 m grid (a
     // nearest-cell lookup steps the water's edge in squares).
     {
-        const float fx = (x - net->x0) / net->mpp - 0.5f, fz = (z - net->z0) / net->mpp - 0.5f;
+        const float fx = (x - net.x0) / net.mpp - 0.5f, fz = (z - net.z0) / net.mpp - 0.5f;
         const int li = (int)std::floor(fx), lj = (int)std::floor(fz);
-        if (li >= 0 && lj >= 0 && li + 1 < net->n && lj + 1 < net->n) {
-            const int n = net->n;
+        if (li >= 0 && lj >= 0 && li + 1 < net.n && lj + 1 < net.n) {
+            const int n = net.n;
             const float tx = fx - (float)li, tz = fz - (float)lj;
-            const float l00 = net->lake[(size_t)lj * n + li], l10 = net->lake[(size_t)lj * n + li + 1];
-            const float l01 = net->lake[(size_t)(lj + 1) * n + li], l11 = net->lake[(size_t)(lj + 1) * n + li + 1];
+            const float l00 = net.lake[(size_t)lj * n + li], l10 = net.lake[(size_t)lj * n + li + 1];
+            const float l01 = net.lake[(size_t)(lj + 1) * n + li], l11 = net.lake[(size_t)(lj + 1) * n + li + 1];
             // a neighbour outside a lake contributes nothing, so the edge fades instead of stepping
             const float w00 = (1 - tx) * (1 - tz), w10 = tx * (1 - tz), w01 = (1 - tx) * tz, w11 = tx * tz;
             float sum = 0, wsum = 0;
@@ -554,10 +555,11 @@ WorldGen::RiverField WorldGen::riverField(float x, float z) const {
     }
 
     const int cx = (int)std::floor(x / kChunk), cz = (int)std::floor(z / kChunk);
-    const std::shared_ptr<const RiverBucket> bucket = riverBucket(cx, cz);
+    const auto bucket = net.buckets.find(cellKey(4, cx, cz));
+    if (bucket == net.buckets.end()) return rf;
     float best = 1e9f, bed = 0, width = 0, surface = 0;
-    for (int idx : bucket->seg) {
-        const RiverSeg& s = net->segs[(size_t)idx];
+    for (int idx : bucket->second) {
+        const RiverSeg& s = net.segs[(size_t)idx];
         const float d = segDist(Vec2{s.x0, s.y0}, Vec2{s.x1, s.y1}, x, z);
         if (d >= best) continue;
         best = d;
@@ -642,7 +644,7 @@ BiomeMix WorldGen::biomes(const Climate& c) const {
     rest *= 1.f - ashK;
     // mountains: the cold ones carry the snow
     const float mtnK = mountain_.empty() ? 0.f : smoothstep(0.655f, 0.7f, c.mount);
-    if (!mountain_.empty()) {
+    if (!mountain_.empty() && rest * mtnK > 0.f) {
         float sum = 0, mw[8] = {};
         for (size_t i = 0; i < mountain_.size() && i < 8; ++i) {
             const Biome& b = all[mountain_[i]];
@@ -654,7 +656,7 @@ BiomeMix WorldGen::biomes(const Climate& c) const {
     }
     rest *= 1.f - mtnK;
     // lowlands: the nearest climate centre wins, blending over a narrow band where two are equally near
-    if (!lowland_.empty()) {
+    if (!lowland_.empty() && rest > 0.f) {
         float d[32], best = 1e9f;
         for (size_t i = 0; i < lowland_.size(); ++i) {
             const Biome& b = all[lowland_[i]];
@@ -738,7 +740,7 @@ float WorldGen::land(float x, float z, float* baseOut, BiomeMix* mixOut, bool la
     const float shoulder = fbm(qx * 0.014f + 10.f + off_[6][1], qz * 0.014f + 10.f + off_[6][0]) - 0.5f;
     // detail: ~18 m bumps, and deliberately smaller than they used to be (they were 0.55 m of the
     // biome's bumpAmp at 8 m, which is what made the ground read as crumpled cloth close up)
-    const float detail = fbm(qx * 0.055f + off_[6][0], qz * 0.055f + off_[6][1]) - 0.5f;
+    const float detail = landformOnly ? 0.f : fbm(qx * 0.055f + off_[6][0], qz * 0.055f + off_[6][1]) - 0.5f;
     // hillAmp is per-biome relief in metres and stays the unit of "how hilly is this biome": the massif
     // carries most of it, the shoulder shapes it, the detail only textures it.
     // `landformOnly` is for the river raster: a river follows landform, so the ~18 m detail term is
@@ -838,25 +840,38 @@ float WorldGen::raw(float x, float z, Ground* out) const {
 Ground WorldGen::ground(float x, float z) const {
     Ground g;
     raw(x, z, &g);
-    // flatten under structures
-    for (int grid = 0; grid < 2; ++grid) {
-        const float cs = cellSize(grid);
-        const int cx = (int)std::floor(x / cs), cz = (int)std::floor(z / cs);
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dx = -1; dx <= 1; ++dx) {
-                const Structure& s = cellStructure(grid, cx + dx, cz + dz);
+    // The 128 m and 320 m placement grids both align with 64 m chunks. All samples in
+    // one chunk therefore share the same 18 candidate cells. Keep just their overlapping
+    // pads, in the original blending order; no pointers into an evictable structure cache.
+    struct Pad { float x, z, radius, base; };
+    struct Pads { const WorldGen* owner; uint32_t seed; int x, z, n; Pad list[18]; };
+    static thread_local Pads recent[16]{};
+    const int qx = (int)std::floor(x / kChunk), qz = (int)std::floor(z / kChunk);
+    Pads& pads = recent[((uint32_t)qx + (uint32_t)qz * 7u) & 15u];
+    if (pads.owner != this || pads.seed != seed_ || pads.x != qx || pads.z != qz) {
+        pads.owner = this; pads.seed = seed_; pads.x = qx; pads.z = qz; pads.n = 0;
+        const float x0 = qx * kChunk, z0 = qz * kChunk;
+        for (int grid = 0; grid < 2; ++grid) {
+            const float cs = cellSize(grid);
+            const int cx = (int)std::floor(x / cs), cz = (int)std::floor(z / cs);
+            for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx) {
+                const Structure s = cellStructure(grid, cx + dx, cz + dz);
                 if (s.kind == StructureKind::NONE) continue;
-                float d = std::hypot(x - s.x, z - s.z);
-                if (d >= s.radius * 1.35f) continue;
-                float k = 1.f - smoothstep(s.radius, s.radius * 1.35f, d);
-                g.h = lerpf(g.h, s.base, k);
-                g.river *= 1.f - k;
-                // the surface goes with the carve it belongs to: a yard flattened over a channel's
-                // edge would otherwise sit under a water height nobody suppressed, and read as a
-                // pond inside the village. Blending it to sea level is right for dry ground (where it
-                // is already sea level, a no-op) and suppresses the phantom.
-                g.water = lerpf(g.water, kSeaLevel, k);
+                const float r = s.radius * 1.35f;
+                if (s.x + r < x0 || s.z + r < z0 || s.x - r > x0 + kChunk || s.z - r > z0 + kChunk) continue;
+                pads.list[pads.n++] = {s.x, s.z, s.radius, s.base};
             }
+        }
+    }
+    for (int i = 0; i < pads.n; ++i) {
+        const Pad& s = pads.list[i];
+        float d = std::hypot(x - s.x, z - s.z);
+        if (d >= s.radius * 1.35f) continue;
+        float k = 1.f - smoothstep(s.radius, s.radius * 1.35f, d);
+        g.h = lerpf(g.h, s.base, k);
+        g.river *= 1.f - k;
+        // Suppress the surface as well as the carve under a flattened yard.
+        g.water = lerpf(g.water, kSeaLevel, k);
     }
     return g;
 }
@@ -1021,28 +1036,42 @@ Vec3 WorldGen::spawn(float* yaw) const {
 
 void WorldGen::mapImage(float cx, float cz, float mpp, int size, uint32_t* out) const {
     const auto& all = ash::biomes();
-    std::vector<float> hs(size + 1);
-    for (int j = 0; j < size; ++j) {
-        float prevRow = 0;
-        for (int i = 0; i < size; ++i) {
-            float x = cx + (i - size / 2) * mpp, z = cz + (j - size / 2) * mpp;
-            Ground g = ground(x, z);
-            Vec3 col{0, 0, 0};
-            for (int k = 0; k < g.mix.n; ++k) col = col + all[g.mix.id[k]].mapColor * g.mix.w[k];
-            // hill shading from the slope towards the north-west light
-            float hn = i ? prevRow : g.h;
-            float shade = clampf(1.f + (g.h - hn) * 0.06f + (g.h - hs[i]) * 0.06f, 0.7f, 1.25f);
-            prevRow = g.h;
-            hs[i] = g.h;
-            col = col * shade * lerpf(0.9f, 1.15f, clampf((g.h - g.base) / 40.f, 0.f, 1.f));
-            if (g.h < kSeaLevel) {
-                float d = clampf((kSeaLevel - g.h) / 14.f, 0.f, 1.f);
-                col = lerp(Vec3{0.32f, 0.62f, 0.78f}, Vec3{0.1f, 0.25f, 0.48f}, d);
-            }
-            auto byte = [](float v) { return (uint32_t)std::lround(clampf(v, 0.f, 1.f) * 255.f); };
-            out[j * size + i] = 0xff000000u | byte(col.x) << 16 | byte(col.y) << 8 | byte(col.z);
+    // Shade independent row bands. Each needs one preceding row for the north slope;
+    // row zero deliberately keeps the original zero-height reference. Overlay trails
+    // serially after joining so a pixel darkened by two segments stays deterministic.
+    auto paint = [&](int first, int last) {
+        std::vector<float> hs(size, 0.f);
+        if (first > 0) {
+            const float z = cz + (first - 1 - size / 2) * mpp;
+            for (int i = 0; i < size; ++i) hs[i] = height(cx + (i - size / 2) * mpp, z);
         }
-    }
+        for (int j = first; j < last; ++j) {
+            float prevRow = 0;
+            for (int i = 0; i < size; ++i) {
+                float x = cx + (i - size / 2) * mpp, z = cz + (j - size / 2) * mpp;
+                Ground g = ground(x, z);
+                Vec3 col{0, 0, 0};
+                for (int k = 0; k < g.mix.n; ++k) col = col + all[g.mix.id[k]].mapColor * g.mix.w[k];
+                // hill shading from the slope towards the north-west light
+                float hn = i ? prevRow : g.h;
+                float shade = clampf(1.f + (g.h - hn) * 0.06f + (g.h - hs[i]) * 0.06f, 0.7f, 1.25f);
+                prevRow = g.h;
+                hs[i] = g.h;
+                col = col * shade * lerpf(0.9f, 1.15f, clampf((g.h - g.base) / 40.f, 0.f, 1.f));
+                if (g.h < kSeaLevel) {
+                    float d = clampf((kSeaLevel - g.h) / 14.f, 0.f, 1.f);
+                    col = lerp(Vec3{0.32f, 0.62f, 0.78f}, Vec3{0.1f, 0.25f, 0.48f}, d);
+                }
+                auto byte = [](float v) { return (uint32_t)std::lround(clampf(v, 0.f, 1.f) * 255.f); };
+                out[j * size + i] = 0xff000000u | byte(col.x) << 16 | byte(col.y) << 8 | byte(col.z);
+            }
+        }
+    };
+    const int lanes = size >= 128 ? std::max(1u, std::min(4u, std::thread::hardware_concurrency())) : 1;
+    std::vector<std::thread> workers;
+    for (int k = 1; k < lanes; ++k) workers.emplace_back(paint, size * k / lanes, size * (k + 1) / lanes);
+    paint(0, size / lanes);
+    for (auto& t : workers) t.join();
     // the trails, over the terrain: a thin line of packed dirt so the network reads as geography
     std::vector<TrailEdge> trails;
     trailsNear(cx, cz, size * mpp * 0.75f + 2.f, trails);

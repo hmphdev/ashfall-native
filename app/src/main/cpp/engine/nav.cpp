@@ -8,7 +8,8 @@
 
 namespace ash {
 
-void NavGrid::build(const World& w, const std::vector<std::pair<Vec3, Vec3>>& streets) {
+void NavGrid::build(const World& w, const std::vector<std::pair<Vec3, Vec3>>& streets,
+                    const Vertex* nearTerrain) {
     x0 = w.x0();
     z0 = w.z0();
     cost.assign(kCells, 2);  // default walkable open ground (cost 2)
@@ -23,21 +24,31 @@ void NavGrid::build(const World& w, const std::vector<std::pair<Vec3, Vec3>>& st
         cost[index(kSize - 1, i)] = 0;
     }
 
-    // Water and steep slope checks across interior cells.
-    for (int iz = 1; iz < kSize - 1; ++iz) {
-        for (int ix = 1; ix < kSize - 1; ++ix) {
-            const float wx = x0 + (ix + 0.5f) * kCellSize;
-            const float wz = z0 + (iz + 0.5f) * kCellSize;
-            if (w.waterDepth(wx, wz) > 0.15f) {
-                cost[index(ix, iz)] = 0;
-                continue;
-            }
-            const float gx = w.height(wx + 0.5f, wz) - w.height(wx - 0.5f, wz);
-            const float gz = w.height(wx, wz + 0.5f) - w.height(wx, wz - 0.5f);
-            if (std::hypot(gx, gz) > 1.35f) {
-                cost[index(ix, iz)] = 0;
+    // Keep the sea-level depth and centred 1 m slope tests. Near shores and steep ground,
+    // the mesh can cross a threshold where the continuous generator surface did not (or vice versa).
+    auto blockTerrain = [&](float originX, float originZ, auto height) {
+        for (int iz = 1; iz < kSize - 1; ++iz) {
+            for (int ix = 1; ix < kSize - 1; ++ix) {
+                const float x = originX + (ix + 0.5f) * kCellSize;
+                const float z = originZ + (iz + 0.5f) * kCellSize;
+                if (kSeaLevel - height(x, z) > 0.15f) {
+                    cost[index(ix, iz)] = 0;
+                    continue;
+                }
+                const float gx = height(x + 0.5f, z) - height(x - 0.5f, z);
+                const float gz = height(x, z + 0.5f) - height(x, z - 0.5f);
+                if (std::hypot(gx, gz) > 1.35f) cost[index(ix, iz)] = 0;
             }
         }
+    };
+    if (nearTerrain) {
+        // All probes are inside the chunk (1..63 m), including those next to the border margin.
+        static_assert(kSize * kCellSize == kChunk, "nav grid must cover one terrain chunk");
+        constexpr int stride = (int)kChunk / kNearTerrainStep + 1;
+        auto corner = [&](int i, int j) { return nearTerrain[j * stride + i].py; };
+        blockTerrain(0.f, 0.f, [&](float x, float z) { return sampleNearTerrain(x, z, corner); });
+    } else {
+        blockTerrain(x0, z0, [&](float x, float z) { return w.height(x, z); });
     }
 
     // Stamp box colliders into occupancy.

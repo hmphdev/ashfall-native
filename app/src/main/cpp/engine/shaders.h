@@ -90,6 +90,9 @@ out highp vec4 vB;     // shadow-map coordinate xyz, uv.y
 out mediump vec4 vC;   // normal xyz, texture layer
 out mediump vec4 vCol;
 out mediump vec3 vPrm;
+#if defined(FIXED_MODE) && FIXED_MODE == 5
+out mediump vec2 vGroundWaves;
+#endif
 #if FIXED_BLADE
 out mediump vec3 vBlade;   // blades only: the finished pre-tonemap colour, computed per vertex
 #endif
@@ -98,6 +101,20 @@ void main() {
     highp vec4 wp;
     mediump vec3 n;
     mediump float wind = aPrm.w;
+    // Both terrain variants consume the chunk grid directly in world space. Its normal
+    // matrix is identity, wind byte zero and distance fade disabled on every draw.
+#if defined(FIXED_MODE) && FIXED_MODE == 5
+    wp = vec4(aPos, 1.0);
+    n = normalize(aNrm.xyz);
+    wind = 0.0;
+    // Static brightness swells span tens of metres. Interpolate them on the 2/4 m
+    // grid instead of evaluating eight highp sines on every ground pixel.
+    highp vec2 fg = sin(aPos.xz * vec2(0.0861, 0.0713) + vec2(0.0, 1.7))
+                  * sin(aPos.xz * vec2(-0.0647, 0.0931) + vec2(3.1, 0.0));
+    highp vec2 fg2 = sin(aPos.xz * vec2(0.2317, -0.1709) + vec2(5.2, 0.9))
+                   * sin(aPos.xz * vec2(0.1409, 0.2877) + vec2(0.0, 2.3));
+    vGroundWaves = vec2(fg.x * fg.y, fg2.x * fg2.y);
+#else
     if (uSkin == 1) {
         highp vec4 lp = vec4(aPos, 1.0);
         mediump vec3 ln = aNrm.xyz;
@@ -152,6 +169,7 @@ void main() {
             wp.y -= k * wind * 0.32;
         }
     }
+#endif
 #if !defined(FIXED_MODE) || FIXED_MODE == 6
     if (uOutline > 0.0) {
         // constant on-screen width: grow with distance, scaled per vertex (0 for eyes, brows, mouth)
@@ -211,8 +229,10 @@ void main() {
     }
 #endif
     gl_Position = uViewProj * wp;
+#if !defined(FIXED_MODE) || FIXED_MODE != 5
     if (uFade.y > 0.0 && aCol.a > 0.0 && length(uCam - wp.xyz) > aCol.a * 510.0 * uFade.x)
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+#endif
 }
 )";
 
@@ -230,6 +250,9 @@ in mediump vec4 vC;
 #define vUVL vec3(vA.w, vB.w, vC.w)
 in mediump vec4 vCol;
 in mediump vec3 vPrm;
+#if defined(FIXED_MODE) && FIXED_MODE == 5
+in mediump vec2 vGroundWaves;
+#endif
 #if FIXED_BLADE
 in mediump vec3 vBlade;
 #endif
@@ -482,12 +505,10 @@ void main() {
         // not to read as a grid reads as one flat colour, so the variation has to come from something
         // that has no tile at all. Different pitches per axis so the product is not separable into a
         // grid the eye can lock onto.
-        highp vec2 fg = sin(vWorld.xz * vec2(0.0861, 0.0713) + vec2(0.0, 1.7))
-                      * sin(vWorld.xz * vec2(-0.0647, 0.0931) + vec2(3.1, 0.0));
-        highp vec2 fg2 = sin(vWorld.xz * vec2(0.2317, -0.1709) + vec2(5.2, 0.9))
-                       * sin(vWorld.xz * vec2(0.1409, 0.2877) + vec2(0.0, 2.3));
-        albedo *= 1.0 + (fg.x * fg.y) * 0.10 + (fg2.x * fg2.y) * 0.045;
-        albedo = mix(albedo, albedo * (1.0 + (fg.x * fg.y) * 0.10), tFade);
+#if defined(FIXED_MODE) && FIXED_MODE == 5
+        albedo *= 1.0 + vGroundWaves.x * 0.10 + vGroundWaves.y * 0.045;
+        albedo *= 1.0 + vGroundWaves.x * (0.10 * tFade);
+#endif
         // A field reads as grass from a distance because of the wind rolling over it, not because you
         // can count blades. Reuse the blade wind field on the ground itself (same directions and
         // speeds as the vertex stage) so the waves and the blade sway are one movement.

@@ -217,8 +217,26 @@ inline double valueNoise(double x, double z) {
     double ix = std::floor(x), iz = std::floor(z);
     double fx = x - ix, fz = z - iz;
     double u = fx * fx * (3 - 2 * fx), v = fz * fz * (3 - 2 * fz);
-    double a = hash2(ix, iz), b = hash2(ix + 1, iz);
-    double c = hash2(ix, iz + 1), d = hash2(ix + 1, iz + 1);
+    // Adjacent world samples usually fall in the same lattice square. Cache its four
+    // original double-precision hashes, not the interpolated value: this does not
+    // quantize the terrain or substitute a different noise function for existing seeds.
+    struct Corners { double a, b, c, d; };
+    auto corners = [&] { return Corners{hash2(ix, iz), hash2(ix + 1, iz),
+                                        hash2(ix, iz + 1), hash2(ix + 1, iz + 1)}; };
+    Corners q;
+    if (ix >= INT32_MIN && ix <= INT32_MAX && iz >= INT32_MIN && iz <= INT32_MAX) {
+        struct Entry { uint64_t key; Corners q; };
+        static thread_local Entry cache[1024]{};
+        const uint32_t xk = (uint32_t)(int32_t)ix, zk = (uint32_t)(int32_t)iz;
+        const uint64_t key = ((uint64_t)xk << 32) | zk;
+        Entry& e = cache[(xk * 0x9e3779b1u + zk * 0x85ebca77u) >> 22];
+        // The zero-filled slot is not a valid (0,0) entry.
+        if (e.key != key || key == 0) { e.q = corners(); e.key = key; }
+        q = e.q;
+    } else {
+        q = corners();  // far outside the playable area; don't narrow an unrepresentable coordinate
+    }
+    const auto [a, b, c, d] = q;
     return a * (1 - u) * (1 - v) + b * u * (1 - v) + c * (1 - u) * v + d * u * v;
 }
 inline float fbm(double x, double z) {

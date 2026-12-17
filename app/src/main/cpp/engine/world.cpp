@@ -164,23 +164,13 @@ float World::gridHeight(int ix, int iz) const {
     if (e.ix != ix || e.iz != iz) {
         e.ix = ix;
         e.iz = iz;
-        e.h = gen->height(ix * 2.f, iz * 2.f);
+        e.h = gen->height(float(ix) * kNearTerrainStep, float(iz) * kNearTerrainStep);
     }
     return e.h;
 }
 
 float World::cachedHeight(float x, float z) const {
-    // the same split as the terrain mesh: each 2 m quad is two triangles along its (i, j)-(i+1, j+1) diagonal
-    const float fx = x * 0.5f, fz = z * 0.5f;
-    const int i = (int)std::floor(fx), j = (int)std::floor(fz);
-    const float u = fx - i, v = fz - j;
-    const float h00 = gridHeight(i, j), h11 = gridHeight(i + 1, j + 1);
-    if (v >= u) {
-        const float h01 = gridHeight(i, j + 1);
-        return h00 + u * (h11 - h01) + v * (h01 - h00);
-    }
-    const float h10 = gridHeight(i + 1, j);
-    return h00 + u * (h10 - h00) + v * (h11 - h10);
+    return sampleNearTerrain(x, z, [this](int i, int j) { return gridHeight(i, j); });
 }
 
 const Biome* World::biomeAt(float x, float z) const { return &biomes()[gen->biomes(x, z).top()]; }
@@ -1238,7 +1228,7 @@ void World::makeTrails(BuildContext& c) {
     }
 }
 
-void World::makeTerrain(BuildContext& c) {
+size_t World::makeTerrain(BuildContext& c) {
     const auto& all = biomes();
     const int plains = biomeIndex("plains");
     // Is there a trail anywhere this chunk's ground could show? A worn vertex is at most half a
@@ -1251,7 +1241,7 @@ void World::makeTerrain(BuildContext& c) {
     const bool wear = !trailEdges.empty();    // each biome's worn layer (its groundB): the layer a trail shifts the ground toward
     std::vector<int> gbLayer(all.size(), -1);
     for (size_t b = 0; b < all.size(); ++b) gbLayer[b] = c.tex.find(all[b].groundB);
-    const int step = lod == 0 ? 2 : 4;
+    const int step = lod == 0 ? kNearTerrainStep : 4;
     const int n = (int)kChunk / step;  // quads per side
     const int G = n + 3;               // heights with a one-sample border (for normals)
     std::vector<float> H(G * G);
@@ -1461,33 +1451,26 @@ void World::makeTerrain(BuildContext& c) {
         vx.emis = byte(weights[k][2]);
         vx.wind = 0;
     }
+    makeWater(c, grd, n, step);  // water vertices are exactly every other terrain sample
+    return first;
 }
 
-void World::makeWater(BuildContext& c) {
+void World::makeWater(BuildContext& c, const std::vector<Ground>& ground, int terrainQuads, int terrainStep) {
     // Water stands at each spot's own surface (Ground::water): sea level out at sea, the channel's
     // elevation along a river, which is what lets a river run at its true height instead of being
     // trenched down to a flat plane. One quad per terrain cell whose ground is under its surface (a
     // little beyond the shore: the banks hide the rest).
-    const int step = lod == 0 ? 4 : 8;
-    const int n = (int)kChunk / step;
-    std::vector<float> H((n + 1) * (n + 1)), R((n + 1) * (n + 1)), W((n + 1) * (n + 1));
-    for (int j = 0; j <= n; ++j)
-        for (int i = 0; i <= n; ++i) {
-            Ground gr = gen->ground(x0() + i * step, z0() + j * step);
-            H[j * (n + 1) + i] = gr.h;
-            R[j * (n + 1) + i] = gr.river;
-            // the surface a channel carries, so a river runs at its own height: the sea is sea level,
-            // a river bed is whatever elevation it reached on its way down
-            W[j * (n + 1) + i] = gr.water;
-        }
+    const int step = 2 * terrainStep, n = terrainQuads / 2;
+    auto sample = [&](int i, int j) -> const Ground& { return ground[2 * j * (terrainQuads + 1) + 2 * i]; };
     Geo g;
     std::vector<int> id((n + 1) * (n + 1), -1);
     auto vert = [&](int i, int j) {
         int k = j * (n + 1) + i;
         if (id[k] >= 0) return (uint32_t)id[k];
         float x = x0() + i * step, z = z0() + j * step;
-        id[k] = (int)g.addVertex({x, W[k], z}, {0, 1, 0}, {x, z});
-        g.col.push_back({clampf((W[k] - H[k] + 0.5f) / 3.5f, 0.f, 1.f), clampf(R[k] * 0.3f, 0.f, 1.f), 0.f});
+        const Ground& gr = sample(i, j);
+        id[k] = (int)g.addVertex({x, gr.water, z}, {0, 1, 0}, {x, z});
+        g.col.push_back({clampf((gr.water - gr.h + 0.5f) / 3.5f, 0.f, 1.f), clampf(gr.river * 0.3f, 0.f, 1.f), 0.f});
         return (uint32_t)id[k];
     };
     for (int j = 0; j < n; ++j)
@@ -1496,8 +1479,8 @@ void World::makeWater(BuildContext& c) {
             float wet = 0.f;
             for (int dj = 0; dj <= 1; ++dj)
                 for (int di = 0; di <= 1; ++di) {
-                    const int q = (j + dj) * (n + 1) + (i + di);
-                    wet = std::max(wet, W[q] - H[q]);
+                    const Ground& gr = sample(i + di, j + dj);
+                    wet = std::max(wet, gr.water - gr.h);
                 }
             if (wet < 0.02f) continue;
             uint32_t a = vert(i, j), b = vert(i + 1, j), cc = vert(i + 1, j + 1), d = vert(i, j + 1);
@@ -2058,10 +2041,9 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
             }
         }
     placeSiteCores(c, sites_);  // what a site's recipe guarantees, after the scatter claimed its space
-    makeTerrain(c);
+    const size_t surfaceStart = makeTerrain(c);
     makeTrails(c);  // the ribbons, junction discs and stones the wear band ties into
-    makeWater(c);
-    if (lod == 0 && !people.empty()) nav_.build(*this, streets_);
+    if (lod == 0 && !people.empty()) nav_.build(*this, streets_, terrain.verts.data() + surfaceStart);
     if (lod == 0) {
         // wildlife: deterministic animals per near chunk, off the water and outside settlements
         Rng rng(hash4(g.seed(), (uint32_t)cx, (uint32_t)cz, 7));

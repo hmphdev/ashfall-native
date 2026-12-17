@@ -824,6 +824,45 @@ int navSelftest() {
                "waypoint is walkable and outside colliders");
     }
 
+    // Built-chunk path: a 2 m mesh at a nonzero origin, with no generator to fall back on.
+    {
+        World mesh;
+        mesh.cx = -3;
+        mesh.cz = 7;
+        constexpr int side = 33;
+        auto& verts = mesh.terrain.verts;
+        verts.resize(side * side);
+        for (int j = 0; j < side; ++j)
+            for (int i = 0; i < side; ++i) {
+                Vertex& v = verts[j * side + i];
+                v.px = mesh.x0() + 2 * i;
+                v.pz = mesh.z0() + 2 * j;
+                v.py = kSeaLevel - 0.15f;
+            }
+        // Heights relative to sea level, in row order (00, 10, 01, 11).
+        auto quad = [&](int i, int j, float a, float b, float d, float c) {
+            const int k = j * side + i;
+            verts[k].py = kSeaLevel + a;
+            verts[k + 1].py = kSeaLevel + b;
+            verts[k + side].py = kSeaLevel + d;
+            verts[k + side + 1].py = kSeaLevel + c;
+        };
+        quad(4, 9, -0.25f, 0.75f, -0.25f, -0.25f); // only the +x corner is above water
+        quad(10, 4, 0.f, 2.7f, 0.f, 2.7f);          // x slope exactly 1.35
+        quad(12, 4, 0.f, 4.f, 0.f, 0.f);            // flat on one half; centred slope (1,-1) on diagonal
+        verts.back().py -= 0.004f;                  // last interior centre: 0.151 m deep
+        nav.build(mesh, {}, verts.data());
+
+        expect(nav.walkable(9, 18) && !nav.walkable(8, 19), "x/z orientation on the two triangle halves");
+        expect(!nav.walkable(8, 18) && !nav.walkable(9, 19), "00--11 diagonal stays submerged (not bilinear)");
+        expect(nav.walkable(20, 8), "slope exactly 1.35 accepted");
+        expect(!nav.walkable(24, 8) && nav.walkable(24, 9), "centred slope across diagonal exceeds 1.35; flat half open");
+        expect(nav.walkable(1, 1) && nav.walkable(61, 62) && !nav.walkable(62, 62),
+               "0.15 m depth accepted; last mesh corner takes adjacent cell over threshold");
+        expect(!nav.walkable(0, 1) && !nav.walkable(63, 1) && !nav.walkable(1, 0) && !nav.walkable(1, 63),
+               "one blocked border cell on every mesh edge");
+    }
+
     if (fails) return 1;
     std::printf("NAV SELFTEST PASS\n");
     return 0;
@@ -1078,6 +1117,29 @@ int main(int argc, char** argv) {
     int W = argc > 3 ? std::atoi(argv[2]) : 1280;
     int H = argc > 3 ? std::atoi(argv[3]) : 600;
 
+    // The same centre, pixel count and default zoom as opening the in-game map at spawn.
+    // Fresh process per sample: the first map includes cold trail construction; the second
+    // isolates redraw cost. Hash every pixel so speeding up by changing the world is visible.
+    if (std::getenv("ASH_MAPBENCH")) {
+        using Clock = std::chrono::steady_clock;
+        const uint32_t seed = std::getenv("ASH_SEED") ? (uint32_t)std::atoll(std::getenv("ASH_SEED")) : 20251029u;
+        auto t = Clock::now();
+        ash::WorldGen g(seed);
+        auto ms = [&] { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
+        std::printf("seed %u: setup %.1f ms\n", seed, ms());
+        auto spawn = g.spawn(nullptr);
+        std::vector<uint32_t> pixels(192 * 192);
+        for (int i = 0; i < 2; ++i) {
+            t = Clock::now();
+            g.mapImage(spawn.x, spawn.z, 8.f, 192, pixels.data());
+            const double elapsed = ms();
+            uint32_t digest = 2166136261u;
+            for (uint32_t px : pixels) digest = (digest ^ px) * 16777619u;
+            std::printf("map %s %.1f ms, hash %08x\n", i ? "redraw" : "first", elapsed, digest);
+        }
+        return 0;
+    }
+
     // ASH_SELFTEST=1: the soft, cloth, nav and rig systems on synthetic data, before any GL
     if (std::getenv("ASH_SELFTEST")) {
         const int a = softSelftest();
@@ -1158,13 +1220,14 @@ int main(int argc, char** argv) {
     ash::AssetSource::setDirectory(std::getenv("ASH_ASSETS") ? std::getenv("ASH_ASSETS") : "app/src/main/assets");
     auto t0 = std::chrono::steady_clock::now();
     if (!engine.onSurfaceCreated()) { std::fprintf(stderr, "engine init failed\n"); return 1; }
-    // Off-screen 4x MSAA target (like a phone's window surface) + single-sample resolve target.
+    // Default to the screenshot target; use ASH_SAMPLES=0 for the app's FXAA-only preset.
+    const int samples = std::getenv("ASH_SAMPLES") ? std::atoi(std::getenv("ASH_SAMPLES")) : 4;
     GLuint msaaFbo, resolveFbo, rb[3];
     glGenRenderbuffers(3, rb);
     glBindRenderbuffer(GL_RENDERBUFFER, rb[0]);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_RGBA8, W, H);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_RGBA8, W, H);
     glBindRenderbuffer(GL_RENDERBUFFER, rb[1]);
-    glRenderbufferStorageMultisample(GL_RENDERBUFFER, 4, GL_DEPTH24_STENCIL8, W, H);
+    glRenderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH24_STENCIL8, W, H);
     glBindRenderbuffer(GL_RENDERBUFFER, rb[2]);
     glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, W, H);
     glGenFramebuffers(1, &msaaFbo);
@@ -1184,10 +1247,11 @@ int main(int argc, char** argv) {
     engine.setSeed(seed);
     if (streamTest) {
         using Clock = std::chrono::steady_clock;
+        const int timeout = std::getenv("ASH_STREAM_TIMEOUT") ? std::max(1, std::atoi(std::getenv("ASH_STREAM_TIMEOUT"))) : 25;
         auto waitForGround = [&](const char* stage) {
             auto begin = Clock::now();
             while (!(engine.stateFlags() & ash::STATE_READY)) {
-                if (Clock::now() - begin > std::chrono::seconds(25)) {
+                if (Clock::now() - begin > std::chrono::seconds(timeout)) {
                     std::fprintf(stderr, "%s: timed out waiting on ground\n", stage);
                     return false;
                 }
@@ -1199,6 +1263,9 @@ int main(int argc, char** argv) {
             return true;
         };
         if (!waitForGround("spawn")) return 1;
+        glFinish();
+        std::printf("surface to first completed playable frame: %.0f ms\n",
+                    std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
         float spawnPose[3], arrived[3];
         engine.pose(spawnPose);
         // Travel across chunk corners while the original ring is still streaming. Hold input
@@ -2238,6 +2305,7 @@ int main(int argc, char** argv) {
         double build = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a0).count();
         // warm up shader compiles and first-use driver allocations, then time steady-state frames
         for (int i = 0; i < 3; ++i) engine.renderNow();
+        glFinish();  // exclude all three warmup frames, not just their CPU submission
         auto a = std::chrono::steady_clock::now();
         int frames = std::getenv("ASH_FRAMES") ? std::atoi(std::getenv("ASH_FRAMES")) : 10;
         if (frames < 1) frames = 1;
