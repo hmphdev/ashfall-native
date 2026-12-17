@@ -25,13 +25,11 @@ import zlib
 # independent of the input directory: a file missing on BOTH sides must fail.
 # ASHT: expected opaque and cutout names respectively (flag bit 0, not flags == 1).
 TEXTURES = {
-    'textures': ('flat bark_pine rock_moss rock_cliff', 'anime_leaf_clump anime_pine_clump'),
+    'textures': ('flat ground_forest ground_grass path_dirt bark_pine rock_moss rock_cliff', 'anime_leaf_clump anime_pine_clump'),
     'tree_textures': ('bark_oak_surplus', ''),
-    'trail_textures': ('trail_packed', ''),
     'pine_sprig': ('', 'pine_sprig'),
     'rock_forest_textures': ('rock_forest_photo', ''),
     'forest_frond': ('', 'forest_frond'),
-    'forest_floor': ('woodland_duff woodland_needles', ''),
     'oak_sprays': ('', 'trail_oak_spray'),
     'study_cover_tex': ('', 'study_cover_imp'),
     'study_tree_imp_tex': ('', 'study_tree_imp'),
@@ -83,7 +81,7 @@ LIB = 'lib/arm64-v8a/libashfall.so'  # NativeEngine.kt: System.loadLibrary("ashf
 PROBES = {
     'ASH_TRAIL_LIGHT_STUDY': (b'oak_crowns.pak', b'required study oak foliage failed to load'),
     'ASH_WOODLAND_KIT': (b'woodland_kit_tex.pak', b'required authored woodland kit failed to load'),
-    'ASH_FOREST_BUDGET + study + kit': (b'woodland walk: floor, trail, grass, ferns, crowns, boughs, 9 kit models and tree impostors loaded; Balanced budget compiled',),
+    'ASH_FOREST_BUDGET + study + kit': (b'woodland walk: original forest ground and dirt path, grass, ferns, crowns, boughs, 9 kit models and tree impostors loaded; Balanced budget compiled',),
 }
 BLOCK = 1024 * 1024
 
@@ -260,6 +258,10 @@ def verify(path, assets, aapt, expected):
     dims = None
     with zipfile.ZipFile(path) as apk:
         counts = Counter(apk.namelist())
+        # Reject by entry name, not payload: even an LFS pointer is a packaging regression.
+        for entry in counts:
+            require(entry.rsplit('/', 1)[-1] not in ('forest_floor.pak', 'trail_textures.pak'),
+                    f'{entry}: obsolete woodland pack')
         for key in ['AndroidManifest.xml', LIB] + [f'assets/{s}.pak' for s in (*TEXTURES, *MESHES)]:
             require(counts[key] == 1, f'{key}: expected one APK entry, found {counts[key]}')
         native(apk)

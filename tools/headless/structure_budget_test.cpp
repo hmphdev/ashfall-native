@@ -108,13 +108,13 @@ int main() {
     using namespace ash;
     scopeContract();
     AssetSource::setDirectory("app/src/main/assets"); TexturePak tex; MeshPak meshes;
-    CHECK(tex.load("textures.pak") && tex.append("trail_textures.pak"));
+    CHECK(tex.load("textures.pak"));
     CHECK(meshes.load("meshes.pak", tex, true) && meshes.load("regions.pak", tex, true));
     BuildContext c{tex, meshes, {}, Rng(123)};
     auto layer = [&](const char* n) { int i = tex.find(n); CHECK(i >= 0); return i; };
     c.L.flat = layer("flat"); c.L.plaster = layer("plaster"); c.L.beam = layer("beam"); c.L.planks = layer("planks");
     c.L.stone = layer("stone_wall"); c.L.shingles = layer("shingles"); c.L.linen = layer("linen");
-    c.L.ruin = layer("ruin_wall"); c.L.trail = layer("trail_packed");
+    c.L.ruin = layer("ruin_wall"); c.L.path = layer("path_dirt");
     for (auto& l : tex.layers) c.L.cutout.push_back(l.cutout);
 
     WorldGen gen(12345);

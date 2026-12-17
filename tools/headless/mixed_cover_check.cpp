@@ -12,7 +12,7 @@ int main(int argc,char** argv) {
     CHECK(argc==3); const bool mix=!std::strcmp(argv[2],"mixed");
     AssetSource::setDirectory(argv[1]); TexturePak t; MeshPak m;
     CHECK(t.load("textures.pak"));
-    for(auto file:{"tree_textures.pak","trail_textures.pak","pine_sprig.pak","rock_forest_textures.pak","forest_frond.pak","forest_floor.pak","oak_sprays.pak"}) CHECK(t.append(file));
+    for(auto file:{"tree_textures.pak","pine_sprig.pak","rock_forest_textures.pak","forest_frond.pak","oak_sprays.pak"}) CHECK(t.append(file));
     if(mix) CHECK(t.append("study_cover_tex.pak") && t.append("study_tree_imp_tex.pak"));
     for(auto file:{"meshes.pak","tree_meshes.pak","rock_forest_meshes.pak","oak_crowns.pak","pine_boughs.pak","fir_lod.pak","forest_ferns.pak","forest_grass.pak","regions.pak"}) CHECK(m.load(file,t,true));
     if(mix) CHECK(m.load("study_cover.pak",t,true) && m.load("study_tree_imp_mesh.pak",t,true));

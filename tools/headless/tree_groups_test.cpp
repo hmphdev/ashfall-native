@@ -40,7 +40,7 @@ void checkCells(const World& w, const MeshBuilder& mb, const std::vector<World::
 }
 int main(int argc,char** argv) {
     CHECK(argc==2); walk(); AssetSource::setDirectory(argv[1]); TexturePak t; MeshPak m;
-    CHECK(t.load("textures.pak")); for (auto file:{"tree_textures.pak","trail_textures.pak","pine_sprig.pak","rock_forest_textures.pak","forest_frond.pak","forest_floor.pak"}) CHECK(t.append(file));
+    CHECK(t.load("textures.pak")); for (auto file:{"tree_textures.pak","pine_sprig.pak","rock_forest_textures.pak","forest_frond.pak"}) CHECK(t.append(file));
     for (auto file:{"meshes.pak","tree_meshes.pak","rock_forest_meshes.pak","fir_lod.pak","regions.pak","forest_ferns.pak","forest_grass.pak"}) CHECK(m.load(file,t,true));
     CHECK(m.loadRigs("rig.json")); CHECK(m.prepareTreeLods(t));
     // Every drawn corner in each optimised template is byte-for-byte identical, including UV, wind and colour.

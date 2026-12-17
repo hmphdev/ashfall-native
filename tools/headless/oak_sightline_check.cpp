@@ -7,7 +7,7 @@ using namespace ash;
 #define CHECK(x) do { if(!(x)){std::fprintf(stderr,"%d: %s\n",__LINE__,#x);return 1;} } while(0)
 int main(int argc,char** argv) {
     CHECK(argc==2);AssetSource::setDirectory(argv[1]);TexturePak t;MeshPak m;CHECK(t.load("textures.pak"));
-    for(auto f:{"tree_textures","trail_textures","pine_sprig","rock_forest_textures","forest_frond","forest_floor","oak_sprays","study_cover_tex","study_tree_imp_tex","woodland_kit_tex"})CHECK(t.append(std::string(f)+".pak"));
+    for(auto f:{"tree_textures","pine_sprig","rock_forest_textures","forest_frond","oak_sprays","study_cover_tex","study_tree_imp_tex","woodland_kit_tex"})CHECK(t.append(std::string(f)+".pak"));
     for(auto f:{"meshes","tree_meshes","rock_forest_meshes","oak_crowns","pine_boughs","fir_lod","forest_ferns","forest_grass","regions","study_cover","study_tree_imp_mesh","woodland_kit"})CHECK(m.load(std::string(f)+".pak",t,true));
     CHECK(m.prepareTreeLods(t));WorldGen g(12345);
     constexpr float x=-8070.242f,z=-3272.325f; // clumped oak left of the horse; the next oak has sprays already

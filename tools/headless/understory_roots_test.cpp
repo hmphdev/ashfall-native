@@ -23,8 +23,8 @@ int main(int argc,char** argv) {
     CHECK(argc==3 || studyOaks); const bool verges=!std::strcmp(argv[2],"verges");
     bool candidate=verges || !std::strcmp(argv[2],"after"); AssetSource::setDirectory(argv[1]);
     TexturePak t; MeshPak m; CHECK(t.load("textures.pak"));
-    for(auto f:{"tree_textures.pak","trail_textures.pak","pine_sprig.pak","rock_forest_textures.pak"}) CHECK(t.append(f));
-    if(candidate) CHECK(t.append("forest_frond.pak") && t.append("forest_floor.pak"));
+    for(auto f:{"tree_textures.pak","pine_sprig.pak","rock_forest_textures.pak"}) CHECK(t.append(f));
+    if(candidate) CHECK(t.append("forest_frond.pak"));
     for(auto f:{"meshes.pak","tree_meshes.pak","rock_forest_meshes.pak","fir_lod.pak","regions.pak"}) CHECK(m.load(f,t,true));
     if(candidate) CHECK(m.load("forest_ferns.pak",t,true) && m.load("forest_grass.pak",t,true));
     if (studyOaks) CHECK(t.append("oak_sprays.pak") && m.load("oak_crowns.pak",t,true));
