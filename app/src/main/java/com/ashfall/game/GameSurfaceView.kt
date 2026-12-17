@@ -69,6 +69,7 @@ class GameSurfaceView(context: Context, msaaSamples: Int = 0) : GLSurfaceView(co
 
     /** The screen's short side in pixels (0 before layout). */
     val screenShortSide: Int get() = minOf(viewW, viewH)
+    val screenLongSide: Int get() = maxOf(viewW, viewH)
 
     /**
      * Sizes the window buffer for a render resolution. When the engine upscales (SGSR), the buffer is
@@ -87,7 +88,8 @@ class GameSurfaceView(context: Context, msaaSamples: Int = 0) : GLSurfaceView(co
     fun applyGraphics(g: GraphicsSettings) {
         graphics = g
         val short = screenShortSide
-        setResolution(g.resolution, short > 0 && g.engineUpscales(short))
+        setResolution(if (short > 0) g.renderShort(short, screenLongSide) else g.resolution,
+            short > 0 && g.engineUpscales(short))
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

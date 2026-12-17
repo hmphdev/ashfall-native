@@ -600,7 +600,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         }
         if (graphicsOpen) GraphicsMenu(
             graphics,
-            screenShort = surface.screenShortSide,
+            screenShort = surface.screenShortSide, screenLong = surface.screenLongSide,
             fps = fps, gpuMs = gpuMs, renderScale = renderScale,
             onChange = { graphics = it },
             onClose = { graphicsOpen = false },

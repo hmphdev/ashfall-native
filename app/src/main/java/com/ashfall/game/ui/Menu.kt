@@ -133,10 +133,10 @@ fun PauseMenu(s: MenuState, a: MenuActions) {
  * the strip at the top shows the result as you change things (fps, GPU time, the resolution drawn).
  */
 @Composable
-fun GraphicsMenu(g: GraphicsSettings, screenShort: Int, fps: Int, gpuMs: Float, renderScale: Float,
+fun GraphicsMenu(g: GraphicsSettings, screenShort: Int, screenLong: Int, fps: Int, gpuMs: Float, renderScale: Float,
                  onChange: (GraphicsSettings) -> Unit, onClose: () -> Unit) {
     val preset = g.preset()
-    val render = g.renderShort(screenShort.takeIf { it > 0 } ?: 720)
+    val render = g.renderShort(screenShort.takeIf { it > 0 } ?: 720, screenLong)
     val drawn = if (g.dynamicFps > 0) (render * renderScale).roundToInt() else render
     val upscaling = screenShort > 0 && (render < screenShort || g.dynamicFps > 0)
     MenuSheet(title = "Graphics", onClose = onClose, action = { Chip("Done", accent = true, onClick = onClose) }) {
@@ -166,6 +166,10 @@ fun GraphicsMenu(g: GraphicsSettings, screenShort: Int, fps: Int, gpuMs: Float, 
             Quality.entries.map { it to it.label.lowercase().replaceFirstChar { c -> c.titlecase() } },
             preset,
         ) { onChange(it.settings) }
+        if (preset == Quality.SMOOTH) {
+            Spacer(Modifier.height(6.dp))
+            BasicText("Balanced scenery and lighting. The world renders smaller, especially on wide screens; menus stay sharp.", style = Ash.footnote)
+        }
         if (preset == null) {
             Spacer(Modifier.height(6.dp))
             BasicText("Custom: your own mix below. Pick a preset to start over from it.", style = Ash.footnote)

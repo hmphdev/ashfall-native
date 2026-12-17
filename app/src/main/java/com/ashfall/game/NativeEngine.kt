@@ -89,7 +89,7 @@ object NativeEngine {
     @JvmStatic external fun setQuality(level: Int)
     /** Every graphics option (GraphicsSettings.toNative): shadow map size, shadow taps (0 off, 1, 4),
      *  anisotropy, normal maps, building outlines, grass metres, detail percent, FXAA, sun shafts,
-     *  render short side (0 = window), upscaler (0 bilinear, 1 SGSR), dynamic-res fps (0 off), its floor %, exact Balanced preset flag. */
+     *  render short side (0 = window), upscaler (0 bilinear, 1 SGSR), dynamic-res fps (0 off), its floor %, Balanced woodland budget flag. */
     @JvmStatic external fun setGraphics(values: IntArray)
     /** GPU milliseconds per frame from timer queries; negative when the driver has no timer. */
     @JvmStatic external fun gpuMs(): Float
