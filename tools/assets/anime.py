@@ -1033,6 +1033,8 @@ class Generator:
         T[9] = face_texture(im[9], r["skin"], **r.get("face", {}))
         mara_face = r.get('face_study') == 'copper'  # also fit recipe copies (LOD/rig regression builds)
         T[8] = _mara_iris(im[8], r["eyes"]) if mara_face else draw_iris(im[8], r["eyes"], r.get("iris", "round"))
+        if r.get('strand_atlas'):
+            T[8] = wardrobe.strand_paint.paint(T[8])
         T[13] = tint(im[13], r["brow"])
         T[15] = tint(im[15], r["hair"])
         T[5] = tint(im[5], r["hair"])
@@ -1308,7 +1310,8 @@ class Generator:
                  part=part)
 
         if r.get("wardrobe"):
-            wardrobe.add(out, v, G, r, "anime_t15", tint(im[15], "#ffffff"))
+            strand_layer = (f'{name}_t8', T[8]) if r.get('strand_atlas') else ('anime_t15', tint(im[15], '#ffffff'))
+            wardrobe.add(out, v, G, r, *strand_layer)
         garments(out, v, G, r, head_c)
         import catfolk  # here, not at the top: catfolk builds on this module
         catfolk.add(out, r, head_c, ("anime_t15", tint(im[15], "#ffffff")), ("anime_t15", "anime_t5"))
@@ -1649,7 +1652,7 @@ class SeedGenerator:
 
 
 RECIPES = {
-    "mara": dict(face_study='copper', portrait_planes=True, skin="#ffdebf", eyes=("#99345c", "#de7385"), brow="#a26c55", hair="#f4bc94", top="#46573e",
+    "mara": dict(face_study='copper', portrait_planes=True, strand_atlas=True, skin="#ffdebf", eyes=("#99345c", "#de7385"), brow="#a26c55", hair="#f4bc94", top="#46573e",
                  bottom="#5a4636", shoes="#3a2c22", wardrobe="mara", waist_lift=0.022,
                  skirt=(0.06, 0.30, "#6b5640"), scarf="#a8492e", height=1.0, head=0.95, arm_down=63, elbow=28, tilt=1.0, turn=-2.5, head_roll=3.5,
                  bust=(1.0, 0.5),

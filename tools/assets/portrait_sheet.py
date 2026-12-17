@@ -57,8 +57,51 @@ def build(shots, out, reference=None):
         comparison.save(out/'reference-vs-native.jpg', quality=96)
 
 
+def hair_study(shots, out, reference=None):
+    """Same crops across revisions; include the rear pony and gameplay-scale read."""
+    out.mkdir(parents=True, exist_ok=True)
+    views = [('daylight', 'Fringe / front daylight'), ('face', 'Fringe / plains backlight'),
+             ('pony', 'Pony / rear three-quarter'), ('full', 'Full silhouette')]
+    font = ImageFont.truetype('DejaVuSans.ttf', 23)
+    sheet = Image.new('RGB', (4*480, 2*636), BG)
+    draw = ImageDraw.Draw(sheet)
+    close = []
+    for j, (view, label) in enumerate(views):
+        box = (415, 0, 1185, 930) if view != 'full' else (395, 0, 1205, 1000)
+        backdrop, subject = [], []
+        for i, rev in enumerate(('before', 'after')):
+            with Image.open(shots / rev / f'native-mara-{view}.png') as im:
+                if im.size != (1600, 1000):
+                    raise ValueError(f'Unexpected camera dimensions: {view}')
+                if view == 'daylight':
+                    close.append(im.crop((415, 0, 1185, 930)))
+                tile = ImageOps.contain(im.crop(box), (472, 584), Image.Resampling.LANCZOS)
+                backdrop.append(im.crop((0, 0, 160, 100)))
+                subject.append(im.crop(box))
+            x, y = j*480+4, i*636+3
+            sheet.paste(tile, (x, y+38))
+            draw.text((x+3,y), f'{rev.title()}  /  {label}', font=font, fill='white')
+        if max(ImageStat.Stat(ImageChops.difference(*backdrop)).mean) > 1.0:
+            raise ValueError(f'Background mismatch: {view}')
+        if not ImageChops.difference(*subject).getbbox():
+            raise ValueError(f'Identical A/B subject pixels: {view}')
+    sheet.save(out/'hair-strands-before-after.jpg', quality=96)
+    if reference:
+        with Image.open(reference) as src:
+            src = ImageOps.exif_transpose(src)
+            if src.size != (335, 597):
+                raise ValueError('Expected images (2).jpeg in original pixel coordinates')
+            target = src.crop((124, 3, 247, 151)).resize((480, 580), Image.Resampling.BICUBIC)
+        cmp = Image.new('RGB', (1440, 630), BG); draw = ImageDraw.Draw(cmp)
+        for j, (tile, title) in enumerate(zip([target, *close], ['Reference (enlarged)', 'Before / native daylight', 'After / native daylight'])):
+            cmp.paste(ImageOps.contain(tile,(480,580),Image.Resampling.LANCZOS), (j*480,45))
+            draw.text((j*480+8,8), title, font=font, fill='white')
+        cmp.save(out/'reference-vs-strands.jpg', quality=96)
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('shots', type=Path); ap.add_argument('out', type=Path)
     ap.add_argument('--reference', type=Path)
-    args = ap.parse_args(); build(args.shots, args.out, args.reference)
+    ap.add_argument('--hair', action='store_true', help='compose the hair and pony detail review')
+    args = ap.parse_args(); (hair_study if args.hair else build)(args.shots, args.out, args.reference)

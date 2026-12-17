@@ -4,6 +4,7 @@ from pathlib import Path
 import numpy as np
 
 import rig
+from . import strand_paint
 
 
 def add(out, v, G, recipe, hair_layer, hair_image):
@@ -53,11 +54,18 @@ def add(out, v, G, recipe, hair_layer, hair_image):
             C = np.clip(ao[:,None]*col,0,1)
             # Both stock hair maps have a longitudinal sheen. Avoid the near-black tips
             # of Seed's UV islands. Accessories take their material and AO from vertices.
-            UV[:,1] = .09 + t*(.48 if style=='hobb' else .81)
-            groups.setdefault((head, material=='hair', roughness[material]), []).append((P,N,UV,file[name+'_i'],C,part))
-    for (head,hair,rough),pieces in groups.items():
+            hair = material == 'hair'
+            if hair and recipe.get('strand_atlas'):
+                UV = strand_paint.strand_uv(detail, UV)
+            else:
+                UV[:,1] = .09 + t*(.48 if style=='hobb' else .81)
+            # Fine silhouette sections are already thin enough: a second black
+            # hull would turn them into wires. Keep ink on the big masses.
+            ink = not (hair and detail.startswith('wisp') and recipe.get('strand_atlas'))
+            groups.setdefault((head, hair, roughness[material], ink), []).append((P,N,UV,file[name+'_i'],C,part))
+    for (head,hair,rough,ink),pieces in groups.items():
         positions,normals,uvs,indices,colors,parts = zip(*pieces)
         starts=np.cumsum([0]+[len(p) for p in positions[:-1]])
         out.emit(np.concatenate(positions), np.concatenate(normals), np.concatenate(uvs),
                  np.concatenate([i.astype(int)+s for i,s in zip(indices,starts)]), hair_layer if hair else 'anime_white', hair_image if hair else rig.white(),
-                 np.concatenate(colors), float(head), True, part=np.concatenate(parts), rough=rough)
+                 np.concatenate(colors), float(head), ink, part=np.concatenate(parts), rough=rough)

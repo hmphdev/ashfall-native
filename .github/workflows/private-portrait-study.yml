@@ -1,7 +1,7 @@
 name: Native Mara portrait study
 on:
   push:
-    branches: [private/mara-portrait-study]
+    branches: [private/mara-portrait-study, private/mara-strand-study]
 permissions:
   contents: write
 jobs:
@@ -31,7 +31,9 @@ jobs:
       - name: Build the new face against the previous art pass
         run: |
           a=app/src/main/assets
-          gh release download character-pack-49971940270 -p '*.pak' -p rig.json -D "$a" --clobber
+          base=character-pack-49971940270
+          if [[ $GITHUB_REF_NAME == private/mara-strand-study ]]; then base=portrait-49975954590-1; fi
+          gh release download "$base" -p '*.pak' -p rig.json -D "$a" --clobber
           cache=tools/assets/.cache/vrm; mkdir -p "$cache"
           url=https://raw.githubusercontent.com/vrm-c/vrm-specification/94e82dd346fa6cf0337c4421728640e5252dd38e/samples/VRM1_Constraint_Twist_Sample/vrm/VRM1_Constraint_Twist_Sample.vrm
           curl --retry 3 -fsSL "$url" -o "$cache/VRM1_Constraint_Twist_Sample.vrm"
@@ -51,11 +53,11 @@ jobs:
           from pathlib import Path
           from PIL import Image
           for d in ('before','after'):
-              for v in ('face','three-quarter','reverse','daylight'):
+              for v in ('face','three-quarter','reverse','daylight','pony','full'):
                   p = Path(f'shots/{d}/native-mara-{v}.ppm'); Image.open(p).save(p.with_suffix('.png')); p.unlink()
           PY
           for spec in 'app/src/main/assets before' 'candidate after'; do
             read -r dir name <<< "$spec"; (cd "$dir" && sha256sum meshes.pak textures.pak rig.json) > shots/"$name"/inputs.sha256
           done
           (cd shots && zip -qr ../portraits.zip .)
-          gh release create --draft --target "$GITHUB_SHA" "portrait-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" portraits.zip candidate/{meshes.pak,textures.pak,rig.json,character-budget.json} --title 'Mara native portrait study' --notes "Fixed views; source $GITHUB_SHA, baseline ba59adc."
+          gh release create --draft --target "$GITHUB_SHA" "portrait-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" portraits.zip candidate/{meshes.pak,textures.pak,rig.json,character-budget.json} --title 'Mara native portrait study' --notes "Fixed views; source $GITHUB_SHA, baseline hashes in portraits.zip."

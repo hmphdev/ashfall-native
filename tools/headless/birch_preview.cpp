@@ -162,7 +162,9 @@ int main(int argc, char** argv) {
             if (portrait) {
                 ok = capture(renderer, frame, prefix+"-face.ppm", {0,1.48f,.85f}, {0,1.44f,0}, 30.f)
                   && capture(renderer, frame, prefix+"-three-quarter.ppm", {.50f,1.48f,.69f}, {0,1.44f,0}, 30.f)
-                  && capture(renderer, frame, prefix+"-reverse.ppm", {-.50f,1.48f,.69f}, {0,1.44f,0}, 30.f);
+                  && capture(renderer, frame, prefix+"-reverse.ppm", {-.50f,1.48f,.69f}, {0,1.44f,0}, 30.f)
+                  && capture(renderer, frame, prefix+"-pony.ppm", {.52f,1.51f,-.64f}, {0,1.43f,-.03f}, 30.f)
+                  && capture(renderer, frame, prefix+"-full.ppm", {0,.91f,3.45f}, {0,.82f,0}, 31.f);
                 // Separate, explicitly labelled daylight diagnostic: face the same
                 // plains sun toward the sitter instead of leaving the face backlit.
                 // Do this on BOTH revisions, without touching exposure or shaders.

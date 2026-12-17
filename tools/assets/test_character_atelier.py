@@ -65,6 +65,27 @@ class AtelierTests(unittest.TestCase):
         self.assertGreater(sample(-.26, -.24), sample(0, 0)+100)
         self.assertGreater(sample(.43, .30), sample(0, 0)+100)
 
+    def test_strands_use_spare_atlas_space(self):
+        from PIL import Image
+        from wardrobe import strand_paint as strands
+        iris = anime._mara_iris(Image.new('RGB', (1024, 512)), anime.RECIPES['mara']['eyes'])
+        painted = strands.paint(iris)
+        # Include the Lanczos downsample used by _Out.layer. Both eye islands
+        # start below .263; even their neighbouring texels must stay identical.
+        def packed(im):
+            return np.asarray(im.resize((512, 512), Image.Resampling.LANCZOS))
+        a, b = packed(iris), packed(painted)
+        np.testing.assert_array_equal(a[128:], b[128:])
+        np.testing.assert_array_equal(b, packed(strands.paint(iris)))
+        t = np.array([[0., 0.], [.5, .5], [1., 1.]])
+        for part in ['crown', 'curtain', 'lock30', 'lock40', 'lock44', 'wisp0']:
+            v = strands.strand_uv(part,t)[:, 1]
+            self.assertTrue((np.diff(v) > 0).all())
+            self.assertTrue(v.min() > 0 and v.max() < strands.BAND_END-.02)
+        # Directional fibres, not pixel grain: more change across than along.
+        green = b[20:92, :, 1].astype(float)
+        self.assertGreater(np.abs(np.diff(green,axis=1)).mean(), 1.5*np.abs(np.diff(green,axis=0)).mean())
+
     def test_baked_mesh_layout(self):
         for name in ('mara', 'hobb', 'rook'):
             with self.subTest(name=name), np.load(Path(__file__).with_name('wardrobe') / (name+'.npz')) as data:

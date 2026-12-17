@@ -63,7 +63,47 @@ def blade(name, stations, n=8, flow=1):
     loft(name,rings,lambda i,j,t,u:.76+.22*sin(pi*t)**.55+.03*sin(TAU*u),flow)
 
 
+def mara_wisps():
+    """Sparse elliptical ribbons. Keep the body broadside to the portrait even
+    where the cowlick hooks horizontally. Width falls away before the last bend."""
+    def strand(label, controls, width, sections=13):
+        rings=[]
+        for t in np.linspace(0,1,sections):
+            points=np.asarray(controls,float)
+            while len(points)>2:  # de Casteljau; last pair gives the tangent too
+                points=(1-t)*points[:-1]+t*points[1:]
+            tangent=points[1]-points[0]; tangent/=np.linalg.norm(tangent)
+            across=np.cross(tangent,[0,0,1]); across/=np.linalg.norm(across)
+            deep=np.cross(tangent,across)
+            p=(1-t)*points[0]+t*points[1]
+            w=width*np.interp(t,[0,.22,.45,.68,.85,1],[.48,.94,1,.78,.41,.055])
+            rings.append([p+w*(cos(a)*across+.45*sin(a)*deep) for a in np.arange(7)*TAU/7])
+        loft('head_hair_wisp_'+label,rings,lambda i,j,t,u:.83+.15*sin(pi*t)**.55)
+
+    # The reference's single bent sprout: buried gather, an arch, then a
+    # shallow upswept flick. No parallel antenna or upright spike.
+    strand('crown',[(.012,1.610,-.031),(.038,1.652,-.037),(.014,1.670,-.025),
+                    (-.035,1.618,-.018),(-.061,1.651,-.012)],.0068,16)
+    # Off the cheek ribbons, not the eyes. Shorter on the pony side.
+    strand('temple_L',[(-.099,1.506,.064),(-.129,1.482,.071),(-.137,1.414,.065),
+                       (-.122,1.380,.062),(-.111,1.374,.060)],.0045)
+    strand('temple_R',[(.103,1.491,.060),(.124,1.468,.074),(.132,1.415,.066),
+                       (.117,1.396,.058)],.0039)
+    # Split the outer tips of the high pony along its fall, never radially.
+    strand('pony_outer',[(.135,1.380,-.128),(.151,1.344,-.135),(.142,1.313,-.115),
+                         (.171,1.285,-.104),(.187,1.290,-.103)],.0072)
+    strand('pony_inner',[(.115,1.342,-.129),(.124,1.319,-.124),(.113,1.281,-.090),
+                         (.145,1.253,-.087)],.0065)
+    # Fine paired ends on the covered half, to either side of the lid, with
+    # roots threaded into the curtain. Nothing extends over the open eye.
+    strand('fringe_outer',[(-.074,1.496,.071),(-.085,1.473,.068),(-.085,1.443,.065),
+                           (-.073,1.431,.064)],.0046)
+    strand('fringe_inner',[(-.045,1.482,.091),(-.044,1.461,.096),(-.025,1.447,.097),
+                           (-.026,1.437,.093)],.0035)
+
+
 def mara_fringe():
+    mara_wisps()
     # One turned-under curtain, not a comb of overlapping cones. Its lower edge
     # follows the lids in a shallow S and drops again beside the open temple.
     def curtain(u,t):
