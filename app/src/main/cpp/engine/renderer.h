@@ -58,7 +58,7 @@ enum DebugFlags : int {
     DBG_NO_SPECULAR = 64,    // lit shader: skip GGX specular (sun and point lights)
     DBG_ONE_SHADOW_TAP = 128,// lit shader: 1 PCF tap instead of 4
     DBG_NO_SHADOWS = 256,    // lit shader: no shadow map lookups at all
-    DBG_NO_FOLIAGE = 512,    // skip the cutout batch (leaves, needles, grass, ferns)
+    DBG_NO_FOLIAGE = 512,    // skip both solid blades and cutout cards
     DBG_NO_OUTLINES = 1024,  // skip every ink-outline pass (characters and buildings)
     DBG_NO_TERRAIN = 2048,   // skip the splat ground
     DBG_NO_CHARACTERS = 4096,// skip the NPC and the people
@@ -72,6 +72,8 @@ enum DebugFlags : int {
     DBG_NO_POST = 524288,    // copy the scene to the window instead of the FXAA + sun shaft pass
     DBG_NO_SOFT = 1048576,   // skip the soft-chest sim; the static mesh draws the region (perf A/B)
     DBG_SOFT_ONLY = 2097152, // test lab: flat background, only the streamed dynamic batch (the chest region)
+    DBG_NO_BLADES = 1 << 23, // isolate the solid near-ring and chunk grass draws
+    DBG_NO_CARDS = 1 << 24,  // isolate the two-sided cutout draws (canopy and ground cover)
     DBG_NO_CLOTH = 4194304,  // skip the garment sim; the static mesh draws the clothes (perf A/B)
 };
 
@@ -336,6 +338,7 @@ private:
     struct Sky { GLuint tex = 0; float rotation = 0, sunElevation = 0; Vec3 zenith, horizon; };
     std::vector<Sky> skies_;
     GLuint texArray_ = 0, nrmArray_ = 0, shadowTex_ = 0, shadowFbo_ = 0;
+    GLuint cutoutSampler_ = 0;
     const TexturePak* pendingNormals_ = nullptr;  // until nrmArray_ holds the full pack; water is always resident
     bool ensureFullNormals();
     Mat4 shadowVP_{}, lightVP_{};
@@ -353,7 +356,7 @@ private:
 
     int width_ = 1, height_ = 1, samples_ = 0;
     bool hasAniso_ = false;
-    bool isMali_ = false;  // foliage: alpha test instead of the depth prepass (see render)
+    bool isAdreno_ = false;  // prefer a single cheap cutout pass on the Balanced path
     GLuint target_ = 0;
 
     // FXAA: the scene renders to this buffer, then one fullscreen pass blends it into target_.

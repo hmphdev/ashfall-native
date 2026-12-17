@@ -430,6 +430,9 @@ bool Renderer::buildLit(int debug) {
         common += std::string("#define FIXED_PUSH ") + (blade ? "1.0" : "0.0") + "\n";
         common += std::string("#define FIXED_SKIN ") + (skin ? "1" : "0") + "\n";
         common += std::string("#define FIXED_BLADE ") + (blade ? "1" : "0") + "\n";
+        // The flat texture probe needs the original vertex tint, not the pre-lit colours.
+        if (litCel_ && !quality_.normalMaps && !blade && (base == 1 || base == 2 || base == 8) && !(debug & 8192))
+            common += "#define FAST_CEL_CUTOUT 1\n";
         std::string vs = shaders::kLitVS;
         vs.insert(vs.find('\n') + 1, common);
         std::string defs = common;
@@ -541,7 +544,7 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     glGetIntegerv(GL_SAMPLES, &samples_);
     {
         const char* r = (const char*)glGetString(GL_RENDERER);
-        isMali_ = r && std::string(r).find("Mali") != std::string::npos;
+        isAdreno_ = r && std::string(r).find("Adreno (TM) 610") != std::string::npos;
     }
     ASH_LOGI("GL: %s | %s | samples=%d aniso=%d", (const char*)glGetString(GL_RENDERER),
              (const char*)glGetString(GL_VERSION), samples_, hasAniso_ ? 1 : 0);
@@ -680,6 +683,11 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     // ---- texture arrays ----
     nrmArray_ = 0;  // never reuse or delete a texture name from the previous context
     pendingNormals_ = &tex;
+    // Cutout cards overlap heavily and are viewed edge-on. Don't spend the terrain's
+    // anisotropic footprint on transparent leaf texels. Filter within the closest authored mip.
+    glGenSamplers(1, &cutoutSampler_);
+    glSamplerParameteri(cutoutSampler_, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+    glSamplerParameteri(cutoutSampler_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     texArray_ = uploadTextureArray(tex, GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC, 0, (GLsizei)tex.layers.size());
     if (!texArray_) return false;
     rippleLayer_ = std::max(0, tex.find("water_ripple"));
@@ -1995,7 +2003,7 @@ void Renderer::render(const FrameParams& f) {
     glDisable(GL_CULL_FACE);  // cards are two-sided
     // solid thin-blade grass: opaque and two-sided, no alpha test or A2C, so a tile GPU rejects hidden
     // blades before shading. This is the near-field grass; cards and ground take over further out.
-    if (!(f.debug & DBG_NO_FOLIAGE)) {
+    if (!(f.debug & (DBG_NO_FOLIAGE | DBG_NO_BLADES))) {
         setFade(lod, 1.f);
         setPush(1.f);  // blades part around the player
         glUniform1i(lit_.normalMap, 0);  // blades use the flat layer: it has no usable normal map
@@ -2019,7 +2027,10 @@ void Renderer::render(const FrameParams& f) {
         }
         setFade(0.f, 0.f);
     };
-    if (f.debug & DBG_NO_FOLIAGE) {
+    const bool skipCards = (f.debug & (DBG_NO_FOLIAGE | DBG_NO_CARDS)) != 0;
+    const bool fastCards = !skipCards && !quality_.normalMaps;
+    if (fastCards) glBindSampler(0, cutoutSampler_);
+    if (skipCards) {
     } else if (samples_ > 1 && !sceneFbo_) {
         // Alpha-to-coverage only works on a multisampled target. samples_ is the window's, but the
         // scene goes to the single-sample FXAA target, where A2C does nothing and the cards would
@@ -2028,10 +2039,10 @@ void Renderer::render(const FrameParams& f) {
         glEnable(GL_SAMPLE_ALPHA_TO_COVERAGE);
         cutouts(1);
         glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
-    } else if (budgetFrame_ || (f.debug & DBG_NO_PREPASS)) {
-        // Plain alpha test: every card runs the full shader with a discard (late depth on Mali).
-        // The prepass below is faster on Mali too (measured on a G52): only the tiny prepass
-        // shader discards, and the colour pass keeps early depth and Forward Pixel Kill.
+    } else if (budgetFrame_ || (fastCards && isAdreno_) || (f.debug & DBG_NO_PREPASS)) {
+        // Skip the duplicate geometry/alpha pass in the woodland budget and on the 610
+        // with cheap card shading. Keep the prepass on the normal Mali path: only the
+        // depth shader discards there, preserving early depth and Forward Pixel Kill.
         cutouts(2);
     } else {
         // depth first with a one-fetch shader, then shade only the surviving front layer once
@@ -2044,6 +2055,8 @@ void Renderer::render(const FrameParams& f) {
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LESS);
     }
+
+    if (fastCards) glBindSampler(0, 0);
 
     // ---- sky: drawn after opaque at the far plane so only uncovered pixels pay for it ----
     const Sky fallback;

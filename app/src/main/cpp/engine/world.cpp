@@ -765,11 +765,12 @@ void World::selectTreeLods(float x, float z, TreeChoices& choices, bool budgetBa
         const float dz = z0() + ((i / kTreeSide) + .5f) * kCell - z;
         const float d2 = dx * dx + dz * dz;
         const int old = choices[i];
-        // In full chunks even a root at a group corner keeps FULL within 16 m. A budget
-        // group cannot show cards within 44 m of any of its roots, even when approaching.
+        // Budget trees already have matched whole-tree silhouettes. Use them across the
+        // clearing, not full stacks of overlapping needle cards for trees across the trail.
+        // Hysteresis and root-group ownership are shared by bark and crown.
         const bool compact = budgetBands && balancedBudget && !keepTreeBands_[i];
-        const float nearLimit = old == TREE_FULL ? (compact ? 34.f : 38.f) : (compact ? 28.f : 32.f);
-        const float midLimit = old == TREE_FAR || old == TREE_UNSET ? (compact ? 56.f : 70.f) : (compact ? 64.f : 78.f);
+        const float nearLimit = old == TREE_FULL ? (compact ? 19.f : 38.f) : (compact ? 16.f : 32.f);
+        const float midLimit = old == TREE_FAR || old == TREE_UNSET ? (compact ? 31.f : 70.f) : (compact ? 36.f : 78.f);
         const int tier = d2 < nearLimit * nearLimit ? TREE_FULL : (d2 < midLimit * midLimit ? TREE_MID : TREE_FAR);
         choices[i] = (uint8_t)std::max(finestTreeTier(), tier);
     }
@@ -2106,6 +2107,8 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
     const bool woodland = rule->family == "grass_forest_";
     const auto low = woodland ? meshes.family("grass_forest_low_") : std::vector<const PakMesh*>{};
     const auto mixed = woodland && trailStudy::mixedGrass ? meshes.family("study_tuft_") : std::vector<const PakMesh*>{};
+    const auto thin = woodland ? meshes.family("grass_forest_far_") : std::vector<const PakMesh*>{};
+    const auto lowThin = woodland ? meshes.family("grass_forest_low_far_") : std::vector<const PakMesh*>{};
     WoodlandVerge verge;
     if (woodland) verge.gather(g, x, z, radius);
     // villages, cities and outposts own their ground (streets included): the ring stays out of them
@@ -2142,8 +2145,15 @@ void buildGrassRing(const WorldGen& g, const MeshPak& meshes, float x, float z, 
             if (inside) continue;
             const Ground gr = g.ground(px, pz);
             if (gr.h < kSeaLevel + 0.3f || gr.river > 0.05f) continue;
-            const auto& habit = !low.empty() && lowWoodlandCover(px, pz) ? low : fam;
+            const bool lowHabit = !low.empty() && lowWoodlandCover(px, pz);
+            const auto& full = lowHabit ? low : fam;
+            const auto& coarse = lowHabit ? lowThin : thin;
+            // The coarse authored tufts keep the landmark blades, their positions and wind
+            // phases. Interleave both meshes over a few metres instead of switching an annulus
+            // of tufts together. Placement and colour use exactly the same RNG stream.
             const uint32_t pick = rng.nextU();
+            const float transition = 2.f + 4.f * float(pick >> 16) / 65535.f;
+            const auto& habit = (d > transition && coarse.size() == full.size()) ? coarse : full;
             const int species = mixBed > .15f ? trailStudy::coverHabit(px,pz,pick) : -1;
             const PakMesh& m = species>=0 ? *mixed[species] : *habit[pick % habit.size()];
             const float s = lerpf(rule->sMin, rule->sMax, rng.next()) * grassHeightScale(px, pz);

@@ -81,6 +81,11 @@ uniform mediump vec3 uHemiGround;
 uniform mediump float uToon;
 uniform mediump int uShadowTaps;  // must match the fragment stage's precision
 uniform mediump sampler2DShadow uShadow;
+#ifdef FAST_CEL_CUTOUT
+uniform highp vec4 uPLPos[2];
+uniform mediump vec3 uPLCol[2];
+uniform mediump vec3 uSkySunDir;
+#endif
 
 // Outputs packed into full vectors: Mali stores every vertex's outputs to memory between the
 // vertex and fragment stages, a slot per output, and that store was the vertex stage's bottleneck
@@ -192,6 +197,42 @@ void main() {
     // sRGB -> linear (gamma 2 approximation); characters' alpha is a body weight, not metalness
     vCol = vec4(aCol.rgb * aCol.rgb, uSkin == 1 ? 0.0 : aCol.a);
     vPrm = vec3(aPrm.y, uSkin == 1 ? 0.0 : aPrm.z, wind);
+#ifdef FAST_CEL_CUTOUT
+    // Same pre-billboard sample point as the full material. Pack the unshadowed and
+    // shadowable light separately so a card still receives fine shadow silhouettes.
+    highp vec3 toCam = uCam - wp.xyz;
+    highp float dist = length(toCam);
+    mediump vec3 V = toCam / max(dist, 0.001);
+    mediump vec3 N = n;
+    // Approximate two-sided static cards; wind-weighted crowns keep their authored normals.
+    if (wind == 0.0 && dot(N, V) < 0.0) N = -N;
+    mediump float ndl = dot(N, uSunDir);
+    mediump float wrap = wind > 0.0 ? 0.45 : 0.0;
+    mediump float cel = smoothstep(-0.02 - wrap, 0.07 - wrap, ndl) * (0.45 + 0.3 * max(ndl, 0.0));
+    mediump float back = max(dot(-V, uSunDir), 0.0);
+    back *= back;
+    cel += back * back * 0.9 * min(wind * 2.0, 1.0);
+    mediump vec3 fill = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5) * vec3(0.92, 0.86, 1.04);
+    for (int i = 0; i < 2; ++i) {
+        highp vec3 dl = uPLPos[i].xyz - wp.xyz;
+        highp float d2 = dot(dl, dl), r2 = uPLPos[i].w * uPLPos[i].w;
+        if (d2 < r2) {
+            mediump float q = d2 / r2;
+            mediump float fall = 1.0 - q * q;
+            mediump float nl = max(dot(N, dl * inversesqrt(max(d2, 1e-6))), 0.0);
+            if (wind > 0.0) nl = nl * 0.6 + 0.4;
+            fill += uPLCol[i] * (0.7 * smoothstep(0.0, 0.15, nl) * fall * fall / max(d2, 1.0));
+        }
+    }
+    mediump float rim = 1.0 - max(dot(N, V), 0.0);
+    rim *= rim;
+    mediump vec3 tint = vCol.rgb;
+    vCol.rgb = tint * (fill * 0.31830989 + uSunCol * (rim * rim * smoothstep(-0.4, 0.3, ndl) * 0.35) + aPrm.z * 4.0);
+    vPrm = tint * uSunCol * (cel * 0.31830989);
+    if (aPrm.z > 0.995) { vCol.rgb = tint; vPrm = vec3(0.0); }
+    vA.x = dist;
+    vCol.a = pow(max(dot(-V, uSkySunDir), 0.0), 6.0);
+#endif
     // A blade is 1-3 px wide, so per-fragment lighting is detail nobody can see, paid at fill rate.
     // The sun and hemisphere terms only need the vertex normal; shadows are one fetch per vertex.
 #if FIXED_BLADE
@@ -348,6 +389,9 @@ float shadowAt(highp vec3 s) {
 #endif
     if (uShadowTaps < 1) return 1.0;  // far chunk: the haze has already faded shadows to nothing
     if (s.x <= 0.0 || s.x >= 1.0 || s.y <= 0.0 || s.y >= 1.0 || s.z >= 1.0) return 1.0;
+#ifdef FAST_CEL_CUTOUT
+    return texture(uShadow, s);  // one filtered comparison on the fill-limited presets
+#else
     if ((uDebug & 128) != 0 || uShadowTaps < 2 || Q_SHADOW_TAPS < 2) return texture(uShadow, s);
     highp float o = uShadowTexel * 0.85;
     float sum = texture(uShadow, vec3(s.xy + vec2(-o, -o), s.z))
@@ -355,6 +399,7 @@ float shadowAt(highp vec3 s) {
               + texture(uShadow, vec3(s.xy + vec2(-o,  o), s.z))
               + texture(uShadow, vec3(s.xy + vec2( o,  o), s.z));
     return sum * 0.25;
+#endif
 }
 
 // Cel lighting has no metals, so f0 is the 0.04 dielectric grey in all three channels: one scalar
@@ -434,6 +479,19 @@ void main() {
         oColor = vec4(0.0);
         return;
     }
+#ifdef FAST_CEL_CUTOUT
+    highp float dist = vA.x;
+    float sh = 1.0;
+#if Q_SHADOW_TAPS > 0 && (FIXED_DEBUG & 256) == 0
+    if (dist < uHaze.w) {
+        float fade = smoothstep(uHaze.z, uHaze.w, dist);
+        sh = smoothstep(0.35, 0.65, mix(shadowAt(vShadow), 1.0, fade));
+    }
+#endif
+    vec3 col = tex.rgb * (vCol.rgb + vPrm * sh);
+    float hz = smoothstep(uHaze.x, uHaze.y, dist);
+    col = mix(col, mix(uFogCol, uFogSunCol, vCol.a), hz);
+#else
     vec3 N = normalize(vNrm);
     float foliage = vPrm.z;
     // two-sided cloth flips its normal; foliage keeps its rounded crown normals on both sides
@@ -668,6 +726,7 @@ void main() {
         else col = mix(col, mix(uFogCol, uFogSunCol, sv), hz);
     }
 
+#endif  // FAST_CEL_CUTOUT
     // probe: skip vignette, grade, ACES and dither to read their share off the fps chip
     vec3 outc = (uDebug & 0x40000) != 0 ? sqrt(max(col, 0.0)) : finalizeColor(col);
     if (uMode == 1) {

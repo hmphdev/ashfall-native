@@ -20,6 +20,10 @@ void walk() {
     CHECK(at(0)==0 && at(35)==0 && at(39)==1 && at(35)==1 && at(30)==0);
     CHECK(at(70)==1 && at(77)==1 && at(79)==2 && at(73)==2 && at(69)==1);
     CHECK(at(220)==2 && at(0)==0); // crossing multiple tiers in one frame
+    w.balancedBudget=true;
+    auto budgetAt=[&](float d){ w.selectTreeLods(x+d,z,levels,true); return levels[0]; };
+    CHECK(budgetAt(18)==0 && budgetAt(20)==1 && budgetAt(17)==1 && budgetAt(15)==0);
+    CHECK(budgetAt(35)==1 && budgetAt(37)==2 && budgetAt(32)==2 && budgetAt(30)==1);
     w.detail=World::CHUNK_MID; CHECK(at(0)==1); w.detail=World::CHUNK_FAR; CHECK(at(0)==2);
 }
 void checkCells(const World& w, const MeshBuilder& mb, const std::vector<World::Cell>& cells, const World::TreeChoices& levels) {

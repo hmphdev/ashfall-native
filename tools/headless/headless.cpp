@@ -6,6 +6,9 @@
 // ASH_ASSETS=<dir> points at the built packs (default app/src/main/assets), ASH_SEED=<n> picks the world
 // (default 20251029), ASH_DEBUG_FLAGS=<bits> sets DebugFlags, ASH_WEATHER=1/2 forces clear / rain (or snow).
 // ASH_CACHE_DIR=<existing directory> opts into on-disk caches; unset or empty keeps cold CPU runs cold.
+// ASH_FOLIAGE_PROBE=1: after each normal shot, compare original flags (A) with original|512 (B)
+// in A/B/B/A order at the captured pose. ASH_FOLIAGE_MASKS=1024,1536 adds an A/B/B/A comparison
+// per extra decimal OR mask. Each batch warms 12 frames, then times ASH_FRAMES frames (default 10).
 //
 // ASH_SHOTS="name:x:z:yaw:pitch[:seconds];..." renders custom views; x, z are metres from the spawn point.
 // A name starting with "@<biome id>" puts the camera in the nearest stretch of that biome instead (x, z
@@ -53,6 +56,7 @@
 #include <EGL/eglext.h>
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -1243,7 +1247,9 @@ int main(int argc, char** argv) {
         q.anisotropy = (float)env("ASH_ANISO", (int)q.anisotropy);
         engine.setGraphics(q);
     }
-    if (const char* dbg = std::getenv("ASH_DEBUG_FLAGS")) engine.setDebugFlags(std::atoi(dbg));
+    const char* dbgFlags = std::getenv("ASH_DEBUG_FLAGS");
+    const int originalFlags = dbgFlags ? std::atoi(dbgFlags) : 0;
+    engine.setDebugFlags(originalFlags);
     if (const char* wx = std::getenv("ASH_WEATHER")) engine.setWeather(std::atoi(wx));  // 1 clear, 2 rain/snow
     if (const char* mood = std::getenv("ASH_MOOD")) engine.setMood("*", std::atoi(mood));  // tails: 0..3, see tail.h
     ash::AssetSource::setDirectory(std::getenv("ASH_ASSETS") ? std::getenv("ASH_ASSETS") : "app/src/main/assets");
@@ -2337,6 +2343,33 @@ int main(int argc, char** argv) {
         eglTerminate(dpy);
         return 0;
     }
+    std::vector<int> probeMasks;
+    const char* probe = std::getenv("ASH_FOLIAGE_PROBE");
+    if (probe && std::string(probe) == "1") {
+        probeMasks.push_back(ash::DBG_NO_FOLIAGE);
+        if (const char* extra = std::getenv("ASH_FOLIAGE_MASKS")) {
+            const std::string list(extra);
+            for (size_t start = 0; start < list.size();) {
+                const size_t end = std::min(list.find(',', start), list.size());
+                int mask = 0;
+                const auto parsed = std::from_chars(list.data() + start, list.data() + end, mask);
+                if (parsed.ec != std::errc{} || parsed.ptr != list.data() + end || mask < 0) {
+                    std::fprintf(stderr, "ASH_FOLIAGE_MASKS expects comma-separated nonnegative decimal integers\n");
+                    eglTerminate(dpy);
+                    return 1;
+                }
+                if (std::find(probeMasks.begin(), probeMasks.end(), mask) == probeMasks.end()) probeMasks.push_back(mask);
+                start = end + 1;
+            }
+        }
+    }
+    auto resolveAndDrain = [&] {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, msaaFbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo);
+        glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFbo);
+        glFinish();
+    };
     for (const Shot& s : shots) {
         if (only && std::string(only).find(s.name) == std::string::npos) continue;
         float bx = spawn.x, bz = spawn.z;
@@ -2370,11 +2403,7 @@ int main(int argc, char** argv) {
                 engine.face(s.yaw + .62f * std::sin(i * .043f), s.pitch + .07f * std::sin(i * .062f));
             engine.renderNow();
         }
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, msaaFbo);
-        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFbo);
-        glBlitFramebuffer(0, 0, W, H, 0, 0, W, H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
-        glBindFramebuffer(GL_READ_FRAMEBUFFER, resolveFbo);
-        glFinish();
+        resolveAndDrain();
         double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count() / frames;
         std::string path = out + "/" + s.name + ".ppm";
         if (path.find('@') != std::string::npos) path.replace(path.find('@'), 1, "");
@@ -2402,6 +2431,23 @@ int main(int argc, char** argv) {
             const std::string inf = engine.info();
             const size_t at = inf.find("scene:");
             if (at != std::string::npos) std::printf("    %s\n", inf.substr(at, inf.find('\n', at) - at).c_str());
+        }
+        for (int mask : probeMasks) {
+            for (int batch = 0; batch < 4; ++batch) {
+                const bool variant = batch == 1 || batch == 2;
+                const int flags = variant ? (originalFlags | mask) : originalFlags;
+                engine.setDebugFlags(flags);
+                for (int i = 0; i < 12; ++i) engine.renderNow();
+                resolveAndDrain();
+                const auto start = std::chrono::steady_clock::now();
+                for (int i = 0; i < frames; ++i) engine.renderNow();
+                resolveAndDrain();
+                const double total = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                std::printf("FOLIAGE_PROBE shot=%s mask=%d batch=%d case=%c flags=%d frames=%d "
+                            "batch_ms=%.3f ms_per_frame=%.3f stats=%s\n", s.name.c_str(), mask, batch + 1,
+                            variant ? 'B' : 'A', flags, frames, total, total / frames, engine.frameStats().c_str());
+            }
+            // The last A batch leaves originalFlags active for the next comparison or shot.
         }
     }
     eglTerminate(dpy);
