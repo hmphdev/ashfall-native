@@ -1,6 +1,9 @@
 package com.ashfall.game.ui
 
 import android.app.Activity
+import android.content.Intent
+import com.ashfall.game.R
+import com.ashfall.game.WoodlandWalkActivity
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -193,6 +196,13 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
         save = s.copy(x = p[0], z = p[1], yaw = p[2], clock = clock)
         saves.save(save)
     }
+
+    val visitWoodland: (() -> Unit)? = if (context.resources.getBoolean(R.bool.woodland_walk_enabled)) {
+        {
+            if (ready && !inSetup) persist()
+            context.startActivity(Intent(context, WoodlandWalkActivity::class.java))
+        }
+    } else null
 
     fun beginNewStory() {
         showTitle = false
@@ -545,6 +555,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                     menuOpen = false
                     beginNewStory()
                 },
+                woodland = visitWoodland,
                 perfReport = {
                     menuOpen = false
                     if (ready) scope.launch {
@@ -572,6 +583,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 quality = graphics.preset() ?: Quality.BALANCED,
                 sound = sound,
                 weather = weather,
+                onWoodland = visitWoodland,
                 onContinue = { showTitle = false; hintVisible = true },
                 onBegin = { showTitle = false; hintVisible = true },
                 onNewStory = { beginNewStory() },

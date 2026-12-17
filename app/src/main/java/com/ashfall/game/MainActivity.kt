@@ -59,9 +59,10 @@ class MainActivity : ComponentActivity() {
             }
             else -> SaveState.newWorld()
         }.also { saves.save(it) }
+        val newEngine = NativeEngine.seed() == 0 // Android can reclaim the game while the isolated walk is open.
         NativeEngine.setSeed(save.seed)
         NativeEngine.setWorldTime(save.clock)
-        if (save.hasPose && savedInstanceState == null) NativeEngine.restorePose(save.x, save.z, save.yaw)
+        if (save.hasPose && (savedInstanceState == null || newEngine)) NativeEngine.restorePose(save.x, save.z, save.yaw)
         surface = GameSurfaceView(this, msaaSamples = prefs.surfaceSamples)
         setContent { GameScreen(surface, prefs, keyboard, combatInput, saves, save) }
     }
@@ -70,6 +71,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         combatInput.updateFocus(hasWindowFocus())
         combatInput.updateResumed(true)
+        NativeEngine.setPaused(false)
         surface.onResume()
     }
 
@@ -77,6 +79,7 @@ class MainActivity : ComponentActivity() {
         combatInput.updateResumed(false)
         NativeEngine.setMove(0f, 0f)
         keyboard.clear()
+        NativeEngine.setPaused(true)
         surface.onPause()
         super.onPause()
     }

@@ -18,6 +18,11 @@
         android:appCategory="game"
         android:isGame="true"
         android:hardwareAccelerated="true">
+        <!-- A second native engine, not a teleport in the player’s session. This walk never opens a save. -->
+        <activity android:name=".WoodlandWalkActivity" android:exported="false"
+            android:process=":woodland" android:enabled="@bool/woodland_walk_enabled"
+            android:screenOrientation="sensorLandscape" android:resizeableActivity="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

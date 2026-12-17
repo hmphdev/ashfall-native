@@ -28,6 +28,7 @@ ASH_JNI(void, setSeed)(JNIEnv*, jclass, jint seed) { engine()->setSeed((uint32_t
 ASH_JNI(void, preload)(JNIEnv*, jclass) { engine()->preload(); }
 ASH_JNI(jint, seed)(JNIEnv*, jclass) { return (jint)engine()->seed(); }
 ASH_JNI(void, restorePose)(JNIEnv*, jclass, jfloat x, jfloat z, jfloat yaw) { engine()->restorePose(x, z, yaw); }
+ASH_JNI(void, restoreView)(JNIEnv*, jclass, jfloat x, jfloat z, jfloat yaw, jfloat pitch) { engine()->restorePose(x,z,yaw,pitch); }
 ASH_JNI(jfloatArray, pose)(JNIEnv* env, jclass) {
     float p[3];
     engine()->pose(p);
@@ -74,9 +75,9 @@ ASH_JNI(void, setQuality)(JNIEnv*, jclass, jint level) { engine()->setQuality(le
 // Every graphics option: see NativeEngine.setGraphics for the order.
 ASH_JNI(void, setGraphics)(JNIEnv* env, jclass, jintArray values) {
     const jsize n = values ? env->GetArrayLength(values) : 0;
-    if (n < 13) return;
-    jint v[13];
-    env->GetIntArrayRegion(values, 0, 13, v);
+    if (n != 14) return;
+    jint v[14];
+    env->GetIntArrayRegion(values, 0, 14, v);
     ash::Quality q;
     q.shadowSize = v[0] >= 2048 ? 2048 : 1024;
     q.shadowTaps = v[1] <= 0 ? 0 : v[1] >= 2 ? 4 : 1;
@@ -91,6 +92,7 @@ ASH_JNI(void, setGraphics)(JNIEnv* env, jclass, jintArray values) {
     q.upscaler = v[10] != 0 ? 1 : 0;
     q.dynFps = std::max(0, v[11]);
     q.dynMin = std::max(30, std::min(100, v[12])) / 100.f;
+    engine()->setForestBudgetPreset(v[13] == 1);
     engine()->setGraphics(q);
 }
 ASH_JNI(jfloat, gpuMs)(JNIEnv*, jclass) { return engine()->gpuMs(); }

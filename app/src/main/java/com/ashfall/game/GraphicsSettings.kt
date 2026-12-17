@@ -54,6 +54,7 @@ data class GraphicsSettings(
         if (upscaler == Upscaler.SGSR) 1 else 0,
         dynamicFps,
         65,  // dynamic resolution never goes below 65% of the render resolution
+        if (this == Quality.BALANCED.settings) 1 else 0, // pilot only on the exact Balanced preset
     )
 
     /** The preset these settings are, or null when they're custom. */

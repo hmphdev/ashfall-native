@@ -35,6 +35,8 @@ object NativeEngine {
     @JvmStatic external fun seed(): Int
     /** Puts the player at (x, z) facing yaw; the loading veil shows until the ground there is built. */
     @JvmStatic external fun restorePose(x: Float, z: Float, yaw: Float)
+    /** Fixed view from the woodland walk. Applies pitch on the GL thread along with the pose. */
+    @JvmStatic external fun restoreView(x: Float, z: Float, yaw: Float, pitch: Float)
     /** x, z, yaw (radians; 0 = north, increasing turns left). */
     @JvmStatic external fun pose(): FloatArray
     /** "<biome title>|<place name>|<place kind>" where you stand (the last two may be empty). */
@@ -82,7 +84,7 @@ object NativeEngine {
     @JvmStatic external fun setQuality(level: Int)
     /** Every graphics option (GraphicsSettings.toNative): shadow map size, shadow taps (0 off, 1, 4),
      *  anisotropy, normal maps, building outlines, grass metres, detail percent, FXAA, sun shafts,
-     *  render short side (0 = window), upscaler (0 bilinear, 1 SGSR), dynamic-res fps (0 off), its floor %. */
+     *  render short side (0 = window), upscaler (0 bilinear, 1 SGSR), dynamic-res fps (0 off), its floor %, exact Balanced preset flag. */
     @JvmStatic external fun setGraphics(values: IntArray)
     /** GPU milliseconds per frame from timer queries; negative when the driver has no timer. */
     @JvmStatic external fun gpuMs(): Float

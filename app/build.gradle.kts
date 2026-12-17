@@ -31,6 +31,9 @@ android {
         }
         applicationId = "com.ashfall.game$idSuffix"
         manifestPlaceholders["ashfallLabel"] = label
+        // Ship the reviewed clearing in the normal game. Keep historic A/B preview APKs on their own settings.
+        val shipWoodland = idSuffix.isEmpty()
+        resValue("bool", "woodland_walk_enabled", shipWoodland.toString())
         minSdk = 26          // GLES 3.0 + AAudio-era devices; covers every SD6xx phone
         targetSdk = 35
         versionCode = 1
@@ -44,7 +47,9 @@ android {
         }
         externalNativeBuild {
             cmake {
-                arguments += listOf("-DANDROID_STL=c++_static")
+                val woodland = if (shipWoodland) "ON" else "OFF"
+                arguments += listOf("-DANDROID_STL=c++_static", "-DASH_TRAIL_LIGHT_STUDY=$woodland",
+                    "-DASH_WOODLAND_KIT=$woodland", "-DASH_FOREST_BUDGET=$woodland")
             }
         }
     }

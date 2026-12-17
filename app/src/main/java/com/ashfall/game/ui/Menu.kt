@@ -66,6 +66,7 @@ class MenuActions(
     val ai: () -> Unit,
     val newStory: () -> Unit,
     val perfReport: () -> Unit,
+    val woodland: (() -> Unit)? = null,
 )
 
 /**
@@ -83,6 +84,10 @@ fun PauseMenu(s: MenuState, a: MenuActions) {
             GroupRow("Story", value = s.storyTitle ?: "—", note = s.journal.replace("\n", "  ·  "))
             GroupSeparator()
             GroupRow("World map", value = "Open", chevron = true, onClick = a.map)
+            a.woodland?.let { visit ->
+                GroupSeparator()
+                GroupRow("Visit woodland trail", note = "Explore without changing your story or save", chevron = true, onClick = visit)
+            }
         }
 
         SectionHeader("WORLD")

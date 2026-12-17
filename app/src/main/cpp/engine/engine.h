@@ -60,6 +60,7 @@ public:
     float combatPosture() const { return combatPostureOut_.load(); }
     int combatStatus() const { return combatStatusOut_.load(); }
     void setQuality(int level);
+    void setForestBudgetPreset(bool balanced) { forestBudgetPreset_.store(balanced); }
     // Every graphics option on its own (the app's settings screen); replaces the preset level.
     void setGraphics(const Quality& q);
     static Quality qualityFor(int level);  // a preset's settings
@@ -92,7 +93,7 @@ public:
     void setSeed(uint32_t seed);
     uint32_t seed() const { return seed_.load(); }
     // Puts the player here (x, z, yaw), e.g. loading a save or fast travel; the ground there is built first.
-    void restorePose(float x, float z, float yaw);
+    void restorePose(float x, float z, float yaw, float pitch = 2.f); // 2 = retain current pitch
     // x, z, yaw (radians; 0 faces north / -z, increasing turns left) of the player right now.
     void pose(float out[3]) const { out[0] = poseX_.load(); out[1] = poseZ_.load(); out[2] = poseYaw_.load(); }
     // "<biome title>|<structure name>|<structure kind>" for where you stand (the last two may be empty).
@@ -244,6 +245,7 @@ private:
     float lookDX_ = 0, lookDY_ = 0;
     std::atomic<bool> dialogueOpen_{false}, paused_{false};
     std::atomic<int> quality_{QUALITY_BALANCED};
+    std::atomic<bool> forestBudgetPreset_{true};
     std::mutex gfxMutex_;
     Quality gfx_;                      // setGraphics' settings, under gfxMutex_
     std::atomic<int> gfxGen_{0};       // bumped by setGraphics; 0 = none yet (use the preset level)
@@ -287,6 +289,7 @@ private:
     std::mutex poseMutex_;
     bool posePending_ = false;
     float pendingPose_[3] = {0, 0, 0};
+    float pendingPitch_ = 2.f;
 
     // simulation state (GL thread only)
     struct { float x = 0, z = 0, vx = 0, vz = 0, yaw = 0, pitch = -0.02f, bob = 0, roll = 0; } player_;

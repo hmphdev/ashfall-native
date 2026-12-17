@@ -69,6 +69,7 @@ fun TitleScreen(
     onGraphics: () -> Unit,
     onToggleSound: () -> Unit,
     onWeather: () -> Unit,
+    onWoodland: (() -> Unit)? = null,
 ) {
     var confirmNew by remember { mutableStateOf(false) }
     var entered by remember { mutableStateOf(false) }
@@ -129,6 +130,10 @@ fun TitleScreen(
                                 GhostButton("New story") { confirmNew = true }
                             }
                             else -> PrimaryButton("Begin", "Five questions, then the world", onClick = onBegin)
+                        }
+                        if (onWoodland != null) {
+                            Spacer(Modifier.height(9.dp))
+                            GhostButton("Visit woodland trail", onClick = onWoodland)
                         }
                     }
 

@@ -81,6 +81,16 @@ jobs:
       - if: github.ref == 'refs/heads/main'
         run: ./gradlew --no-daemon :app:assembleRelease
 
+      - name: Verify the woodland content and native gates in the signed APKs
+        run: |
+          set -euo pipefail
+          for apk in app/build/outputs/apk/{debug,release}/*.apk; do
+            [[ -f "$apk" ]] || continue
+            tools="$ANDROID_HOME/build-tools/35.0.0"
+            "$tools/apksigner" verify "$apk"
+            python3 tools/headless/verify_woodland_apk.py "$apk" app/src/main/assets --aapt "$tools/aapt" --application-id com.ashfall.game
+          done
+
       # Actions artifacts share a 500 MB account-wide quota, which this repo blows through in a
       # day of grass pushes. Release assets do not count against it, so branch pushes publish
       # here instead: one rolling tag per branch, clobbered on every push.

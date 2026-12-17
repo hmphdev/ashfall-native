@@ -233,6 +233,9 @@ bool Engine::loadAssets() {
         skies_.push_back(std::move(s));
     }
     assetsLoaded_ = true;
+#if defined(ASH_TRAIL_LIGHT_STUDY) && defined(ASH_WOODLAND_KIT) && defined(ASH_FOREST_BUDGET)
+    ASH_LOGI("woodland walk: floor, trail, grass, ferns, crowns, boughs, 9 kit models and tree impostors loaded; Balanced budget compiled");
+#endif
     ASH_LOGI("assets loaded in %.0f ms",
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     // No default seed here. This runs on the loader thread, so `if (!gen()) setSeed(default)` raced
@@ -270,11 +273,12 @@ void Engine::setSeed(uint32_t seed) {
     spawnPending_ = true;
 }
 
-void Engine::restorePose(float x, float z, float yaw) {
+void Engine::restorePose(float x, float z, float yaw, float pitch) {
     std::lock_guard<std::mutex> lock(poseMutex_);
     pendingPose_[0] = x;
     pendingPose_[1] = z;
     pendingPose_[2] = yaw;
+    pendingPitch_ = pitch;
     posePending_ = true;
     flags_.fetch_and(~STATE_READY);  // the veil stays up until the ground there is built
 }
@@ -362,6 +366,7 @@ void Engine::stream(bool all) {
             player_.x = pendingPose_[0];
             player_.z = pendingPose_[1];
             player_.yaw = pendingPose_[2];
+            if (std::fabs(pendingPitch_) <= 1.15f) player_.pitch = pendingPitch_;
             player_.vx = player_.vz = 0;
             posePending_ = false;
             visibleHazeEnd_ = 0.f;
@@ -404,7 +409,7 @@ void Engine::stream(bool all) {
             const float d = boxDist(cx, cz);
             if (arriving && d > kPlayableRadius) continue;
             const int64_t k = key(cx, cz);
-            const bool budget = quality_.load()==QUALITY_BALANCED && trailStudy::budgetArea(g->seed(),(cx+.5f)*kChunk,(cz+.5f)*kChunk,kChunk*.708f);
+            const bool budget = forestBudgetPreset_.load() && trailStudy::budgetArea(g->seed(),(cx+.5f)*kChunk,(cz+.5f)*kChunk,kChunk*.708f);
             auto it = chunks_.find(k);
             int lod = d < kFullLod ? World::CHUNK_FULL : d < kNearLod ? World::CHUNK_MID : World::CHUNK_FAR;
             if (it != chunks_.end()) {
@@ -749,7 +754,10 @@ void Engine::setDialogueOpen(bool open) {
     dialogueOpen_.store(open);
     if (open) { combatButtons_.store(0); combatBlock_.store(false); }
 }
-void Engine::setQuality(int level) { quality_.store(std::max(0, std::min(2, level))); }
+void Engine::setQuality(int level) {
+    const int tier=std::max(0,std::min(2,level));
+    quality_.store(tier); setForestBudgetPreset(tier==QUALITY_BALANCED);
+}
 
 void Engine::setGraphics(const Quality& q) {
     std::lock_guard<std::mutex> lock(gfxMutex_);
@@ -3100,7 +3108,7 @@ FrameParams Engine::frameParams() {
         return r;
     };
     FrameParams f;
-    f.forestBudget=quality_.load()==QUALITY_BALANCED && trailStudy::budgetArea(seed_.load(),camPos_.x,camPos_.z);
+    f.forestBudget=forestBudgetPreset_.load() && trailStudy::budgetArea(seed_.load(),camPos_.x,camPos_.z);
     float aspect = (float)width_ / height_;
     float fov = (aspect < 0.9f ? 84.f : (aspect > 1.7f ? 62.f : 70.f)) + 5.f * sprintK_;
     f.proj = perspective(fov * PI / 180.f, aspect, 0.05f, 400.f);
