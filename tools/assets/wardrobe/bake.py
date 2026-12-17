@@ -71,8 +71,14 @@ def hair(style):
         return np.array([cx+s*rx*sin(b)*sin(a),cy+s*ry*cos(b),cz+s*rz*sin(b)*cos(a)])
     def hem(a):
         return 2.15-.76*cos(a)+.09*sin(3*a+.4)
+    def undercut(a):
+        if style=='rook':
+            return 0
+        # Recess the backing from brow through temple; leave the nape intact.
+        # Stagger the backing between clumps rather than exposing a straight rim.
+        return min(1,max(0,(cos(a)+.7)*1.5))*(.39+.075*cos((8 if seed else 7)*a+.2))
     angles=np.arange(36)*TAU/36
-    loft('head_hair_crown',[[scalp(a, .018+(hem(a)-.018)*t,s) for a in angles]
+    loft('head_hair_crown',[[scalp(a, .018+(hem(a)-undercut(a)-.018)*t,s) for a in angles]
          for t,s in [(0,1),(.18,1),(.4,1),(.6,1.01),(.78,1.015),(.92,1),(1,.99),(.995,.92)]],
          lambda i,j,t,u: .82+.16*sin(t*pi)**.6, 6)
     # From the off-centre whorl: short choppy wedges for Hobb, swept curtains for Mara,
@@ -86,11 +92,35 @@ def hair(style):
         stations=[]
         for t,w,d in [(0,.008,.004),(.18,.024,.008),(.42,.031,.012),(.66,.03,.013),(.84,.022,.011),(1,.0012,.0018)]:
             th=a-sweep*(1-t)**1.4; b=.26+(end-.26)*t
-            p=scalp(th,b,1.035+.035*sin(t*pi))
-            p[1]-=t**3*({'mara':.035*side,'hobb':.008,'rook':.29*back+.09*side}[style])
-            if style=='rook':p+=t**3*back*np.array([.077,0,-.068])
+            if style=='rook':
+                p=scalp(th,b,1.035+.035*sin(t*pi))
+                p[1]-=t**3*(.29*back+.09*side)
+                p+=t**3*back*np.array([.077,0,-.068])
+            else:
+                # Carry the part sideways *through* the brow, not radially down the skull.
+                # The tips peel clear of the undercut and narrow early to open slivers of skin.
+                brow = front**2
+                th += brow*((1.12 if seed else .78)*t-.52)*t
+                b += (.10+.09*sin(2.4*k))*brow*t*t
+                p = scalp(th,b,1.035+.048*sin(t*pi))
+                flare = ((.017+.015*sin(2.7*k))*side if seed else .010*side)*t**2
+                p += np.array([sin(th),0,cos(th)])*flare
+                p[1] -= t**3*((.014 if seed else .043)*side)
+                # Arch the ginger forelock over the brow ridge; lateral wisps can hang lower.
+                floor = (1.466 if seed else 1.470)-max(0,abs(p[0])-.072)*1.75
+                if front>.25: p[1]=max(p[1],floor)
+                w *= 1-.30*max(0,(t-.6)/.4)
             stations.append((*p,w*(.9+.12*cos(k)),d,th))
         blade('head_hair_lock%02d'%k,stations)
+    if seed:
+        # High, side-parted quiff. Its end hooks out from the adjacent wedges.
+        blade('head_hair_forelock',[(-.066,1.548,.043,.012,.006,-.6),(-.051,1.560,.077,.023,.009,-.4),
+              (-.026,1.551,.098,.027,.011,-.22),(.002,1.53,.122,.024,.012,0),
+              (.026,1.51,.13,.017,.008,.22),(.046,1.493,.118,.008,.005,.36),(.062,1.478,.110,.0015,.002,.48)])
+        for sign in (-1,1):
+            blade('head_hair_wisp'+str(sign),[(sign*x,y+.006*sign,z,w,d,sign*1.35) for x,y,z,w,d in [
+                  (.095,1.513,.039,.014,.006),(.113,1.492,.05,.021,.009),(.12,1.467,.053,.016,.007),
+                  (.128,1.446,.054,.009,.005),(.137,1.437,.043,.0014,.0018)]])
     if style=='mara':
         # Pleated chignon: pinched root, twisting ribs and an inset brass keeper.
         rings=[]

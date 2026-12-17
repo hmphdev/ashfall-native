@@ -6,4 +6,4 @@ Normal builds use only the three NPZ files and NumPy. To rebake, use **private h
 
     blender -b --factory-startup --python-exit-code 1 -P tools/assets/wardrobe/bake.py
 
-The script writes one NPZ per style alongside itself, without fetching a VRM or rendering. Download those three files. Latest private bake (including Rook’s shin-bound cuffs): https://github.com/hmphdev/ashfall-house-render/actions/runs/49969120732
+The script writes one NPZ per style alongside itself, without fetching a VRM or rendering. Download those three files. Private Blender bakes: [Rook's shin-bound cuffs](https://github.com/hmphdev/ashfall-house-render/actions/runs/49969120732), [Mara and Hobb's revised fringe and side locks](https://github.com/hmphdev/ashfall-house-render/actions/runs/49971771896). The full-cast CI checks all three baked buffers against a fresh Blender 4 build before packing.

@@ -11,7 +11,7 @@ def add(out, v, G, recipe, hair_layer, hair_image):
     if not style:
         return
     palette = dict(hair=recipe['hair'], scarf=recipe.get('scarf'), coat=recipe['top'],
-                   lapel='#91955f', mantle='#4f4145', trim='#823e40', leather='#6a4638', brass='#c59b60')
+                   lapel='#91955f', mantle=recipe.get('mantle_color', '#4f4145'), trim='#823e40', leather='#6a4638', brass='#c59b60')
     # Store bind-space data once; apply the same affine map as the corresponding VRM bone.
     transforms = {}
     for space,bone in [('head','head'),('hips','hips'),('torso','spine'),

@@ -1058,6 +1058,22 @@ class Generator:
                                               head_w=pr["head_w"], body_w=pr["body_w"], part=pr["part"]))
                 tri = idx.reshape(-1, 3)
                 idx = tri[~hidden[tri].all(1)].reshape(-1)
+                if r.get('trousers'):
+                    # The stock bottoms end at the thigh. Grow the exposed leg surface
+                    # into a cloth shell tucked under that hem and inside the boot shafts.
+                    # Split at triangle boundaries, put each triangle in exactly one batch.
+                    tri = idx.reshape(-1, 3)
+                    y = pr['pos'][:, 1]
+                    cloth_face = y[tri].mean(1) < .79
+                    used, corners = np.unique(tri[cloth_face], return_inverse=True)
+                    leg_y = y[used]
+                    ease = np.clip((leg_y - .19) / .09, 0, 1) * np.clip((.77 - leg_y) / .085, 0, 1)
+                    fold = .018 + .005 * np.cos(leg_y * 41 + N[used, 0] * 1.7)
+                    shell = P[used] + N[used] * (ease * fold)[:, None]
+                    out.emit(shell, N[used], uv[used], corners.ravel(), 'anime_white', rig.white(),
+                             r['trousers'], pr['head_w'][used], True, body_w=pr['body_w'][used],
+                             part=pr['part'][used], rough=.90)
+                    idx = tri[~cloth_face].ravel()
             emit(P, N, uv, idx, img, pr["tex"], pr["head_w"], not pr["mat"].startswith(NO_OUTLINE), face,
                  body_w=pr["body_w"], part=pr["part"], fit=pr["mat"].startswith(("Tops", "Bottoms")),
                  claim=pr["mat"].startswith("Body"))
@@ -1544,7 +1560,7 @@ RECIPES = {
                 jaw=0.12, lid_plane=0.10, morph={"Fcl_ALL_Joy": 0.85}, face=dict(blush=1.0, freckles=True), tie="#3f6e8c"),
     "rook": dict(skin="#e9c2a6", eyes=("#c23b3b", "#3b0d12"), brow="#1c1a1f", hair="#503638", top="#2d2a30",
                  bottom="#3a3238", shoes="#1d1a1c", hair_back=True, height=1.0, head=0.97, blood=1.0, arm_down=74, lean=4, tilt=-7,
-                 wardrobe="rook", waist_lift=0.039, morph={"Fcl_BRW_Angry": 0.8, "Fcl_EYE_Angry": 0.6, "Fcl_MTH_Angry": 0.4},
+                 wardrobe="rook", waist_lift=0.039, trousers="#534850", mantle_color="#725649", morph={"Fcl_BRW_Angry": 0.8, "Fcl_EYE_Angry": 0.6, "Fcl_MTH_Angry": 0.4},
                  jaw=0.93, lid_plane=0.86, face=dict(scar=True, blood=1.0, seed=3)),
     "sael": dict(skin="#9b6a4e", eyes=("#f2c14e", "#a8641c"), brow="#e8e4dc", hair="#ecebe6", top="#2f5d6b",
                  bottom="#2a3340", shoes="#4a3426", iris="slit", ponytail=0.5, hair_back=False, hair_cut=0.16,
