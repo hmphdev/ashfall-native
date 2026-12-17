@@ -1,5 +1,7 @@
 # Atelier wardrobe bakes
 
+Current Mara: [feathered bangs, side pony and strand material](../../../art/reference/mara-feathered-pony/README.md).
+
 Mara and Rook fit the Twist VRM; Hobb fits Seed-san. The positions are bind-pose metres. Each named indexed component has position, smooth normal, strand/cloth UV and root/crease shade. The component prefix chooses a rigid anchor or cloth chain. The material selects vertex tint and packed roughness; no new texture layers.
 
 Normal builds use only the three NPZ files and NumPy. To rebake, use **private hmphdev Actions only** (see ../BLENDER_CI_RENDERING.md). Verify private visibility with gh before pushing; guard the job on both github.repository_owner and github.event.repository.private. On ubuntu-24.04 install the distro blender and python3-numpy. With REPO_PRIVATE=true in that guarded job, run:

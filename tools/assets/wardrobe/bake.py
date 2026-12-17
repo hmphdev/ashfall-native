@@ -63,110 +63,129 @@ def blade(name, stations, n=8, flow=1):
     loft(name,rings,lambda i,j,t,u:.76+.22*sin(pi*t)**.55+.03*sin(TAU*u),flow)
 
 
-def mara_wisps():
-    """Sparse elliptical ribbons. Keep the body broadside to the portrait even
-    where the cowlick hooks horizontally. Width falls away before the last bend."""
-    def strand(label, controls, width, sections=13):
+def mara_hair():
+    """Close swept scalp, a brow-length feather cut, and a high lateral waterfall.
+    Each closed lock uses U around its section, V continuously root to tip.
+    Modelled in Twist bind metres: top of the upper lash is y=1.465."""
+    def scalp(a,b,relief=0):
+        return np.array([(.109+relief)*sin(b)*sin(a),1.482+(.129+relief)*cos(b),
+                         -.026+(.119+relief)*sin(b)*cos(a)])
+
+    def arc(ctrl,t):
+        pts=np.asarray(ctrl,float)
+        while len(pts)>1:
+            pts=pts[:-1]*(1-t)+pts[1:]*t
+        return pts[0]
+
+    def ribbon(label,center,width,depth,aim,rows=17,n=10):
+        # Longitudinal frame: the broad side follows the skull normal on bangs,
+        # or faces the portrait on falling lengths. No flipped width axes at bends.
         rings=[]
-        for t in np.linspace(0,1,sections):
-            points=np.asarray(controls,float)
-            while len(points)>2:  # de Casteljau; last pair gives the tangent too
-                points=(1-t)*points[:-1]+t*points[1:]
-            tangent=points[1]-points[0]; tangent/=np.linalg.norm(tangent)
-            across=np.cross(tangent,[0,0,1]); across/=np.linalg.norm(across)
-            deep=np.cross(tangent,across)
-            p=(1-t)*points[0]+t*points[1]
-            w=width*np.interp(t,[0,.22,.45,.68,.85,1],[.48,.94,1,.78,.41,.055])
-            rings.append([p+w*(cos(a)*across+.45*sin(a)*deep) for a in np.arange(7)*TAU/7])
-        loft('head_hair_wisp_'+label,rings,lambda i,j,t,u:.83+.15*sin(pi*t)**.55)
+        for t in np.linspace(0,1,rows):
+            c=center(t); tangent=center(min(1,t+.001))-center(max(0,t-.001))
+            tangent/=np.linalg.norm(tangent)
+            side=np.cross(tangent,aim(t)); side/=np.linalg.norm(side)
+            outward=np.cross(side,tangent)
+            rings.append([c+width(t)*cos(q)*side+depth(t)*sin(q)*outward
+                          for q in np.arange(n)*TAU/n])
+        loft('head_hair_'+label,rings,lambda i,j,t,u:.88+.10*sin(pi*t)**.6)
 
-    # The reference's single bent sprout: buried gather, an arch, then a
-    # shallow upswept flick. No parallel antenna or upright spike.
-    strand('crown',[(.012,1.610,-.031),(.038,1.652,-.037),(.014,1.670,-.025),
-                    (-.035,1.618,-.018),(-.061,1.651,-.012)],.0068,16)
-    # Off the cheek ribbons, not the eyes. Shorter on the pony side.
-    strand('temple_L',[(-.099,1.506,.064),(-.129,1.482,.071),(-.137,1.414,.065),
-                       (-.122,1.380,.062),(-.111,1.374,.060)],.0045)
-    strand('temple_R',[(.103,1.491,.060),(.124,1.468,.074),(.132,1.415,.066),
-                       (.117,1.396,.058)],.0039)
-    # Split the outer tips of the high pony along its fall, never radially.
-    strand('pony_outer',[(.135,1.380,-.128),(.151,1.344,-.135),(.142,1.313,-.115),
-                         (.171,1.285,-.104),(.187,1.290,-.103)],.0072)
-    strand('pony_inner',[(.115,1.342,-.129),(.124,1.319,-.124),(.113,1.281,-.090),
-                         (.145,1.253,-.087)],.0065)
-    # Fine paired ends on the covered half, to either side of the lid, with
-    # roots threaded into the curtain. Nothing extends over the open eye.
-    strand('fringe_outer',[(-.074,1.496,.071),(-.085,1.473,.068),(-.085,1.443,.065),
-                           (-.073,1.431,.064)],.0046)
-    strand('fringe_inner',[(-.045,1.482,.091),(-.044,1.461,.096),(-.025,1.447,.097),
-                           (-.026,1.437,.093)],.0035)
+    def backed(a):
+        # High under the brows, low on the nape. No second hanging bob underneath.
+        return 2.08-.71*cos(a)-.10*sin(2*a)
+    angles=np.arange(42)*TAU/42
+    loft('head_hair_crown',[[scalp(a,.018+(backed(a)-.018)*t,r) for a in angles]
+         for t,r in [(0,0),(.12,.001),(.26,.001),(.39,.002),(.51,.002),(.64,.002),
+                     (.76,.002),(.88,.001),(.97,0),(1,-.001),(1,-.005)]],
+         lambda i,j,t,u:.9+.08*sin(t*pi)**.6)
 
+    # A part slightly to the right of centre. Angular layout is denser on the
+    # far side; paired lengths interleave along an uneven *common* edge. Keep
+    # the body shallow (not leaves) and round its cut before tapering the tips.
+    ends=[-1.19,-1.05,-.94,-.78,-.68,-.54,-.41,-.30,-.16,-.05,.08,.22,.37,.51,.70,.91,1.12,1.28]
+    # Nearly one contour across each brow, with only three fine ends below it.
+    # Bind-space metres. The heavier left side brushes the upper lashes.
+    ys=[1.451,1.459,1.463,1.465,1.464,1.465,1.461,1.464,1.461,1.465,
+        1.469,1.474,1.476,1.478,1.476,1.473,1.466,1.452]
+    for k,(end,y) in enumerate(zip(ends,ys)):
+        start=.47+.59*(end-.47)
+        tip=np.arccos((y-1.482)/.132)
+        def ang(t):
+            # Feather in small groups instead of separating every neighbouring tip.
+            curl=.035 if k in (5,6,7,14,15) else -.025
+            return start+(end-start)*t+(.10 if end<.5 else -.05)*sin(pi*t)+curl*t**4
+        def bang(t):
+            b=.20+(tip-.20)*t
+            return scalp(ang(t),b,.003+.0018*cos(2.1*k)*sin(pi*t))
+        def normal(t):
+            a=ang(t); b=.20+(tip-.20)*t
+            return np.array([sin(a)*sin(b),cos(b),cos(a)*sin(b)])
+        # Keep the terminal sections shingled nearly to the edge; on the outer
+        # forehead they also cover the wedge-shaped holes beside the temples.
+        broad=.0115+.0015*cos(k*2.2)+.004*abs(end)**2
+        fine=k in (1,6,11)
+        def bw(t):
+            return broad*np.interp(t,[0,.19,.46,.73,.88,.95,1],
+                                   [.13,.50,.93,1,.95,.74,.10] if fine else
+                                   [.13,.50,.93,1,.99,.96,.68])
+        # Thin the turned edge independently of its width: a soft broad hem,
+        # not a thick blunt cap. The small sidewise slope joins adjacent cuts.
+        ribbon('bang%02d'%k,bang,bw,lambda t:(.001+.20*bw(t))*(1-.88*t**8),normal)
 
-def mara_fringe():
-    mara_wisps()
-    # One turned-under curtain, not a comb of overlapping cones. Its lower edge
-    # follows the lids in a shallow S and drops again beside the open temple.
-    def curtain(u,t):
-        end=-1.19+2.48*u
-        theta=end*(.63+.37*t)+.17*(1-t)-.19*sin(pi*t)+.053*sin(2*pi*t+.8*u)*t
-        edge=(1.454-.012*exp(-((u-.40)/.13)**2)+.020*exp(-((u-.73)/.20)**2)
-              -.028*exp(-((u-.99)/.09)**2)+.0028*sin(8*pi*u+.8))
-        b=.44+(np.arccos((edge-1.485)/.130)-.44)*t
-        # Soft grouping in the volume and normals rather than a slit at each lock.
-        ridge=(.0028*cos(11*pi*u+.6)+.0012*cos(17*pi*u))*sin(pi*t*.89)**.65
-        return np.array([(.113+ridge)*sin(b)*sin(theta),1.485+.130*cos(b),
-                         -.026+(.124+ridge)*sin(b)*cos(theta)]),theta
-    us=np.linspace(0,1,47); rings=[]
-    for t in np.linspace(0,1,13):
-        outer=[]; inner=[]
-        for u in us:
-            p,a=curtain(u,t); outer.append(p)
-            inner.append(p-np.array([.004*sin(a),-.001,.004*cos(a)]))
-        rings.append(outer+inner[::-1])
-    loft('head_hair_curtain',rings,lambda i,j,t,u:.94+.045*sin(pi*t)**.6,4)
-    # Pairs of pencil-fine tips peel off the shared mass. Give each a different
-    # crossing and curl; the three temple wisps fill the high corner, not the eye.
-    for k,(end,sweep,drop,width) in enumerate([(.09,.09,.011,.007),(.28,.12,.012,.008),
-            (.39,.07,.009,.005),(.50,-.10,.014,.007),(.63,-.14,.008,.006),
-            (.74,-.09,.006,.005),(.84,-.14,.007,.006),(.94,-.11,.016,.005)]):
-        rows=[]
-        for t in np.linspace(0,1,11):
-            u=end+sweep*(1-t)-.032*sin(2*pi*t+.4*k)*sin(pi*t)
-            p,a=curtain(u,.36+.64*t)
-            h=t*t*(3-2*t); p+=np.array([sin(a)*.001*h,-drop*t**2,cos(a)*.002*h])
-            w=width*(.40+.60*sin(pi*t)**.8)*(1-.93*t**2)
-            rows.append((*p,w,.52*w,a+.15*t))
-        blade('head_hair_lock%02d'%(30+k),rows)
-    # Nested cheek ribbons: wrap the ear, then kick a thin tip back towards the chin.
-    for s in (-1,1):
-        for k in (0,1):
-            rows=[]
-            for t in np.linspace(0,1,11):
-                bow=sin(pi*t)
-                x=s*(.062+.027*t+.028*bow+.012*k)
-                y=1.569-(.21+.045*k+.012*s)*t
-                z=.062-.037*k+.013*bow+.011*t
-                width=(.018+.004*k)*(.22+.85*sin(pi*t)**.7)*(1-.8*t**4)
-                rows.append((x,y,z,width,.50*width,s*(.65+.34*bow)))
-            blade('head_hair_lock%02d'%(40+(s+1)+k),rows)
-    # High side pony behind the open temple; the tie is narrow and the fall
-    # splits at shoulder height. Keep it head-rigid like the former chignon.
-    for k in range(4):
-        a=k*TAU/4; rows=[]
-        for t in np.linspace(0,1,12):
-            bow=sin(pi*t)
-            x=.068+.080*t+.039*sin(1.5*pi*t)+.014*cos(a)*bow+.038*t**4
-            y=1.558-(.275+.014*sin(a+.6))*t+.026*sin(2*pi*t)*(1-t)
-            z=-.088-.061*bow-.016*t+.018*sin(a)*bow
-            w=(.014+.024*sin(pi*t)**.65)*(1-.93*t**4)
-            rows.append((x,y,z,w,.68*w,a+.46*t))
-        blade('head_hair_lock%02d'%(44+k),rows)
-    # Honey brass keeper seats at the gather, not above the visible crown.
-    loft('head_brass_keeper',[oval(.077,y,-.098,r,r*.82,12) for y,r in
-         [(1.537,.022),(1.539,.027),(1.551,.025),(1.553,.021)]])
+    # Scalp grooves fan *towards* the keeper; leave the lower back of the head
+    # smooth. These are shallow ridges, not a second row of dangling ends.
+    for k in range(5):
+        def gathered(t):
+            a=(2.68+.23*k)*(1-t)+1.98*t; b=(2.47-.29*k)*(1-t)+.85*t-.14*sin(pi*t)
+            return scalp(a,b,.0015+.003*sin(t*pi))
+        ribbon('gather%02d'%k,gathered,lambda t:.013*(.18+.82*sin(t*pi)**.65),
+               lambda t:.001+.002*sin(pi*t),lambda t:gathered(t)-[0,1.482,-.026],rows=13,n=8)
+
+    # One small soft kink above the part; flattening out as it descends.
+    cow=[(.013,1.604,-.029),(.038,1.638,-.036),(.012,1.654,-.027),
+         (-.023,1.624,-.017),(-.047,1.637,-.018)]
+    ribbon('wisp_crown',lambda t:arc(cow,t),lambda t:.0055*(.32+.68*sin(pi*t)**.7)*(1-.87*t**3),
+           lambda t:.0018*(1-.87*t**3),lambda t:[0,0,1],rows=15,n=8)
+
+    # Cheek strands run down alongside the ear, not in front of the iris.
+    # Alternate fore/aft placement so the three lengths don't form a jaw cuff.
+    for side in (-1,1):
+        for j,(length,w,z) in enumerate([(.239,.0115,.060),(.282,.009,.047),(.215,.008,.030)]):
+            ctrl=[(side*(.059+.009*j),1.571,z-.014),(side*(.10+.011*j),1.529,z+.012),
+                  (side*(.111+.010*j),1.423,z+.006),(side*(.110+.012*j),1.571-length+.037,z-.003),
+                  (side*(.091+.013*j),1.571-length,z+.007)]
+            ribbon('temple%02d'%((side+1)//2*3+j),lambda t:arc(ctrl,t),
+                   lambda t:w*np.interp(t,[0,.16,.46,.72,.9,1],[.36,.86,1,.78,.48,.045]),
+                   lambda t:.0038*(.28+.72*sin(pi*t)**.6)*(1-.82*t**3),
+                   lambda t:[.72*side,0,.83],rows=16,n=8)
+
+    # Pony starts OUTSIDE the skull, like the reference's tied bunch. The
+    # short gathering neck and brass ferrule run laterally, along the same axis.
+    def neckring(x,y,z,ry,rz):
+        return [(x,y+ry*cos(q),z+rz*sin(q)) for q in np.arange(18)*TAU/18]
+    loft('head_hair_gather05',[neckring(*q) for q in [(.062,1.55,-.078,.027,.035),
+         (.082,1.558,-.079,.03,.029),(.103,1.565,-.075,.022,.025),(.128,1.565,-.070,.017,.022)]])
+    loft('head_brass_keeper',[neckring(*q) for q in [(.103,1.563,-.075,.022,.026),
+         (.105,1.564,-.074,.025,.028),(.117,1.565,-.072,.023,.026),(.121,1.565,-.071,.019,.023)]])
+
+    # A single narrow drop divided into five flowing sections. Grouped at the
+    # root and along the stem, they separate only as the ends turn outwards.
+    for j,(xend,yend,zoff,w) in enumerate([(.226,1.193,-.020,.021),(.209,1.167,.002,.019),
+                (.246,1.212,-.005,.020),(.194,1.145,.014,.016),(.224,1.164,.028,.015)]):
+        drift=(j-2)*.006
+        ctrl=[(.116,1.564,-.071+zoff*.45),(.150+drift,1.594,-.062+zoff),
+              (.169+drift,1.516,-.057+zoff),(.163+drift,1.386,-.061+zoff),
+              (.153+drift,1.250,-.050+zoff),(xend-.030,yend-.004,-.041+zoff),
+              (xend,yend,-.046+zoff)]
+        def pw(t):
+            return w*np.interp(t,[0,.11,.28,.54,.76,.90,1],[.48,.88,1,.94,.82,.48,.045])
+        ribbon('pony%02d'%j,lambda t:arc(ctrl,t),pw,lambda t:.62*pw(t),
+               lambda t:[.09*(j-2)+.12*sin(pi*t),0,1],rows=21)
 
 
 def hair(style):
+    if style=='mara':
+        return mara_hair()
     seed = style=='hobb'
     cx,cy,cz=0,1.455 if seed else 1.485,.004 if seed else -.026
     rx,ry,rz=(.113,.13,.122) if seed else (.11,.131,.119)
@@ -189,8 +208,6 @@ def hair(style):
     count={'hobb':16,'mara':14,'rook':15}[style]
     for k in range(count):
         a=(k+.17)*TAU/count; front=max(0,cos(a)); side=abs(sin(a)); back=max(0,-cos(a))
-        if style=='mara' and cos(a)>-.25:
-            continue  # the hand-parted fringe and cheek ribbons replace these radial bangs
         sweep={'hobb':.46+.17*sin(k*2),'mara':.85,'rook':.70}[style]
         end=hem(a)+.08+.16*sin(3.7*k)
         if style=='rook':end+=.19*front*sin(a)
@@ -226,8 +243,6 @@ def hair(style):
             blade('head_hair_wisp'+str(sign),[(sign*x,y+.006*sign,z,w,d,sign*1.35) for x,y,z,w,d in [
                   (.095,1.513,.039,.014,.006),(.113,1.492,.05,.021,.009),(.12,1.467,.053,.016,.007),
                   (.128,1.446,.054,.009,.005),(.137,1.437,.043,.0014,.0018)]])
-    if style=='mara':
-        mara_fringe()
     if style=='rook':
         # Gather the rear sections into a tapered, off-centre fall.
         blade('head_hair_fall',[(.02,1.459,-.13,.029,.025,0),(.034,1.415,-.156,.041,.028,-.22),

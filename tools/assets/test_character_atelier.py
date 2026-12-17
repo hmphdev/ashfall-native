@@ -78,13 +78,41 @@ class AtelierTests(unittest.TestCase):
         np.testing.assert_array_equal(a[128:], b[128:])
         np.testing.assert_array_equal(b, packed(strands.paint(iris)))
         t = np.array([[0., 0.], [.5, .5], [1., 1.]])
-        for part in ['crown', 'curtain', 'lock30', 'lock40', 'lock44', 'wisp0']:
+        for part in ['crown', 'bang00', 'bang17', 'temple05', 'pony04', 'gather05', 'wisp_crown']:
             v = strands.strand_uv(part,t)[:, 1]
             self.assertTrue((np.diff(v) > 0).all())
             self.assertTrue(v.min() > 0 and v.max() < strands.BAND_END-.02)
         # Directional fibres, not pixel grain: more change across than along.
         green = b[20:92, :, 1].astype(float)
         self.assertGreater(np.abs(np.diff(green,axis=1)).mean(), 1.5*np.abs(np.diff(green,axis=0)).mean())
+
+    def test_copper_lock_material_and_cut(self):
+        from wardrobe import strand_paint as s
+        from common import Layer
+        layer = Layer('test', np.ones((512,512,3)), np.ones((512,512)))
+        s.apply_surface(layer)
+        self.assertGreater(layer.normal[:96,:,0].std(), .04)
+        self.assertLess(layer.alpha[:96].min(), .80)
+        self.assertTrue(np.all(layer.normal[128:]==0) and np.all(layer.alpha[128:]==1))
+        with np.load(Path(__file__).with_name('wardrobe')/'mara.npz') as bake:
+            pieces = {key[10:-2]:bake[key] for key in bake if key.startswith('head_hair_') and key.endswith('_v')}
+            for prefix,n in [('bang',18),('temple',6),('pony',5)]:
+                self.assertEqual(sum(d.startswith(prefix) for d in pieces), n)
+            bangs = np.concatenate([p for d,p in pieces.items() if d.startswith('bang')])
+            # At the left eye the feather edge may graze the upper lash; the
+            # other iris should stay open. Compare the actual two orbital bands.
+            left = bangs[(bangs[:,0]<-.018)&(bangs[:,0]>-.058),1].min()
+            right = bangs[(bangs[:,0]>.018)&(bangs[:,0]<.058),1].min()
+            self.assertGreater(left, 1.456); self.assertGreater(right, 1.469)
+            self.assertGreater(right-left, .007)
+            for d,p in pieces.items():
+                uv = p[:,6:8]; self.assertEqual(uv[:,1].min(), 0); self.assertEqual(uv[:,1].max(), 1)
+                mapped = s.strand_uv(d,uv); self.assertTrue(np.all((mapped[:,1]>0)&(mapped[:,1]<s.BAND_END)))
+                tint, rough, ink = s.lock_material(d,uv)
+                self.assertEqual(tint.shape, (len(p),3)); self.assertTrue(0<=ink<1 and 0<rough<1)
+                if d.startswith('pony'):
+                    self.assertLess(p[:,1].min(), 1.22)
+                    self.assertGreater(p[uv[:,1]>.9,0].mean(), .17)
 
     def test_baked_mesh_layout(self):
         for name in ('mara', 'hobb', 'rook'):

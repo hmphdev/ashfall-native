@@ -1,7 +1,7 @@
 name: Native Mara portrait study
 on:
   push:
-    branches: [private/mara-portrait-study, private/mara-strand-study]
+    branches: [private/mara-portrait-study, private/mara-strand-study, private/mara-lock-study]
 permissions:
   contents: write
 jobs:
@@ -33,6 +33,7 @@ jobs:
           a=app/src/main/assets
           base=character-pack-49971940270
           if [[ $GITHUB_REF_NAME == private/mara-strand-study ]]; then base=portrait-49975954590-1; fi
+          if [[ $GITHUB_REF_NAME == private/mara-lock-study ]]; then base=portrait-49977355277-1; fi
           gh release download "$base" -p '*.pak' -p rig.json -D "$a" --clobber
           cache=tools/assets/.cache/vrm; mkdir -p "$cache"
           url=https://raw.githubusercontent.com/vrm-c/vrm-specification/94e82dd346fa6cf0337c4421728640e5252dd38e/samples/VRM1_Constraint_Twist_Sample/vrm/VRM1_Constraint_Twist_Sample.vrm

@@ -110,7 +110,7 @@ def render(chars, out, W, H, cam_eye, cam_tgt, fov=30, spacing=0.75, top='#3b355
             vao.render()
             # inverted-hull ink outline
             if it['outline']:
-                prog['uMode'].value = 1; prog['uOutline'].value = 0.0011
+                prog['uMode'].value = 1; prog['uOutline'].value = 0.0011 * float(it['outline'])
                 ctx.enable(moderngl.CULL_FACE); ctx.front_face = 'ccw'; ctx.cull_face = 'back'
                 ctx.front_face = 'cw'
                 vao.render()

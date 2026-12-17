@@ -55,14 +55,14 @@ def add(out, v, G, recipe, hair_layer, hair_image):
             # Both stock hair maps have a longitudinal sheen. Avoid the near-black tips
             # of Seed's UV islands. Accessories take their material and AO from vertices.
             hair = material == 'hair'
+            rough, ink = roughness[material], 1.
             if hair and recipe.get('strand_atlas'):
+                tint, rough, ink = strand_paint.lock_material(detail, UV)
+                C = np.clip(C * tint, 0, 1)
                 UV = strand_paint.strand_uv(detail, UV)
             else:
                 UV[:,1] = .09 + t*(.48 if style=='hobb' else .81)
-            # Fine silhouette sections are already thin enough: a second black
-            # hull would turn them into wires. Keep ink on the big masses.
-            ink = not (hair and detail.startswith('wisp') and recipe.get('strand_atlas'))
-            groups.setdefault((head, hair, roughness[material], ink), []).append((P,N,UV,file[name+'_i'],C,part))
+            groups.setdefault((head, hair, rough, ink), []).append((P,N,UV,file[name+'_i'],C,part))
     for (head,hair,rough,ink),pieces in groups.items():
         positions,normals,uvs,indices,colors,parts = zip(*pieces)
         starts=np.cumsum([0]+[len(p) for p in positions[:-1]])

@@ -600,7 +600,7 @@ class _Out:
                 part = np.linalg.norm(P[:, None] - self.pivots[None], axis=2).argmin(1)
         part = np.broadcast_to(np.asarray(part, np.uint8), (len(P),)).copy()
         self.mesh.add(P, N, UV, I, lname, color=col, rough=rough, wind=np.clip(head_w, 0, 1),
-                      metal=np.clip(body_w, 0, 1), outline=1.0 if outline else 0.0)
+                      metal=np.clip(body_w, 0, 1), outline=float(outline))
         self.vpart.append(part)
         self.items.append(dict(P=P, N=N, UV=UV, I=I, img=img if preview is None else preview,
                                C=col if preview is None else np.ones_like(col), outline=outline, face=face,
@@ -1312,6 +1312,8 @@ class Generator:
         if r.get("wardrobe"):
             strand_layer = (f'{name}_t8', T[8]) if r.get('strand_atlas') else ('anime_t15', tint(im[15], '#ffffff'))
             wardrobe.add(out, v, G, r, *strand_layer)
+            if r.get('strand_atlas'):
+                wardrobe.strand_paint.apply_surface(out.layers[strand_layer[0]])
         garments(out, v, G, r, head_c)
         import catfolk  # here, not at the top: catfolk builds on this module
         catfolk.add(out, r, head_c, ("anime_t15", tint(im[15], "#ffffff")), ("anime_t15", "anime_t5"))
@@ -1652,7 +1654,7 @@ class SeedGenerator:
 
 
 RECIPES = {
-    "mara": dict(face_study='copper', portrait_planes=True, strand_atlas=True, skin="#ffdebf", eyes=("#99345c", "#de7385"), brow="#a26c55", hair="#f4bc94", top="#46573e",
+    "mara": dict(face_study='copper', portrait_planes=True, strand_atlas=True, skin="#ffdebf", eyes=("#99345c", "#de7385"), brow="#a26c55", hair="#e4ae84", top="#46573e",
                  bottom="#5a4636", shoes="#3a2c22", wardrobe="mara", waist_lift=0.022,
                  skirt=(0.06, 0.30, "#6b5640"), scarf="#a8492e", height=1.0, head=0.95, arm_down=63, elbow=28, tilt=1.0, turn=-2.5, head_roll=3.5,
                  bust=(1.0, 0.5),

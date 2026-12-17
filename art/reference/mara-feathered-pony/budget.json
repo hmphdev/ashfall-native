@@ -1,0 +1,17 @@
+{
+  "triangles": {
+    "mara": [
+      33366,
+      11610,
+      3414
+    ]
+  },
+  "pack_bytes": {
+    "textures.pak": 109764742,
+    "meshes.pak": 53824765
+  },
+  "baseline_bytes": {
+    "textures.pak": 109764742,
+    "meshes.pak": 53631117
+  }
+}
