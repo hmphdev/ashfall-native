@@ -1,0 +1,51 @@
+"""Fast geometry/texture contract checks. No VRM download, OpenGL or bpy required."""
+from pathlib import Path
+import unittest
+
+import numpy as np
+
+import anime
+import rig
+
+
+class AtelierTests(unittest.TestCase):
+    def test_proportions_anchor_feet_and_head(self):
+        out = anime._Out('proportion-test')
+        out.pivots = np.zeros((len(rig.PARTS), 3))
+        out.pivots[rig.PART['hips'], 1] = .85
+        out.pivots[rig.PART['upperarm_L'], 1] = 1.27
+        y = np.array([0, .4, .85, 1., 1.27, 1.6])
+        p = np.column_stack([0*y, y, 0*y]); n = np.tile([.6, .8, 0.], (len(y), 1))
+        out.leg_line(p, 0., .039, n)
+        np.testing.assert_allclose(p[[0, 2, 4, 5], 1], [0., .889, 1.27, 1.6])
+        self.assertTrue((np.diff(p[:, 1]) > 0).all())
+        np.testing.assert_allclose(np.linalg.norm(n, axis=1), 1.)
+
+    def test_strand_uv_and_part_contract(self):
+        y = np.linspace(1.45, 1.12, 14)
+        path = np.column_stack([.04*(y-y[0]), y, np.full_like(y, -.15)])
+        labels = np.repeat([20, 21, 22], [5, 5, 4])
+        p, n, uv, ix, part = anime.swept_tail(path, .045, labels)
+        self.assertEqual(ix.size % 3, 0)
+        self.assertGreaterEqual(ix.min(), 0); self.assertLess(ix.max(), len(p))
+        self.assertEqual(len(part), len(p)); self.assertEqual(set(part), set(labels))
+        np.testing.assert_allclose(np.linalg.norm(n, axis=1), 1.)
+        self.assertTrue(np.isfinite(uv).all())
+        self.assertGreater(uv[:, 1].max() - uv[:, 1].min(), .7)
+
+    def test_baked_mesh_layout(self):
+        for name in ('mara', 'hobb', 'rook'):
+            with self.subTest(name=name), np.load(Path(__file__).with_name('wardrobe') / (name+'.npz')) as data:
+                for key in data:
+                    if not key.endswith('_v'):
+                        continue
+                    v, i = data[key], data[key[:-2]+'_i']
+                    self.assertEqual(v.shape[1], 9)  # xyz, normal, uv, baked AO
+                    self.assertEqual(i.size % 3, 0); self.assertLess(i.max(), len(v))
+                    self.assertTrue(np.isfinite(v).all())
+                    np.testing.assert_allclose(np.linalg.norm(v[:, 3:6], axis=1), 1., atol=1e-5)
+                    self.assertTrue((v[:, 8] > 0).all())
+
+
+if __name__ == '__main__':
+    unittest.main()
