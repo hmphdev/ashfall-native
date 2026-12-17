@@ -2,6 +2,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -52,7 +53,8 @@ bool capture(Renderer& renderer, FrameParams& frame, const std::string& path,
 
 int main(int argc, char** argv) {
     if (argc != 5) return fail("usage: birch_preview <stock assets> <pack directory> <pack stem> <out directory>");
-    const std::string stem = argv[3], out = argv[4];
+    const bool orbit = std::string(argv[3]) == "meshes_turntable";
+    const std::string stem = orbit ? "meshes" : argv[3], out = argv[4];
     TexturePak textures;
     MeshPak pack;
     std::vector<SkyData> sky(1);
@@ -156,6 +158,15 @@ int main(int argc, char** argv) {
             pose.head = pose.body = pose.breath = Mat4::identity();
             frame.people = {pose}; // LOD0, baked pose; no time-dependent rig/cloth motion
             std::string prefix = out + "/native-" + name;
+            if (orbit) {
+                for (int step = 0; ok && step < 8; ++step) {
+                    const float angle = step * PI * .25f;
+                    ok = capture(renderer, frame, prefix+"-"+std::to_string(step*45)+".ppm",
+                                 {3.45f*std::sin(angle), .91f, 3.45f*std::cos(angle)}, {0,.82f,0}, 31.f);
+                }
+                if (!ok) break;
+                continue;
+            }
             ok = capture(renderer, frame, prefix+"-front.ppm", {0,.91f,3.45f}, {0,.82f,0}, 31.f)
               && capture(renderer, frame, prefix+"-back.ppm", {-1.95f,1.06f,-2.85f}, {0,.82f,0}, 31.f)
               && capture(renderer, frame, prefix+"-face.ppm", {0,1.48f,.85f}, {0,1.44f,0}, 30.f);

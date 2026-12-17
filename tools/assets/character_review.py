@@ -69,15 +69,37 @@ def compare(before, after, out):
     sheet([('baseline', before)], 'native', 1920, out / 'baseline-native.jpg')
 
 
+def turntable(before, after, out):
+    """Eight locked native camera angles; matched revisions share each column."""
+    cell, height = 480, 560
+    img = Image.new('RGB', (8*cell, 6*height), '#191b21')
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.truetype('DejaVuSans.ttf', 24)
+    for actor, name in enumerate(CAST):
+        for rev, (label, directory) in enumerate([('Before', before), ('After', after)]):
+            for col, angle in enumerate(range(0, 360, 45)):
+                with Image.open(directory / f'native-{name}-{angle}.ppm') as im:
+                    if im.size != (1600, 1000):
+                        raise ValueError(f'Invalid native orbit capture: {im.size}')
+                    tile = im.crop((370, 0, 1230, 1000)).resize((440, 512), Image.Resampling.LANCZOS)
+                x, y = col*cell, (actor*2+rev)*height
+                img.paste(tile, (x+20, y+42))
+                draw.text((x+20, y+7), f'{name.title()}  /  {label}  /  {angle}°', font=font, fill='white')
+    img.save(out, quality=95)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest='mode', required=True)
     modes.add_parser('verify').add_argument('dir', type=Path)
-    comp = modes.add_parser('compare')
-    for key in ('before', 'after', 'out'):
-        comp.add_argument(key, type=Path)
+    for mode in ('compare', 'turntable'):
+        comp = modes.add_parser(mode)
+        for key in ('before', 'after', 'out'):
+            comp.add_argument(key, type=Path)
     args = parser.parse_args()
     if args.mode == 'verify':
         verify(args.dir)
+    elif args.mode == 'turntable':
+        turntable(args.before, args.after, args.out)
     else:
         compare(args.before, args.after, args.out)
