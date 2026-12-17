@@ -14,8 +14,16 @@ target_compile_options(headless PRIVATE -O2 -Wall -Wextra -Wno-unused-parameter 
 # ASH_WORLDTEST builds the world selftest (worldgen.cpp worldSelftest) in; the app leaves it out.
 target_compile_definitions(headless PRIVATE ASH_WORLDTEST)
 target_link_directories(headless PRIVATE ${GL_LIB_DIR})
-target_link_libraries(headless PRIVATE EGL GLESv2)
-set_target_properties(headless PROPERTIES BUILD_RPATH "${GL_LIB_DIR}")
+if(ANDROID)
+    # Same NDK platform libraries as the app; the executable reads unpacked assets and
+    # renders to an EGL pbuffer on the vendor GPU (no Activity or surface compositor).
+    target_link_libraries(headless PRIVATE EGL GLESv3 android log aaudio)
+    target_compile_options(headless PRIVATE -fno-exceptions -fno-rtti)
+    target_link_options(headless PRIVATE -Wl,-z,max-page-size=16384)
+else()
+    target_link_libraries(headless PRIVATE EGL GLESv2)
+    set_target_properties(headless PROPERTIES BUILD_RPATH "${GL_LIB_DIR}")
+endif()
 
 add_executable(birch_preview EXCLUDE_FROM_ALL birch_preview.cpp ${ENGINE_SRC})
 target_include_directories(birch_preview PRIVATE ${ENGINE_DIR})
