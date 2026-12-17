@@ -53,6 +53,16 @@ def sheet(inputs, kind, width, out):
 def compare(before, after, out):
     for root in (before, after):
         verify(root)
+    # A valid-looking actor is not enough: stale packs can render matching A/B
+    # tiles. Compare subject pixels and a fixed patch of unobstructed backdrop.
+    for name in CAST:
+        for view in VIEWS:
+            with Image.open(path(before, 'native', name, view)) as a, Image.open(path(after, 'native', name, view)) as b:
+                diff = ImageChops.difference(a.convert('RGB'), b.convert('RGB'))
+                if max(ImageStat.Stat(diff.crop((0, 0, 200, 100))).mean) > 1.0:
+                    raise ValueError(f'Native backdrop or camera changed: {name}/{view}')
+                if max(ImageStat.Stat(diff.crop((540, 120, 1060, 870))).mean) < 1.0:
+                    raise ValueError(f'Native actor is unchanged: {name}/{view}')
     out.mkdir(parents=True, exist_ok=True)
     for kind, width in [('native', 3840), ('preview', 1920)]:
         sheet([('before', before), ('after', after)], kind, width, out / f'comparison-{kind}.jpg')
