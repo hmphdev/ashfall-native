@@ -551,15 +551,7 @@ void main() {
     } else {
         albedo = vCol.rgb * tex.rgb;
         rough = (uMode == 0) ? vPrm.x * tex.a : vPrm.x * 0.85;
-#ifdef TRAIL_SLICE
-        // Streets share the decal draw. Only the forest trail samples a normal map.
-        if (vUVL.z == TRAIL_SLICE) {
-            rough = vPrm.x * tex.a;
-            if (useNm) nxy = texture(uNrm, vUVL).rg * 2.0 - 1.0;
-        }
-#else
         if (useNm && uMode != 3) nxy = texture(uNrm, vUVL).rg * 2.0 - 1.0;
-#endif
     }
     // Flat-shading probe, AFTER the fetches: it used to sit above the terrain branch, which meant it
     // returned before anything had been sampled and the ground rendered as a constant. It reports the

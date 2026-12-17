@@ -1,5 +1,7 @@
 # Forest understory preview
 
+The grass and fern packs are current. The `floor/` recipe is an archived look study: its textures are not shipped or loaded. The forest uses `ground_forest` and `ground_grass` from the base game.
+
 ## Trailside reference pass
 
 The current look uses the same four baked packs. In the forest, most patches now use low woodrush and herbs; the taller sedges break through in islands. Shorter, wider fern crowns sit over the litter. Both the near ring and the chunk grass use the same world-space verge: leave the 3 m tread open and let the smallest growth return along its shoulders. In snow country, shorten and mute the grass; keep crops and fences, but let the beds beneath them read as spent vines. No additional draw pass or texture sample.

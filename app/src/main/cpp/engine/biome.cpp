@@ -303,10 +303,10 @@ std::vector<Biome> makeBiomes() {
     f.ambientGround = 0.5f;
     f.exposure = 1.4f;
     f.grade = {1.02f, 1.0f, 0.97f};
-    f.groundA = "woodland_duff";   // low moss and litter between plants; old terrain slots, no extra pass
-    f.groundB = "woodland_needles";
-    f.tileA = 3.0f;
-    f.tileB = 1.5f;
+    f.groundA = "ground_forest";
+    f.groundB = "ground_grass";
+    f.tileA = 2.6f;
+    f.tileB = 2.6f;
     f.tintB = {0.95f, 1.0f, 0.9f};
     f.blendScale = 0.06f;
     f.blendBias = 0.6f;

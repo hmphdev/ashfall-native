@@ -78,7 +78,7 @@ static bool lowWoodlandCover(float x, float z) {
     return valueNoise(x * .18 + 5.7, z * .18 - 21.3) < .60;
 }
 
-// The packed trail is 3 m wide. Keep its tread open, then let small islands of
+// The dirt trail is 3 m wide. Keep its tread open, then let small islands of
 // cover come up through the feathered shoulder, even in an otherwise bare glade.
 // Cache just the local segments once per scatter rule / ring, not a worldgen
 // trailDistance lookup for every one of the thousands of candidate blades.
@@ -997,14 +997,12 @@ float segDist(const Vec2& a, const Vec2& b, float x, float z) {
 // cross-section on it. Un-normalized here; the ribbon normalizes.
 struct TrailPt {
     Vec2 p, t;
-    float metres;  // arc length on the *original* edge, not restarted at chunks or junction cuts
 };
 
 TrailPt clipPoint(const TrailPt& a, const TrailPt& b, float t) {
     // computed from the segment's endpoints in the polyline's own order: both chunks that clip this
     // segment do the same arithmetic and get the same bits
-    return {{a.p.x + t * (b.p.x - a.p.x), a.p.y + t * (b.p.y - a.p.y)}, {b.p.x - a.p.x, b.p.y - a.p.y},
-            lerpf(a.metres, b.metres, t)};
+    return {{a.p.x + t * (b.p.x - a.p.x), a.p.y + t * (b.p.y - a.p.y)}, {b.p.x - a.p.x, b.p.y - a.p.y}};
 }
 
 // Assembles clipped pieces from kept parametric intervals. Intervals are contiguous when the
@@ -1065,8 +1063,7 @@ std::vector<TrailPt> trailLine(const std::vector<Vec2>& poly) {
     for (size_t i = 0; i < poly.size(); ++i) {
         const Vec2& a = poly[i > 0 ? i - 1 : i];
         const Vec2& b = poly[i + 1 < poly.size() ? i + 1 : i];
-        const float metres = i ? line[i - 1].metres + std::hypot(poly[i].x - a.x, poly[i].y - a.y) : 0.f;
-        line[i] = {poly[i], {b.x - a.x, b.y - a.y}, metres};
+        line[i] = {poly[i], {b.x - a.x, b.y - a.y}};
     }
     return line;
 }
@@ -1119,8 +1116,7 @@ void cutTrailDisc(const std::vector<TrailPt>& piece, const Vec2& m, float r, std
 
 // The ribbon itself: the street strip pattern (see buildPiece's STREET case), minus the street's
 // single direction - the tangent at each centreline point comes from the original poly. The
-// wobble is world-locked. The packed-earth tile covers one trail width, with gravel concentrated
-// on the shoulders. Never restart the longitudinal mapping at a chunk edge or a junction.
+// wobble and dirt UVs are world-locked so adjacent chunks meet.
 void trailRibbon(World& w, BuildContext& c, const std::vector<TrailPt>& piece, float half) {
     const float offs[4] = {-half - 0.4f, -half * 0.55f, half * 0.55f, half + 0.4f};
     const float alph[4] = {0.f, 1.f, 1.f, 0.f};
@@ -1133,9 +1129,7 @@ void trailRibbon(World& w, BuildContext& c, const std::vector<TrailPt>& piece, f
             const float wob = (fbm(q0.p.x * 0.6f + k * 3.1f, q0.p.y * 0.6f) - 0.5f) * 0.5f;
             const float off = offs[k] + (k == 0 ? -wob : k == 3 ? wob : 0.f);
             const Vec2 q{q0.p.x + side.x * off, q0.p.y + side.y * off};
-            const float width = 2.f * (half + 0.4f);
-            g.addVertex({q.x, w.height(q.x, q.y) + 0.03f, q.y}, {0, 1, 0},
-                        {0.5f + offs[k] / width, q0.metres / kPackedTrailTile});
+            g.addVertex({q.x, w.height(q.x, q.y) + 0.03f, q.y}, {0, 1, 0}, {q.x / 2.4f, q.y / 2.4f});
             g.alpha.push_back(alph[k] * 0.95f);
         }
     }
@@ -1145,7 +1139,7 @@ void trailRibbon(World& w, BuildContext& c, const std::vector<TrailPt>& piece, f
             g.tri(ia, ic, id);
             g.tri(ia, ib, ic);
         }
-    w.decals.add(g, Mat4::identity(), mat(c.L.trail, 0xffffff, 1.f, 0.f, 0.f, 0.f));
+    w.decals.add(g, Mat4::identity(), mat(c.L.path, 0xffffff, 1.f, 0.f, 0.f, 0.f));
 }
 
 // The crossing's own cover: a solid disc out to the rim the ribbons were cut at, then a fringe ring
@@ -1154,26 +1148,25 @@ void trailRibbon(World& w, BuildContext& c, const std::vector<TrailPt>& piece, f
 void trailJunctionDisc(World& w, BuildContext& c, const Vec2& j) {
     const int N = 10;
     Geo g;
-    g.addVertex({j.x, w.height(j.x, j.y) + 0.03f, j.y}, {0, 1, 0}, {j.x / kPackedTrailTile, j.y / kPackedTrailTile});
+    g.addVertex({j.x, w.height(j.x, j.y) + 0.03f, j.y}, {0, 1, 0}, {j.x / 2.4f, j.y / 2.4f});
     g.alpha.push_back(0.95f);
     for (int ring = 0; ring < 2; ++ring) {
         const float r = ring == 0 ? kJunctionDisc : kJunctionDisc + 1.05f;  // the ribbon's fringe width
         for (int k = 0; k < N; ++k) {
             const float a = k * (2.f * PI / N);
             const Vec2 q{j.x + std::cos(a) * r, j.y + std::sin(a) * r};
-            g.addVertex({q.x, w.height(q.x, q.y) + 0.03f, q.y}, {0, 1, 0}, {q.x / kPackedTrailTile, q.y / kPackedTrailTile});
+            g.addVertex({q.x, w.height(q.x, q.y) + 0.03f, q.y}, {0, 1, 0}, {q.x / 2.4f, q.y / 2.4f});
             g.alpha.push_back(ring == 0 ? 0.95f : 0.f);
         }
     }
     for (int k = 0; k < N; ++k) {
         const int k2 = (k + 1) % N;
-        // Increasing angle in the XZ plane winds downward. Keep the disc's front
-        // face up, like the ribbon, so the decal shader doesn't invert the bake.
+        // Keep the disc facing up like the ribbon.
         g.tri(0, 1 + k2, 1 + k);
         g.tri(1 + k, 1 + k2, 1 + N + k2);
         g.tri(1 + k, 1 + N + k2, 1 + N + k);
     }
-    w.decals.add(g, Mat4::identity(), mat(c.L.trail, 0xffffff, 1.f, 0.f, 0.f, 0.f));
+    w.decals.add(g, Mat4::identity(), mat(c.L.path, 0xffffff, 1.f, 0.f, 0.f, 0.f));
 }
 
 // The shrine's ring stone (makeShrine), planted where roads cross and seeded the same way, so the
@@ -1309,16 +1302,11 @@ size_t World::makeTerrain(BuildContext& c) {
             const float slope = std::hypot(sx, sz);
             nrms[v] = normalize(Vec3{-sx, 1.f, -sz});
             Vec3 tint{0, 0, 0};
-            const float bed = trailStudy::weight(gen->seed(), x, z);
-            const float dry = bed > 0.f ? trailStudy::dryPatch(x, z) : 0.f;
             for (int k = 0; k < g.mix.n; ++k) {
                 const Biome& b = all[g.mix.id[k]];
                 const float w = g.mix.w[k];
                 float nb = fbm(x * b.blendScale + 5, z * b.blendScale + 5);
                 float s = smoothstep(b.blendBias - 0.2f, b.blendBias + 0.2f, nb);
-                // Keep some duff in the dry needle beds and some litter in the moss.
-                // Rock/slope overrides and the trail wear below still take precedence.
-                if (bed > 0.f && b.id == "forest") s = lerpf(s, lerpf(.18f, .80f, dry), bed);
                 s = std::max(s, smoothstep(b.rockLo, b.rockHi, h - g.base));
                 if (b.slopeRock > 0) s = std::max(s, smoothstep(b.slopeRock, b.slopeRock + 0.25f, slope));
                 if (g.mix.id[k] == plains && wearD[v] < bandHi) {
@@ -1352,12 +1340,6 @@ size_t World::makeTerrain(BuildContext& c) {
             tint = tint * lerpf(0.90f, 1.10f, mid);
             // wet, darker ground at the water's edge
             tint = tint * lerpf(0.72f, 1.f, smoothstep(-0.3f, 0.7f, h - kSeaLevel));
-            // Darker moss beds frame the existing gravel ribbon. Reuse the local
-            // mottling, not an extra texture fetch or a baked directional shadow.
-            if (bed > 0.f) {
-                const Vec3 pigment = lerp({.74f,.81f,.73f}, {.90f,.83f,.73f}, dry);
-                tint = tint * lerp({1,1,1}, pigment, bed * (.65f + .35f*mid));
-            }
             tints[v] = tint;
         }
     // the chunk's four strongest layers
@@ -2005,7 +1987,7 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
     };
     c.L.flat = L("flat"); c.L.soft = L("soft"); c.L.plaster = L("plaster"); c.L.beam = L("beam");
     c.L.planks = L("planks"); c.L.shingles = L("shingles"); c.L.stone = L("stone_wall");
-    c.L.path = L("path_dirt"); c.L.trail = L("trail_packed"); c.L.sandstone = L("sandstone");
+    c.L.path = L("path_dirt"); c.L.sandstone = L("sandstone");
     c.L.barkPine = L("bark_pine"); c.L.barkOak = L("bark_oak"); c.L.ruin = L("ruin_wall");
     c.L.linen = std::max(0, tex.find("linen")); c.L.wool = std::max(0, tex.find("wool"));
     c.L.leather = std::max(0, tex.find("leather"));

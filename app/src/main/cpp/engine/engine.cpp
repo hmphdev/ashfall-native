@@ -156,12 +156,9 @@ bool Engine::loadAssets() {
     auto t0 = std::chrono::steady_clock::now();
     if (!textures_.load("textures.pak")) { ASH_LOGE("required textures.pak failed to load"); return false; }
     if (!textures_.append("tree_textures.pak")) { ASH_LOGE("required tree_textures.pak failed to load"); return false; }
-    if (!textures_.append("trail_textures.pak")) { ASH_LOGE("required trail_textures.pak failed to load"); return false; }
     if (!textures_.append("pine_sprig.pak")) { ASH_LOGE("required pine_sprig.pak failed to load"); return false; }
     if (!textures_.append("rock_forest_textures.pak")) { ASH_LOGE("required rock_forest_textures.pak failed to load"); return false; }
-    if (!textures_.append("forest_frond.pak") || !textures_.append("forest_floor.pak")) {
-        ASH_LOGE("required forest foliage textures failed to load"); return false;
-    }
+    if (!textures_.append("forest_frond.pak")) { ASH_LOGE("required forest_frond.pak failed to load"); return false; }
     if (!meshes_.load("meshes.pak", textures_)) { ASH_LOGE("required meshes.pak failed to load"); return false; }
     if (!meshes_.load("tree_meshes.pak", textures_, true)) { ASH_LOGE("required tree_meshes.pak failed to load"); return false; }
     if (!meshes_.load("rock_forest_meshes.pak", textures_, true)) { ASH_LOGE("required rock_forest_meshes.pak failed to load"); return false; }
@@ -234,7 +231,7 @@ bool Engine::loadAssets() {
     }
     assetsLoaded_ = true;
 #if defined(ASH_TRAIL_LIGHT_STUDY) && defined(ASH_WOODLAND_KIT) && defined(ASH_FOREST_BUDGET)
-    ASH_LOGI("woodland walk: floor, trail, grass, ferns, crowns, boughs, 9 kit models and tree impostors loaded; Balanced budget compiled");
+    ASH_LOGI("woodland walk: original forest ground and dirt path, grass, ferns, crowns, boughs, 9 kit models and tree impostors loaded; Balanced budget compiled");
 #endif
     ASH_LOGI("assets loaded in %.0f ms",
              std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());

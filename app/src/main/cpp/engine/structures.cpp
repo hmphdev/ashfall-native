@@ -222,7 +222,6 @@ struct Layout {
             p.a = s.x + lerpf(ax, bx, t1);
             p.b = s.z + lerpf(az, bz, t1);
             p.c = half;
-            p.d = len * t0;  // continuous dirt UV phase across the 8 m streaming pieces
             p.flag = cobbles;
         }
     }
@@ -1528,12 +1527,7 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
                     float wob = (fbm(q0.x * 0.6 + k * 3.1, q0.z * 0.6) - 0.5f) * 0.5f;
                     Vec3 q = q0 + side * (offs[k] + (k == 0 ? -wob : k == 3 ? wob : 0));
                     q.y = height(q.x, q.z) + 0.03f;
-                    // Paved streets keep their original stone. On dirt lanes keep the packed
-                    // centre and litter shoulders aligned with the road, as on wilderness trails.
-                    const Vec2 uv = p.flag ? Vec2{q.x / 2.4f, q.z / 2.4f}
-                                           : Vec2{0.5f + offs[k] / (2.f * (half + 0.4f)),
-                                                  (p.d + len * ((float)i / segs)) / kPackedTrailTile};
-                    g.addVertex(q, {0, 1, 0}, uv);
+                    g.addVertex(q, {0, 1, 0}, {q.x / 2.4f, q.z / 2.4f});
                     g.alpha.push_back(alph[k] * 0.95f);
                 }
             }
@@ -1544,7 +1538,7 @@ void World::buildPiece(BuildContext& c, const Piece& p, const Structure& s) {
                     g.tri(ia, ib, ic);
                 }
             decals.add(g, Mat4::identity(), p.flag ? mat(c.L.stone, 0xd8d0c8, 1.f, 0.f, 0.f, 0.f)
-                                                   : mat(c.L.trail, 0xffffff, 1.f, 0.f, 0.f, 0.f));
+                                                   : mat(c.L.path, 0xffffff, 1.f, 0.f, 0.f, 0.f));
             break;
         }
         case Piece::RUIN_WALL: makeRuinWall(c, {p.x, 0, p.z}, {p.a, 0, p.b}, p.c > 0 ? p.c : 2.f, p.d > 0 ? p.d : 0.6f, p.x * 0.31f); break;

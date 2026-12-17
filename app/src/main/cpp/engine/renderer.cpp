@@ -424,7 +424,6 @@ bool Renderer::buildLit(int debug) {
         defs += std::string("#define Q_NORMAL_MAP ") + (quality_.normalMaps ? "1" : "0") + "\n";
         if (litCel_) defs += "#define FIXED_TOON 1.0\n";
         if (m == kTerrainMatteMode) defs += "#define FIXED_SPEC 0\n";
-        if (base == 3 && trailLayer_ >= 0) defs += "#define TRAIL_SLICE " + std::to_string(trailLayer_) + ".0\n";
         fs.insert(afterVersion, defs);
         LitProgram& lp = litVar_[m];
         lp.id = linkProgram(vs, fs + shaders::kFinalize + shaders::kLitFSBody);
@@ -499,7 +498,6 @@ bool Renderer::ensureFullNormals() {
 
 bool Renderer::init(const TexturePak& tex, const Quality& q) {
     quality_ = q;
-    trailLayer_ = tex.find("trail_packed");
     chunks_.clear();
     skies_.clear();
     shadowTex_ = shadowFbo_ = 0;

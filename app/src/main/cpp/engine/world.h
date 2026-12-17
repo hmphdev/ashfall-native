@@ -56,7 +56,7 @@ struct SmokeSource { Vec3 pos; float size; };
 
 // Texture slices the procedural builders need, resolved by name from the texture pack.
 struct Layers {
-    int flat = 0, soft = 0, plaster = 0, beam = 0, planks = 0, shingles = 0, stone = 0, path = 0, trail = -1,
+    int flat = 0, soft = 0, plaster = 0, beam = 0, planks = 0, shingles = 0, stone = 0, path = 0,
         barkPine = 0, barkOak = 0, ruin = 0, sandstone = 0, linen = 0, wool = 0, leather = 0;
     std::vector<bool> cutout;  // per slice
 };

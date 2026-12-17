@@ -55,7 +55,7 @@ inline constexpr bool mixedGrass = false;
 inline constexpr bool mixedGrass = true;
 #endif
 
-// One broad pigment field for both the ground blend and the plants rooted in it.
+// A broad variation in plant colour; the terrain keeps the original biome material.
 // Sampled on the world worker, never in a shader; continuous across chunk/ring edges.
 inline float dryPatch(float x, float z) {
     return smoothstep(.25f, .72f, float(valueNoise(x*.075 + 5., z*.075 + 5.)));

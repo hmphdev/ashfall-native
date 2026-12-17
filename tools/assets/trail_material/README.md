@@ -1,5 +1,7 @@
 # `trail_packed` — conifer trail, 3.8 m × 3.8 m
 
+Archived art study, not shipped. The game uses the original `path_dirt` from `textures.pak`.
+
 Run from the repository root **in private CI only**. Substitute a scratch output directory for `<outdir>`:
 
 ```sh

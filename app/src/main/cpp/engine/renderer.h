@@ -225,7 +225,6 @@ private:
     bool buildLit(int debug);
     int litDebug_ = 0, litShadowTaps_ = -1;
     bool litNormalMaps_ = false;
-    int trailLayer_ = -1;  // only this decal has baked relief; streets retain their flat shading
     bool litCel_ = true;  // the programs have uToon = 1 baked in (every biome is fully cel-lit)
     // per texture layer: its alpha (roughness) never drops below 0.75 in any mip, so nothing drawn
     // with it alone takes the specular branch
