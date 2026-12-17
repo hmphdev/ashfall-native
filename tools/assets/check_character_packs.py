@@ -51,7 +51,7 @@ def check(base, result, limits=None):
         del pak
     a, b = records[base], records[result]
     assert a[1] == b[1] and b[4][:len(a[4])] == a[4], 'non-character mesh or original layer index changed'
-    assert a[3].keys() <= b[3].keys(), 'missing original layer'
+    assert list(b[3])[:len(a[3])]==list(a[3]), 'original texture-array slot changed'
     old_rig, new_rig = (json.loads((p / 'rig.json').read_text()) for p in (base, result))
     assert old_rig.keys() == new_rig.keys(), 'rig manifest names changed'
     assert all(old_rig[k] == new_rig[k] for k in old_rig.keys() - actor_meshes), 'unrelated rig changed'

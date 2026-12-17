@@ -1,0 +1,814 @@
+{
+  "schema": 1,
+  "provenance": {
+    "author": "David Onizaki",
+    "title": "Genshin-style anime female base mesh for Blender",
+    "source_url": "https://sketchfab.com/3d-models/genshin-style-anime-female-base-mesh-for-blender-c2d6727e8c9742feb9a4a3bccac6e0e0",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "archive": "genshin-style-anime-female-base-mesh-for-blender.zip",
+    "archive_sha256": "ac53901b9ea9683ebf09ab0aaab4c16e6e53ccd977badfc625f9d6fd0e1ac729",
+    "rar": "source/animebasecharacterfemale.rar",
+    "rar_sha256": "bb857aed47a5ea6c36c0ddd72ced8ed1edb8c435df9c3720edc27f7d265119bf",
+    "blend": "Anime Base Female.blend",
+    "blend_sha256": "f6da6f615733cf3a2e8768e17bb1953f081b447636459c1c8bbf18a7541f3136",
+    "atlas_sha256": {
+      "Character_Face.png": "72f7301db197c3777a483a2ea3a52548ca8aef58c0f4b1c788487c48ab063558",
+      "Character_Body.png": "7acbdcb106029ec3f8564b0f27f259b171d53e98497f13b90f3d4e97d0eb3e81"
+    },
+    "changes": "Original shape-key Basis only; triangulation, per-corner attribute splits, world-space axis conversion and sole/bounds centring. No rescale, decimation, rigging, texture edit or rendering."
+  },
+  "source_inventory": {
+    "file": "Anime Base Female.blend",
+    "blender": "4.0.2",
+    "scene": "Scene",
+    "written_with": [
+      2,
+      93,
+      20
+    ],
+    "objects": [
+      {
+        "name": "Character",
+        "type": "MESH",
+        "data": "Plane.007",
+        "collections": [
+          "Anime Base Character"
+        ],
+        "parent": null,
+        "modifiers": [],
+        "matrix_world": [
+          [
+            0.024532277137041092,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            -1.0723398835565945e-09,
+            -0.024532277137041092,
+            -0.13345268368721008
+          ],
+          [
+            0.0,
+            0.024532277137041092,
+            -1.0723398835565945e-09,
+            1.6871005296707153
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "vertices": 5518,
+        "polygons": 5700,
+        "uv": [
+          "UVMap"
+        ],
+        "groups": [
+          "Face",
+          "Scalp",
+          "Ears",
+          "Eye Sockets",
+          "Neck",
+          "Mouth",
+          "Torso",
+          "Arms",
+          "Hands",
+          "Legs",
+          "Feet",
+          "Feet Bottoms"
+        ],
+        "keys": [
+          [
+            "Basis",
+            0.0
+          ],
+          [
+            "Neck Bulk",
+            0.0
+          ],
+          [
+            "Breast Size",
+            0.0
+          ],
+          [
+            "Torso Length",
+            0.0
+          ],
+          [
+            "Waist Width",
+            0.0
+          ],
+          [
+            "Hip Width",
+            0.0
+          ],
+          [
+            "Leg Length",
+            0.0
+          ],
+          [
+            "Thigh Width",
+            0.0
+          ],
+          [
+            "Calf Width",
+            0.0
+          ],
+          [
+            "Foot Width",
+            0.0
+          ],
+          [
+            "Foot Length",
+            0.0
+          ],
+          [
+            "Shoulder Width",
+            0.0
+          ],
+          [
+            "Arm Length",
+            0.0
+          ],
+          [
+            "Hand Size",
+            0.0
+          ],
+          [
+            "Upper Arm Size",
+            0.0
+          ],
+          [
+            "Forearm Size",
+            0.0
+          ],
+          [
+            "Chin Size",
+            0.0
+          ],
+          [
+            "Chin Position",
+            0.0
+          ],
+          [
+            "Ear Position",
+            0.0
+          ],
+          [
+            "Jaw Width",
+            0.0
+          ],
+          [
+            "Cheek Position",
+            0.0
+          ],
+          [
+            "Mouth Width",
+            0.0
+          ],
+          [
+            "Nose Size",
+            0.0
+          ],
+          [
+            "Nose Position",
+            0.0
+          ],
+          [
+            "Eye Shape Tight",
+            0.0
+          ],
+          [
+            "Eye Shape Wide",
+            0.0
+          ],
+          [
+            "Eye Edge Lift",
+            0.0
+          ],
+          [
+            "Eye Bottom Lift",
+            0.0
+          ],
+          [
+            "Cranium Size",
+            0.0
+          ]
+        ],
+        "materials": [
+          "Head Skin",
+          "Body Skin"
+        ],
+        "bounds": [
+          [
+            -0.6585685885660482,
+            -0.17352718025153485,
+            0.025707313519193642
+          ],
+          [
+            0.6585685885660482,
+            0.11426080398157609,
+            1.9604013170705756
+          ]
+        ]
+      },
+      {
+        "name": "Light",
+        "type": "LIGHT",
+        "data": "Light",
+        "collections": [
+          "Anime Base Character"
+        ],
+        "parent": null,
+        "modifiers": [],
+        "matrix_world": [
+          [
+            -0.39670225977897644,
+            -0.7093308568000793,
+            0.5826466083526611,
+            0.0
+          ],
+          [
+            0.13526910543441772,
+            -0.6729710102081299,
+            -0.7271947860717773,
+            -3.671638250350952
+          ],
+          [
+            0.9079259634017944,
+            -0.20966573059558868,
+            0.3629196882247925,
+            1.2901718616485596
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      {
+        "name": "Light.001",
+        "type": "LIGHT",
+        "data": "Light.001",
+        "collections": [
+          "Anime Base Character"
+        ],
+        "parent": null,
+        "modifiers": [],
+        "matrix_world": [
+          [
+            0.39670225977897644,
+            0.7093309164047241,
+            -0.5826464891433716,
+            0.0
+          ],
+          [
+            -0.13526904582977295,
+            0.6729709506034851,
+            0.7271948456764221,
+            -3.671638250350952
+          ],
+          [
+            0.9079259634017944,
+            -0.20966582000255585,
+            0.3629196286201477,
+            1.2901718616485596
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ]
+      },
+      {
+        "name": "Origin Sphere",
+        "type": "MESH",
+        "data": "Sphere",
+        "collections": [
+          "Garbage"
+        ],
+        "parent": null,
+        "modifiers": [],
+        "matrix_world": [
+          [
+            0.166034996509552,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.166034996509552,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.166034996509552,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "vertices": 482,
+        "polygons": 512,
+        "uv": [
+          "UVMap"
+        ],
+        "groups": [],
+        "keys": [],
+        "materials": [],
+        "bounds": [
+          [
+            -0.1660348381662402,
+            -0.16603489754498213,
+            -0.166034996509552
+          ],
+          [
+            0.16603494702726707,
+            0.16603478868395527,
+            0.166034996509552
+          ]
+        ]
+      },
+      {
+        "name": "Sphere",
+        "type": "MESH",
+        "data": "Sphere.001",
+        "collections": [
+          "Anime Base Character"
+        ],
+        "parent": null,
+        "modifiers": [],
+        "matrix_world": [
+          [
+            0.11704743653535843,
+            0.0,
+            0.0,
+            6.223205326525528e-17
+          ],
+          [
+            0.0,
+            0.13364703953266144,
+            0.0,
+            -0.0188877172768116
+          ],
+          [
+            0.0,
+            0.0,
+            0.12158603221178055,
+            1.8527668714523315
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "vertices": 482,
+        "polygons": 512,
+        "uv": [
+          "UVMap"
+        ],
+        "groups": [],
+        "keys": [],
+        "materials": [],
+        "bounds": [
+          [
+            -0.1119683743355177,
+            -0.15253467714962987,
+            1.731180839240551
+          ],
+          [
+            0.11196837433551782,
+            0.11460215338528279,
+            1.960470699850712
+          ]
+        ]
+      },
+      {
+        "name": "Temp Outline",
+        "type": "MESH",
+        "data": "Plane.013",
+        "collections": [
+          "Anime Base Character"
+        ],
+        "parent": null,
+        "modifiers": [
+          [
+            "Displace",
+            "DISPLACE"
+          ]
+        ],
+        "matrix_world": [
+          [
+            1.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
+        "vertices": 9538,
+        "polygons": 10144,
+        "uv": [
+          "UVMap"
+        ],
+        "groups": [
+          "Face",
+          "Scalp",
+          "Ears",
+          "Eye Sockets",
+          "Neck",
+          "Mouth",
+          "Torso",
+          "Arms",
+          "Hands",
+          "Legs",
+          "Feet",
+          "Feet Bottoms"
+        ],
+        "keys": [],
+        "materials": [
+          "Head Outline",
+          "Body Outline"
+        ],
+        "bounds": [
+          [
+            -0.6585686802864075,
+            -0.17352718114852905,
+            0.025707364082336426
+          ],
+          [
+            0.6585686206817627,
+            0.11426080763339996,
+            1.9604014158248901
+          ]
+        ]
+      }
+    ],
+    "images": [
+      {
+        "name": "Character Body",
+        "path": "//Character Body.png",
+        "packed": false
+      },
+      {
+        "name": "Character Face",
+        "path": "//Character Face.png",
+        "packed": false
+      }
+    ]
+  },
+  "object": "Character",
+  "mesh": "Plane.007",
+  "variant": "Single tall, adult-proportioned editable original Character / Basis, not the Sketchfab Preview scene.",
+  "excluded": "Temp Outline is a coincident display shell. Sphere and Origin Sphere are helpers. Lights are not geometry.",
+  "pose": "Original unrigged A-pose, all 28 non-Basis channels at their saved zero values.",
+  "units": "Source Blender world units, no height normalization.",
+  "scene_unit_settings": {
+    "system": "METRIC",
+    "scale_length": 1.0
+  },
+  "basis": "x = Blender +X, y = Blender +Z, z = Blender -Y; x/z bounds centre at 0, floor y=0, right-handed. Column-vector transforms stored row-major.",
+  "bounds": [
+    [
+      -0.6585685610771179,
+      0.0,
+      -0.1438939869403839
+    ],
+    [
+      0.6585685610771179,
+      1.9346940517425537,
+      0.1438939869403839
+    ]
+  ],
+  "source_vertices": 5518,
+  "source_edges": 11196,
+  "vertices_without_faces": 2,
+  "polygons": 5700,
+  "vertices": 6421,
+  "triangles": 10680,
+  "uv_layer": "UVMap",
+  "materials": [
+    {
+      "name": "Head Skin",
+      "image_datablocks": [
+        "Character Face"
+      ],
+      "diffuse_color": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ]
+    },
+    {
+      "name": "Body Skin",
+      "image_datablocks": [
+        "Character Body"
+      ],
+      "diffuse_color": [
+        0.800000011920929,
+        0.800000011920929,
+        0.800000011920929,
+        1.0
+      ]
+    }
+  ],
+  "triangle_counts": [
+    3824,
+    6856
+  ],
+  "has_armature": false,
+  "bones": [],
+  "groups": "Source anatomical masks, NOT bone weights. No bone rest/pose landmarks exist.",
+  "shape_basis": "Basis",
+  "shape_relative_to": "Basis",
+  "shapes": [
+    {
+      "name": "Neck Bulk",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Breast Size",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Torso Length",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Waist Width",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Hip Width",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Leg Length",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Thigh Width",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Calf Width",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Foot Width",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Foot Length",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Shoulder Width",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Arm Length",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Hand Size",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Upper Arm Size",
+      "value": 0.0,
+      "min": -0.25,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Forearm Size",
+      "value": 0.0,
+      "min": -0.25,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Chin Size",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Chin Position",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Ear Position",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Jaw Width",
+      "value": 0.0,
+      "min": -0.25,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Cheek Position",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Mouth Width",
+      "value": 0.0,
+      "min": -0.5,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Nose Size",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Nose Position",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Eye Shape Tight",
+      "value": 0.0,
+      "min": 0.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Eye Shape Wide",
+      "value": 0.0,
+      "min": 0.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Eye Edge Lift",
+      "value": 0.0,
+      "min": 0.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Eye Bottom Lift",
+      "value": 0.0,
+      "min": 0.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    },
+    {
+      "name": "Cranium Size",
+      "value": 0.0,
+      "min": -1.0,
+      "max": 1.0,
+      "mask": "",
+      "muted": false,
+      "relative": "Basis"
+    }
+  ]
+}

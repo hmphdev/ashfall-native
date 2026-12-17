@@ -1,0 +1,4 @@
+Mara: modified from “Genshin Style Anime Female Base Mesh For Blender” by David Onizaki (@donizaki).
+Source: https://sketchfab.com/3d-models/genshin-style-anime-female-base-mesh-for-blender-c2d6727e8c9742feb9a4a3bccac6e0e0
+License: Creative Commons Attribution 4.0 International — https://creativecommons.org/licenses/by/4.0/
+Modifications: fit and retarget to the Ashfall skeleton and outfit, adjust head proportions and facial colours, repack UVs, generate levels of detail. The hair and outfit are separate assets. No endorsement by the original author is implied.

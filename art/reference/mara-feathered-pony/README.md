@@ -1,5 +1,7 @@
 # Mara · feathered fringe and high side pony
 
+These sheets document `0b6024f`. For this hairstyle on Mara’s subsequent head and body, see the [female-base fit](../mara-female-base/README.md).
+
 Compare with `0cd933f` (the previous strand study), not the original silver Mara. Adding lines inside the old bob didn't change its silhouette: one eye was still hidden and the pony was behind the head. The target is the supplied Cissia photo. Its tiny face crop supports matching groups of strands, not counting individual hairs.
 
 The new [private Blender bake](https://github.com/hmphdev/ashfall-house-render/actions/runs/49980719897) replaces the curtain with 18 overlapping bangs. A first native test exposed a high, scalloped edge; this bake widens the tips and lowers the left half into a softer sweep. Six slim cheek locks frame the ears. Five longer pony sections share a high lateral tie and turn out near their tips. Each section has a continuous root-to-tip UV. The face, expression, and outfit recipes are unchanged.

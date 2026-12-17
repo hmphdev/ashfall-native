@@ -28,9 +28,7 @@ The anime characters work because of four rules. Every asset in the game must fo
 
 The character pipeline also has three structural tricks:
 
-- **One base body, many people.** Everyone is built from the same rigged anime base (`VRM1_Constraint_Twist_Sample`,
-  VRM Public License 1.0). Distinct people come from a *recipe*: colours, face details, hair cut, expression,
-  proportions, garments and damage. Never hand-model a new person. Write a recipe.
+- **Shared rigs, recipe-specific bases.** Most recipes use the rigged VRM samples. Mara uses the [Onizaki female head and body](../../art/reference/mara-female-base/README.md), fitted onto the existing Twist skeleton. Keep base substitutions recipe-local so they cannot change another actor.
 - **Faces are 2D.** Irises, brows, blush, freckles, scars, face paint and blood are drawn into textures
   (`draw_iris`, `face_texture`, `splatter` in `anime.py`). That's how anime does it, and it's cheap.
 - **Faces shade like a ball.** Face normals are blended towards "away from the head centre", so the face lights as
@@ -44,7 +42,7 @@ Start at `RECIPES` in `tools/assets/anime.py`. The atelier studies (Mara, Hobb a
 
 - `jaw` and `lid_plane` shape the face in bind space, including the eye overlays. Smooth normals against the head proxy, not across disconnected eyelash geometry.
 - `waist_lift` raises the waist in metres while fixing feet and shoulders; the same mapping applies to cloth and rig pivots. Use it sparingly (0.022–0.039 in the three studies).
-- For Mara's [feathered bangs and side pony](../../art/reference/mara-feathered-pony/README.md), the Blender lofts define the silhouette; `wardrobe/strand_paint.py` adds fine fibres, roughness and shallow normals inside each lock. U runs across the lock; V runs root to tip. Map narrower locks to fewer strokes and reduce their ink width. Leave a filtering gutter between the hair swatch and eyes: both use Mara's single `mara_t8` layer.
+- For Mara's [feathered bangs and side pony](../../art/reference/mara-feathered-pony/README.md), the Blender lofts define the silhouette; `wardrobe/strand_paint.py` adds fine fibres, roughness and shallow normals inside each lock. U runs across the lock; V runs root to tip. Map narrower locks to fewer strokes and reduce their ink width. The original portrait shared the hair swatch and iris on `mara_t8`; retain that layer for the hairstyle. The Onizaki head and body now share `mara_t9`, with a filtering gutter between their UV strips.
 - `wardrobe` names a set of Blender-baked lofts for the matching VRM base. Reuse its hair and white layers. Roughness has its own packed byte; do **not** use the vertex alpha for metallic on actors, since that is a rig weight.
 - To test a character-only change without dropping the separately merged world props: `python3 tools/assets/build_assets.py --characters out`. Check with `python3 tools/verify_rig.py --assets out` and `python3 tools/assets/check_character_packs.py app/src/main/assets out` **before** installing `rig.json` and the two packs together. `--names mara hobb rook` is a quicker exact-name subset. The ordinary full-library build uses the same budgeted character path.
 

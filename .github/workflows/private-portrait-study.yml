@@ -1,7 +1,7 @@
 name: Native Mara portrait study
 on:
   push:
-    branches: [private/mara-portrait-study, private/mara-strand-study, private/mara-lock-study]
+    branches: [private/mara-portrait-study, private/mara-strand-study, private/mara-lock-study, private/mara-female-base]
 permissions:
   contents: write
 jobs:
@@ -34,11 +34,16 @@ jobs:
           base=character-pack-49971940270
           if [[ $GITHUB_REF_NAME == private/mara-strand-study ]]; then base=portrait-49975954590-1; fi
           if [[ $GITHUB_REF_NAME == private/mara-lock-study ]]; then base=portrait-49977355277-1; fi
+          if [[ $GITHUB_REF_NAME == private/mara-female-base ]]; then base=portrait-49981127489-1; fi
           gh release download "$base" -p '*.pak' -p rig.json -D "$a" --clobber
           cache=tools/assets/.cache/vrm; mkdir -p "$cache"
           url=https://raw.githubusercontent.com/vrm-c/vrm-specification/94e82dd346fa6cf0337c4421728640e5252dd38e/samples/VRM1_Constraint_Twist_Sample/vrm/VRM1_Constraint_Twist_Sample.vrm
           curl --retry 3 -fsSL "$url" -o "$cache/VRM1_Constraint_Twist_Sample.vrm"
           (cd "$cache" && echo '12c2b97e95e700783a6a550dc0eee2d7880aeedccef9ae67bc4c5a2f0f2631a2  VRM1_Constraint_Twist_Sample.vrm' | sha256sum -c -)
+          if [[ $GITHUB_REF_NAME == private/mara-female-base ]]; then
+            python tools/assets/onizaki/verify.py tools/assets/onizaki
+            (cd tools/assets && python -m unittest onizaki.test_body_fit onizaki.test_head_fit)
+          fi
           python -u tools/assets/build_assets.py --characters candidate --names mara
           python tools/verify_rig.py --assets candidate
           python tools/assets/check_character_packs.py "$a" candidate --budget-from art/reference/character-atelier/pack-budget.json
@@ -48,13 +53,18 @@ jobs:
           cmake -S tools/headless -B build/view -DGLES_INCLUDE=/usr/include -DGL_LIB_DIR=/usr/lib/x86_64-linux-gnu
           cmake --build build/view --target birch_preview -j3
           mkdir -p shots/{before,after}
-          build/view/birch_preview app/src/main/assets app/src/main/assets mara_portrait shots/before
-          build/view/birch_preview candidate candidate mara_portrait shots/after
+          stage=mara_portrait
+          if [[ $GITHUB_REF_NAME == private/mara-female-base ]]; then stage=mara_base_fit; fi
+          build/view/birch_preview app/src/main/assets app/src/main/assets "$stage" shots/before
+          build/view/birch_preview candidate candidate "$stage" shots/after
           python - <<'PY'
           from pathlib import Path
           from PIL import Image
+          import os
+          views = ['face','three-quarter','reverse','daylight','pony','full']
+          if os.environ['GITHUB_REF_NAME'] == 'private/mara-female-base': views.append('gesture')
           for d in ('before','after'):
-              for v in ('face','three-quarter','reverse','daylight','pony','full'):
+              for v in views:
                   p = Path(f'shots/{d}/native-mara-{v}.ppm'); Image.open(p).save(p.with_suffix('.png')); p.unlink()
           PY
           for spec in 'app/src/main/assets before' 'candidate after'; do

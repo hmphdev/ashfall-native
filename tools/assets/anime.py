@@ -1005,6 +1005,14 @@ class Generator:
             self.seed = getattr(self, "seed", None) or SeedGenerator()
             return self.seed.build(name, r)
         v = self.vrm
+        onizaki = r.get('skin_base') == 'onizaki'
+        if onizaki:
+            # Only this recipe gets the new anatomy. Do not replace the shared
+            # generator rig: clothes and other cast members still depend on it.
+            from onizaki import fitted_base
+            if not hasattr(self, '_onizaki'):
+                self._onizaki = fitted_base(v)
+            v = self._onizaki
         hs = r.get("head", 1.0)
         arm = r.get("arm_down", 68)
         sleeves = lambda s: [f"J_Bip_{s}_UpperArm", f"J_Aim_{s}_TopsUpperArm", f"J_Roll_{s}_UpperArm"]
@@ -1030,7 +1038,11 @@ class Generator:
         T = {}
         im = v.images
         T[0] = tint(im[0], r["skin"])
-        T[9] = face_texture(im[9], r["skin"], **r.get("face", {}))
+        if onizaki:
+            from onizaki import portrait_texture
+            T[9] = portrait_texture(r['skin'], r['eyes'])
+        else:
+            T[9] = face_texture(im[9], r["skin"], **r.get("face", {}))
         mara_face = r.get('face_study') == 'copper'  # also fit recipe copies (LOD/rig regression builds)
         T[8] = _mara_iris(im[8], r["eyes"]) if mara_face else draw_iris(im[8], r["eyes"], r.get("iris", "round"))
         if r.get('strand_atlas'):
@@ -1109,7 +1121,7 @@ class Generator:
                 continue
             if mara_face and pr["mat"].startswith("EyeHighlight"):
                 continue  # the two registered catchlights are in her iris layer
-            shape = _mara_face if mara_face and pr["mesh"] == "Face" else None
+            shape = _mara_face if not onizaki and mara_face and pr["mesh"] == "Face" else None
             P, N = v.skin(pr, G, morph, bind_shape=shape)
             if pr["mat"].startswith(("Hair", "HairBack")) and cut is not None:
                 # shorter cuts: everything below the line is gathered up into a soft bob
@@ -1160,10 +1172,11 @@ class Generator:
                              r['trousers'], pr['head_w'][used], True, body_w=pr['body_w'][used],
                              part=pr['part'][used], rough=.90)
                     idx = tri[~cloth_face].ravel()
-            emit(P, N, uv, idx, img, pr["tex"], pr["head_w"], not pr["mat"].startswith(NO_OUTLINE), face,
+            ink = pr.get('outline_width', not pr['mat'].startswith(NO_OUTLINE))
+            emit(P, N, uv, idx, img, pr["tex"], pr["head_w"], ink, face,
                  body_w=pr["body_w"], part=pr["part"], fit=pr["mat"].startswith(("Tops", "Bottoms")),
                  claim=pr["mat"].startswith("Body"))
-            if r.get('portrait_planes') and pr['tex'] in (7, 8, 9, 11, 12, 13, 14):
+            if r.get('portrait_planes') and pr['mesh'] in ('Face','OnizakiHead') and pr['tex'] in (7, 8, 9, 11, 12, 13, 14):
                 # Roll the front plane up into the sky hemisphere like an anime
                 # head-normal proxy. Use HEAD-local normals, not a direction tied
                 # to the preview camera/sun. Leave the silhouette and underside
@@ -1171,7 +1184,7 @@ class Generator:
                 basis = G[v.bones['head']][:3, :3]
                 up = basis[:, 1] / np.linalg.norm(basis[:, 1])
                 front = basis[:, 2] / np.linalg.norm(basis[:, 2])
-                is_face = pr['tex'] == 9
+                is_face = pr['tex'] == 9 and not pr.get('face_detail', False)
                 p = pr['pos']
                 plane = np.clip((p[:, 2]-.010)/.047, 0, 1) * np.clip((p[:, 1]-1.365)/.039, 0, 1)
                 if not is_face:  # keep moving eye/lip ink bathed in the same light as skin
@@ -1654,7 +1667,7 @@ class SeedGenerator:
 
 
 RECIPES = {
-    "mara": dict(face_study='copper', portrait_planes=True, strand_atlas=True, skin="#ffdebf", eyes=("#99345c", "#de7385"), brow="#a26c55", hair="#e4ae84", top="#46573e",
+    "mara": dict(skin_base='onizaki', face_study='copper', portrait_planes=True, strand_atlas=True, skin="#ffdebf", eyes=("#99345c", "#de7385"), brow="#a26c55", hair="#e4ae84", top="#46573e",
                  bottom="#5a4636", shoes="#3a2c22", wardrobe="mara", waist_lift=0.022,
                  skirt=(0.06, 0.30, "#6b5640"), scarf="#a8492e", height=1.0, head=0.95, arm_down=63, elbow=28, tilt=1.0, turn=-2.5, head_roll=3.5,
                  bust=(1.0, 0.5),

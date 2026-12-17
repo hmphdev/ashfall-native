@@ -54,7 +54,8 @@ bool capture(Renderer& renderer, FrameParams& frame, const std::string& path,
 int main(int argc, char** argv) {
     if (argc != 5) return fail("usage: birch_preview <stock assets> <pack directory> <pack stem> <out directory>");
     const bool orbit = std::string(argv[3]) == "meshes_turntable";
-    const bool portrait = std::string(argv[3]) == "mara_portrait";
+    const bool fitStudy = std::string(argv[3]) == "mara_base_fit";
+    const bool portrait = fitStudy || std::string(argv[3]) == "mara_portrait";
     const std::string stem = (orbit || portrait) ? "meshes" : argv[3], out = argv[4];
     TexturePak textures;
     MeshPak pack;
@@ -170,6 +171,19 @@ int main(int argc, char** argv) {
                 // Do this on BOTH revisions, without touching exposure or shaders.
                 a.sunAzimuth += PI;
                 ok = ok && capture(renderer, frame, prefix+"-daylight.ppm", {0,1.48f,.85f}, {0,1.44f,0}, 30.f);
+                if (ok && fitStudy) {
+                    // Inspect the transferred wrists and elbows under the actual packed rig.
+                    // Same pivots/pose on both packs; no pose, physics or shader changes in-game.
+                    Mat4 local[RIG_SLOTS];
+                    for (auto& m : local) m = Mat4::identity();
+                    local[RIG_UPPERARM_L] = Mat4::rotZ(.33f) * Mat4::rotX(-.35f);
+                    local[RIG_FOREARM_L] = Mat4::rotX(-.78f);
+                    local[RIG_UPPERARM_R] = Mat4::rotX(.22f);
+                    local[RIG_FOREARM_R] = Mat4::rotX(-.30f);
+                    evalRig(*pack.rig(name), local, frame.people[0].rig);
+                    frame.people[0].rigOn = true;
+                    ok = capture(renderer, frame, prefix+"-gesture.ppm", {.40f,1.05f,2.8f}, {0,.91f,0}, 34.f);
+                }
                 break;  // first person on the stage is Mara
             }
             if (orbit) {
