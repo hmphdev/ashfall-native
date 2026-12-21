@@ -33,16 +33,19 @@ inline bool oakStand(uint32_t seed, float x, float z) {
 #endif
 }
 
-// Performance pilot only in the existing study world. Include a streamed chunk
-// when any part can contribute to either review camera's oak stand.
+// Balanced-preset forest budget: matched whole-tree far silhouettes, compact LOD bands,
+// single-pass cutouts and cheap shadow casters. Applies to ordinary forests in every seed,
+// not just the study clearing. Requires BOTH macros (CMake enforces FOREST_BUDGET implies
+// TRAIL_LIGHT_STUDY): without them this returns false and full 3D crowns are used, since the
+// impostor packs are only loaded under ASH_TRAIL_LIGHT_STUDY. High preset never sets
+// forestBudgetPreset_, so it keeps the full 3D crowns everywhere.
 inline bool budgetArea(uint32_t seed,float x,float z,float margin=0.f) {
 #if defined(ASH_FOREST_BUDGET) && defined(ASH_TRAIL_LIGHT_STUDY)
 #ifdef ASH_WORLDTEST
     static const bool enabled=std::getenv("ASH_BUDGET_BASELINE")==nullptr;
     if(!enabled)return false;
 #endif
-    float dx=x+8056.48f,dz=z+3331.59f,r=347.f+margin;
-    return seed==12345 && dx*dx+dz*dz<=r*r;
+    (void)seed;(void)x;(void)z;(void)margin;return true;
 #else
     (void)seed;(void)x;(void)z;(void)margin;return false;
 #endif

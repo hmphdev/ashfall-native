@@ -36,8 +36,8 @@ const AttackFrames& attackFrames(Strike strike);
 // In fighter space (+X sword side, +Z forward). Yaw/pitch are blade angles in radians;
 // the body channels are weight on the lead foot, shoulder turn, and knee compression.
 struct DuelPose {
-    Vec3 guard{.31f, 1.09f, .30f};  // blade root, just above the fist
-    float yaw = .56f, pitch = .96f;
+    Vec3 guard{.31f, 1.32f, .28f};  // blade root at shoulder height, just above the fist
+    float yaw = .56f, pitch = .78f;
     float weight = 0.f, twist = -.13f, crouch = .12f;
 };
 

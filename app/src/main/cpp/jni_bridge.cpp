@@ -77,6 +77,9 @@ ASH_JNI(jfloat, combatHealth)(JNIEnv*, jclass) { return engine()->combatHealth()
 ASH_JNI(jfloat, combatPosture)(JNIEnv*, jclass) { return engine()->combatPosture(); }
 ASH_JNI(jint, combatStatus)(JNIEnv*, jclass) { return engine()->combatStatus(); }
 ASH_JNI(jfloat, stamina)(JNIEnv*, jclass) { return engine()->stamina(); }
+ASH_JNI(jfloat, temperature)(JNIEnv*, jclass) { return engine()->temperature(); }
+ASH_JNI(jfloat, feelsLike)(JNIEnv*, jclass) { return engine()->feelsLike(); }
+ASH_JNI(jfloat, warmth)(JNIEnv*, jclass) { return engine()->warmth(); }
 ASH_JNI(jfloat, worldTime)(JNIEnv*, jclass) { return engine()->worldTime(); }
 ASH_JNI(void, setWorldTime)(JNIEnv*, jclass, jfloat hours) { engine()->setWorldTime(hours); }
 ASH_JNI(void, setQuality)(JNIEnv*, jclass, jint level) { engine()->setQuality(level); }

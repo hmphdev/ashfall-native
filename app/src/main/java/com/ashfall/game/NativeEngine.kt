@@ -80,6 +80,12 @@ object NativeEngine {
     @JvmStatic external fun setWorldTime(hours: Float)
     /** Stamina 0..1; negative while winded (no sprinting until it's back to 35%). */
     @JvmStatic external fun stamina(): Float
+    /** Ambient air temperature in Celsius. */
+    @JvmStatic external fun temperature(): Float
+    /** Wind-chill / wet-adjusted perceived temperature in Celsius. */
+    @JvmStatic external fun feelsLike(): Float
+    /** Player core warmth 0..1 (1 = warm, below 0.25 = freezing). */
+    @JvmStatic external fun warmth(): Float
     /** Who you can talk to now (or are talking to): "<key>|<mesh>|<role>|<place>|<kind>|<biome>"; "" = nobody. */
     @JvmStatic external fun talkTarget(): String
     /** The nearest person within 14 m (or your conversation partner): talkTarget()'s fields + "|<metres>". */

@@ -123,6 +123,8 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
     var gpuMs by remember { mutableFloatStateOf(-1f) }
     var renderScale by remember { mutableFloatStateOf(1f) }
     var stamina by remember { mutableFloatStateOf(1f) }
+    var feelsLike by remember { mutableFloatStateOf(15f) }
+    var warmth by remember { mutableFloatStateOf(1f) }
     var combatStatus by remember { mutableIntStateOf(NativeEngine.COMBAT_NONE) }
     var swordEquip by remember { mutableIntStateOf(NativeEngine.SWORD_SHEATHED) }
     val combatHealth = remember { mutableFloatStateOf(1f) }
@@ -355,6 +357,8 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                 if (now - lastTalk > 250_000_000L) {
                     lastTalk = now
                     stamina = NativeEngine.stamina()
+                    feelsLike = NativeEngine.feelsLike()
+                    warmth = NativeEngine.warmth()
                     clock = NativeEngine.worldTime()
                     target = TalkTarget.parse(NativeEngine.talkTarget())
                     ride = NativeEngine.mountTarget()
@@ -478,6 +482,7 @@ fun GameScreen(surface: GameSurfaceView, prefs: GamePrefs, keyboard: KeyboardInp
                     onTap = { graphics = nextPreset(graphics) },
                     onLongPress = { probe = probe.next() },
                 )
+                ColdChip(feelsLike, warmth, Modifier.padding(top = 8.dp))
             }
 
             val barkBottom = if (chatting) 250.dp else if (showCombatHud) 176.dp else 120.dp

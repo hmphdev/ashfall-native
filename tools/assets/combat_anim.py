@@ -136,9 +136,9 @@ GRIP_TO_BASE = .086  # drawSword's grip centre sits .086 below the guard along t
 _PALM_LEN = .075
 
 # ready{} from combat.cpp, in character space (fighter x mirrored; fighter +z = forward):
-#   guard_f (.31, 1.09, .30), dir_f (sin yaw cosP, sinP, cos yaw cosP) with yaw .56 pitch .96
-READY_GUARD = np.array([-.31, 1.09, .30])
-READY_DIR = np.array([-np.sin(.56) * np.cos(.96), np.sin(.96), np.cos(.56) * np.cos(.96)])
+#   guard_f (.31, 1.32, .28), dir_f (sin yaw cosP, sinP, cos yaw cosP) with yaw .56 pitch .78
+READY_GUARD = np.array([-.31, 1.32, .28])
+READY_DIR = np.array([-np.sin(.56) * np.cos(.78), np.sin(.78), np.cos(.56) * np.cos(.78)])
 READY_GRIP = READY_GUARD - READY_DIR * GRIP_TO_BASE
 GRIP_TO_TIP = GRIP_TO_BASE + BLADE_LEN
 READY_TIP = READY_GRIP + READY_DIR * GRIP_TO_TIP
@@ -156,7 +156,7 @@ DIR_LOCAL = -_REST_PALM[:, 2]
 # Right shoulder load -> cut down across the front -> low left finish. Character space
 # has the sword-side shoulder at -X. The guard travels with the body, not just the tip.
 GRIP_KEYS = [
-    (0, READY_GUARD), (3, [-.29, 1.05, .27]), (7, [-.33, 1.17, .23]),
+    (0, READY_GUARD), (3, [-.29, 1.28, .27]), (7, [-.33, 1.24, .23]),
     (10, [-.35, 1.33, .20]), (12, [-.33, 1.36, .19]), (13, [-.33, 1.36, .19]),
     (14, [-.31, 1.38, .24]), (15, [-.25, 1.37, .30]), (16, [-.04, 1.28, .44]),
     (17, [.06, 1.17, .49]), (18, [.17, 1.06, .45]), (19, [.25, .99, .38]),
@@ -171,7 +171,7 @@ DIR_KEYS = [
     (17, [.23, -.39, .89]), (18, [.46, -.63, .62]), (19, [.55, -.75, .36]),
     (20, [.55, -.75, .36]), (22, [.55, -.75, .36]),
     (24, [.53, -.79, .30]), (26, [.38, -.72, .58]),
-    (30, [.02, .12, .99]), (33, [-.24, .76, .60]), (36, READY_DIR),
+    (30, [.02, .12, .99]), (33, [-.24, .70, .60]), (36, READY_DIR),
 ]
 ROOT_KEYS = [
     (0, [0, 0, 0]), (4, [-.01, -.035, -.04]), (12, [-.035, -.055, -.06]),

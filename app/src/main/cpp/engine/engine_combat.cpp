@@ -207,7 +207,7 @@ void Engine::updateCombat(float dt) {
                                     state == S::WindingUp && enemy->combat.strike == Strike::Perilous ? 4 : 1);
         }
     } else {
-        playerCombat_.health = std::min(1.f, playerCombat_.health + dt * .09f);
+        playerCombat_.health = std::min(1.f, playerCombat_.health + dt * .09f * (1.f - coldK_));
         combatStatusOut_.store(0);
     }
     combatHealthOut_.store(playerCombat_.health);

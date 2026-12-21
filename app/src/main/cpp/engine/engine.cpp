@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <set>
 
 #ifdef __linux__  // Android included
@@ -19,6 +20,7 @@ namespace {
 const float kEye = 1.68f;
 const float kWalkSpeed = 2.75f;
 const float kSprintSpeed = 5.9f;
+const float kSnowSpan = 10.24f;     // metres across the footprint mask (256 texels, 4 cm per texel)
 // The walk's stride length in metres, per half cycle (one foot's step): the phase advances by
 // ground distance divided by this, so cadence tracks speed instead of skating behind it. A half
 // cycle is PI radians of phase, so the advance is (PI / stride) rad per metre.
@@ -1047,12 +1049,13 @@ void Engine::updateSimulation(float dt) {
     updateNpc(dt);
     updateBeasts(dt);
     lap(3);
-    updateWeather(dt);
+    updateTemperature(dt);
     lap(4);
-    updateAudio(dt);
+    updateWeather(dt);
     lap(5);
-    updateParticles(dt);
+    updateAudio(dt);
     lap(6);
+    updateParticles(dt);
 
     float t = time_;
     flicker_ = 0.5f + std::sin(t * 11.3f) * 0.22f + std::sin(t * 6.7f + 1.3f) * 0.16f;
@@ -1139,17 +1142,18 @@ void Engine::updatePlayer(float dt) {
     swim_ = lerpf(swim_, depth > 1.15f ? 1.f : 0.f, 1 - std::exp(-4 * dt));
     // sprint: only pushing forward, on dry-ish ground, with stamina left (~7 s of running, ~5 s to recover)
     const float mobility = combatMovement(playerCombat_);
+    const float coldMove = 1.f - 0.20f * coldK_;  // numb, shivering limbs
     const bool sprinting = sprintWanted_.load() && !dlg && iz > 0.5f && wade < 0.35f &&
                            !playerCombat_.winded && mobility == 1.f;
     if (sprinting) {
-        playerCombat_.stamina = std::max(0.f, playerCombat_.stamina - dt / 7.f);
+        playerCombat_.stamina = std::max(0.f, playerCombat_.stamina - dt / lerpf(7.f, 4.5f, coldK_));
         playerCombat_.staminaDelay = 24;
         if (playerCombat_.stamina <= 0) playerCombat_.winded = true;
     }
     staminaOut_.store(playerCombat_.winded ? -std::max(.001f, playerCombat_.stamina) : playerCombat_.stamina);
     sprintK_ = lerpf(sprintK_, sprinting ? 1.f : 0.f, 1 - std::exp(-5 * dt));
     const float topSpeed = lerpf(kWalkSpeed, kSprintSpeed, sprintK_) * (1.f - 0.45f * wade * (1 - swim_)) *
-                           (1.f - 0.5f * swim_) * (riding_ ? 2.1f : 1.f);
+                           (1.f - 0.5f * swim_) * (riding_ ? 2.1f : 1.f) * coldMove;
     Vec3 want = (fwd * iz + rgt * ix) * (topSpeed * mobility);
     float k = 1.f - std::exp(-(len > 0.01f ? 10.f : 14.f) * dt * (1.f - 0.6f * swim_));
     if (playerCombat_.current_state == CombatState::Dodging) {
@@ -1369,6 +1373,7 @@ void Engine::updateAtmosphere(float dt, bool snap) {
         // night response: cool + dim the ambient, darken the painted sky, lift exposure a touch and
         // grade towards blue. Driven by the sun's depth below the horizon so twilight stays smooth.
         const float night = smoothstep(0.06f, -0.22f, sunEl);  // 0 day, 1 deep night
+        night_ = night;
         a.ambientSky *= lerpf(1.f, 0.16f, night);
         a.ambientGround *= lerpf(1.f, 0.26f, night);
         a.exposure *= lerpf(1.f, 1.3f, night);
@@ -2694,11 +2699,262 @@ void Engine::updateBeasts(float dt) {
     }
 }
 
+// Ambient temperature and the player's fight against it. Everything here is driven by what is
+// actually around you: climate, altitude, time of day, weather, wetness, fire, shelter.
+void Engine::updateTemperature(float dt) {
+    auto g = gen();
+    const float climateTemp = g ? g->climate(camPos_.x, camPos_.z).temp : 0.55f;
+    // climate temp 0..1 -> air temperature in C: snowfields ~ -24, snowy mountains ~ -7,
+    // plains ~ +16, desert ~ +27, jungle ~ +33 (steep cold end, gentle warm end)
+    const float baseC = climateTemp < 0.3f ? lerpf(-28.f, 3.f, climateTemp / 0.3f)
+                                           : lerpf(3.f, 40.f, (climateTemp - 0.3f) / 0.7f);
+    const float groundH = probe_.gen ? std::max(0.f, probe_.height(camPos_.x, camPos_.z)) : 0.f;
+    const float altC = -groundH * 0.0065f;  // real lapse rate: 6.5 C per km
+    const float hour = clockHours_.load();
+    const float diurnal = std::cos((hour - 15.f) / 24.f * 2.f * PI);  // +1 at 15:00, -1 at 03:00
+    const float swing = 4.f + 5.f * (1.f - climateTemp);             // clear cold nights swing harder
+    float t = baseC + altC + diurnal * swing - wx_.rain * 2.f;       // falling precipitation cools the air
+    ambientC_ = clampf(t, -45.f, 48.f);
+    // precipitation type follows the actual air temperature, sticky through a storm
+    snowing_ = snowing_ ? ambientC_ < 2.f : ambientC_ < 0.5f;
+
+    // heat sources: nearest fire, or shelter inside a town
+    float fireHeat = 0.f;
+    for (const auto& f : fires_) {
+        const float d = std::hypot(f.pos.x - camPos_.x, f.pos.z - camPos_.z);
+        fireHeat = std::max(fireHeat, 1.f - smoothstep(1.2f, 7.f, d));
+    }
+    const float shelter = clampf(crowdNear_ * 1.3f, 0.f, 1.f);
+    heat_ = clampf(std::max(fireHeat, shelter * 0.75f), 0.f, 1.f);
+
+    // wet clothes / skin: rain, snow melt and swimming soak you; fire and shelter dry you
+    const float wetIn = swim_ > 0.5f ? 1.f : wx_.rain > 0.15f ? (snowing_ ? wx_.rain * 0.35f : wx_.rain) : 0.f;
+    if (wetIn > bodyWet_) bodyWet_ = std::min(wetIn, bodyWet_ + dt * 0.10f);
+    else bodyWet_ = std::max(wetIn, bodyWet_ - dt * (0.015f + 0.06f * heat_));
+
+    // wind chill: exposed, high, stormy or riding
+    float wind = 0.3f + 0.25f * clampf(groundH / 30.f, 0.f, 1.f) + 0.35f * wx_.rain + (riding_ ? 0.25f : 0.f);
+    wind *= 1.f - 0.6f * heat_;
+    float chill = 0.f;
+    if (ambientC_ < 10.f) chill += (10.f - ambientC_) * 0.22f * wind;
+    if (ambientC_ < 15.f) chill += (15.f - ambientC_) * 0.30f * bodyWet_;
+    feelsC_ = ambientC_ - chill + 6.f * heat_;
+
+    // core warmth drifts toward what the air does to you. Shivering burns energy; fire/shelter wins.
+    const float comfort = 12.f;
+    float rate = 0.f;
+    if (feelsC_ < comfort) {
+        float loss = (comfort - feelsC_) * 0.00022f;
+        loss *= 1.f + 0.9f * bodyWet_;
+        if (swim_ > 0.5f) loss *= 2.2f;
+        if (sprintK_ > 0.5f) loss *= 1.35f;
+        if (riding_) loss *= 1.15f;
+        rate -= loss * (1.f - 0.9f * heat_);
+    }
+    if (feelsC_ > comfort) rate += (feelsC_ - comfort) * 0.00035f;
+    rate += heat_ * 0.05f;
+    if (rate == 0.f && feelsC_ >= comfort) rate = 0.002f;
+    warmth_ = clampf(warmth_ + rate * dt, 0.f, 1.f);
+    coldK_ = smoothstep(0.72f, 0.25f, warmth_);
+
+    // shivering drains stamina and, at the extreme, health
+    if (playerCombat_.current_state != CombatState::Dead) {
+        if (coldK_ > 0.25f) playerCombat_.stamina = std::max(0.f, playerCombat_.stamina - dt * 0.045f * coldK_);
+        if (warmth_ < 0.12f) {
+            playerCombat_.health = std::max(0.06f, playerCombat_.health - dt * 0.012f);
+            combatHealthOut_.store(playerCombat_.health);
+        }
+    }
+
+    // breath vapor: exhale cycle speeds up when cold or out of breath
+    const float breathVis = smoothstep(13.f, -2.f, feelsC_);
+    breathTimer_ -= dt;
+    if (breathTimer_ <= 0.f) {
+        breathTimer_ = lerpf(4.4f, 2.3f, clampf(std::max(coldK_, sprintK_ * 0.7f), 0.f, 1.f));
+        if (breathVis > 0.02f) { breathT_ = 0.f; breathNext_ = 0; }
+    }
+
+    // aurora borealis: deep night, a cold-climate "magnetic latitude", clear-ish sky, slow solar storms
+    const float coldLat = smoothstep(0.42f, 0.14f, climateTemp);
+    auroraStormTimer_ -= dt;
+    if (auroraStormTimer_ <= 0.f) {
+        auroraStormTarget_ = rng_.next() < 0.55f ? rng_.range(0.35f, 1.f) : rng_.range(0.05f, 0.25f);
+        auroraStormTimer_ = rng_.range(45.f, 150.f);
+    }
+    auroraStorm_ = lerpf(auroraStorm_, auroraStormTarget_, 1.f - std::exp(-0.15f * dt));
+    const float clearSky = 1.f - 0.72f * smoothstep(0.15f, 0.8f, wx_.rain);
+    aurora_.update(dt, night_, coldLat, clearSky, auroraStorm_, camPos_.x, camPos_.z);
+
+    ambientCOut_.store(ambientC_);
+    feelsCOut_.store(feelsC_);
+    warmthOut_.store(warmth_);
+    updateSnowMask(dt);
+}
+
+// Footprints in snow: a sliding 256x256 mask (10.24 m, 4 cm per texel) anchored to the world
+// around the player. Steps stamp a small signed height brush; slopes and rim are baked into the
+// texture here so the terrain shader only needs one tap. Snowfall fills the prints back in.
+void Engine::snowRecenter(float x, float z) {
+    const float texel = kSnowSpan / kSnowMaskRes;
+    // Snap to coarse blocks, not texels: per-texel recentring would memmove the whole
+    // 256x256 mask and force a full texture re-upload every 4 cm travelled. A 32-texel
+    // block (1.28 m) keeps the player well inside the mask at a fraction of the cost.
+    const float block = texel * 32.f;
+    const float nx = std::round(x / block) * block;
+    const float nz = std::round(z / block) * block;
+    if (snowMask_.empty()) { snowMaskCX_ = nx; snowMaskCZ_ = nz; return; }
+    const float odx = (nx - snowMaskCX_) / texel, odz = (nz - snowMaskCZ_) / texel;
+    const int dx = (int)std::round(odx), dz = (int)std::round(odz);
+    if (dx == 0 && dz == 0) return;
+    snowMaskCX_ = nx;
+    snowMaskCZ_ = nz;
+    if (!snowMaskHas_) {  // nothing printed: just clear any decayed residue instead of shifting
+        std::fill(snowHeight_.begin(), snowHeight_.end(), 0.f);
+        std::fill(snowMask_.begin(), snowMask_.end(), (uint8_t)0);
+        return;
+    }
+    const int res = kSnowMaskRes;
+    auto shift = [res](void* data, int elemBytes, int sdx, int sdz) {
+        uint8_t* p = (uint8_t*)data;
+        const size_t rowB = (size_t)res * elemBytes;
+        if (sdx >= res || sdx <= -res || sdz >= res || sdz <= -res) {
+            std::memset(p, 0, rowB * res);
+            return;
+        }
+        auto row = [&](int dz_, int sz_) {
+            uint8_t* d = p + (size_t)dz_ * rowB;
+            uint8_t* s = p + (size_t)sz_ * rowB;
+            if (sdx > 0) {
+                std::memmove(d, s + (size_t)sdx * elemBytes, rowB - (size_t)sdx * elemBytes);
+                std::memset(d + rowB - (size_t)sdx * elemBytes, 0, (size_t)sdx * elemBytes);
+            } else if (sdx < 0) {
+                const size_t a = (size_t)-sdx * elemBytes;
+                std::memmove(d + a, s, rowB - a);
+                std::memset(d, 0, a);
+            } else {
+                std::memmove(d, s, rowB);
+            }
+        };
+        if (sdz > 0) {
+            for (int iz = 0; iz < res - sdz; ++iz) row(iz, iz + sdz);
+            std::memset(p + (size_t)(res - sdz) * rowB, 0, (size_t)sdz * rowB);
+        } else if (sdz < 0) {
+            const int adz = -sdz;
+            for (int iz = res - 1; iz >= adz; --iz) row(iz, iz - adz);
+            std::memset(p, 0, (size_t)adz * rowB);
+        } else {
+            for (int iz = 0; iz < res; ++iz) row(iz, iz);
+        }
+    };
+    shift(snowHeight_.data(), (int)sizeof(float), dx, dz);
+    shift(snowMask_.data(), 4, dx, dz);
+    if (snowMaskHas_) snowMaskVersion_++;
+}
+
+void Engine::updateSnowMask(float dt) {
+    if (snowMask_.empty()) return;
+    snowRecenter(camPos_.x, camPos_.z);
+    if (!snowMaskHas_) return;
+    snowDecayAcc_ += dt;
+    if (snowDecayAcc_ < 0.25f) return;
+    const float step = snowDecayAcc_;
+    snowDecayAcc_ = 0.f;
+    // fresh snowfall fills the prints; clear cold weather heals them slowly
+    const float rate = 0.008f + (snowing_ ? 0.055f * clampf(wx_.rain, 0.f, 1.f) : 0.f);
+    const float f = std::exp(-rate * step);
+    const int n = kSnowMaskRes * kSnowMaskRes;
+    float* h = snowHeight_.data();
+    uint8_t* m = snowMask_.data();
+    bool any = false;
+    for (int i = 0; i < n; ++i) {
+        float e = h[i] * f;
+        if (e > 0.004f || e < -0.004f) any = true;
+        else e = 0.f;
+        h[i] = e;
+    }
+    for (int i = 0; i < n; ++i) {
+        uint8_t* p = m + (size_t)i * 4;
+        p[0] = (uint8_t)(p[0] * f + 0.5f);
+        p[1] = (uint8_t)(128.f + (p[1] - 128.f) * f + 0.5f);
+        p[2] = (uint8_t)(128.f + (p[2] - 128.f) * f + 0.5f);
+        p[3] = (uint8_t)(p[3] * f + 0.5f);
+    }
+    snowMaskHas_ = any;
+    snowMaskVersion_++;
+}
+
+void Engine::snowStampFoot(float x, float z, float fx, float fz, float depth, float side) {
+    const int res = kSnowMaskRes;
+    const float texel = kSnowSpan / res;
+    if (snowMask_.empty()) {
+        snowHeight_.assign((size_t)res * res, 0.f);
+        snowMask_.assign((size_t)res * res * 4, 0);
+    }
+    snowRecenter(x, z);
+    if (std::fabs(fx) + std::fabs(fz) < 1e-4f) return;
+    const float half = kSnowSpan * 0.5f;
+    const float wx0 = snowMaskCX_ - half, wz0 = snowMaskCZ_ - half;
+    // alternate left/right feet, splayed slightly outward
+    const float rgtX = -fz, rgtZ = fx;
+    const float splay = side * 0.09f;
+    const float cs = std::cos(splay), sn = std::sin(splay);
+    const float dx = fx * cs - fz * sn, dz = fx * sn + fz * cs;
+    const float rrX = -dz, rrZ = dx;
+    const float cxf = x + rgtX * 0.105f * side, czf = z + rgtZ * 0.105f * side;
+    const float hu = 0.170f, hv = 0.078f;   // boot half length / half width (m)
+    const float reach = hu * 1.3f;
+    const int ix0 = std::max(0, (int)std::floor((cxf - reach - wx0) / texel));
+    const int ix1 = std::min(res - 1, (int)std::ceil((cxf + reach - wx0) / texel));
+    const int iz0 = std::max(0, (int)std::floor((czf - reach - wz0) / texel));
+    const int iz1 = std::min(res - 1, (int)std::ceil((czf + reach - wz0) / texel));
+    if (ix1 < ix0 || iz1 < iz0) return;
+    float* h = snowHeight_.data();
+    for (int iz = iz0; iz <= iz1; ++iz) {
+        const float wz = wz0 + (iz + 0.5f) * texel;
+        for (int ix = ix0; ix <= ix1; ++ix) {
+            const float wx = wx0 + (ix + 0.5f) * texel;
+            const float lx = wx - cxf, lz = wz - czf;
+            const float u = (lx * dx + lz * dz) / hu;
+            const float v = (lx * rrX + lz * rrZ) / hv;
+            const float r2 = u * u + v * v;
+            if (r2 > 1.69f) continue;
+            const float r = std::sqrt(r2);
+            const float core = 1.f - smoothstep(0.50f, 1.0f, r);
+            const float rim = smoothstep(0.86f, 1.02f, r) * (1.f - smoothstep(1.02f, 1.28f, r));
+            const float e = (core - rim * 0.30f) * depth;
+            float& hh = h[(size_t)iz * res + ix];
+            hh = clampf(hh + e, -0.40f, 1.25f);
+        }
+    }
+    // bake slopes / rim from the accumulated height in the affected box (plus one texel for normals)
+    const int bx0 = std::max(0, ix0 - 1), bx1 = std::min(res - 1, ix1 + 1);
+    const int bz0 = std::max(0, iz0 - 1), bz1 = std::min(res - 1, iz1 + 1);
+    auto H = [&](int ix, int iz) {
+        if (ix < 0 || iz < 0 || ix >= res || iz >= res) return 0.f;
+        return h[(size_t)iz * res + ix];
+    };
+    const float slope = 0.11f;
+    for (int iz = bz0; iz <= bz1; ++iz) {
+        for (int ix = bx0; ix <= bx1; ++ix) {
+            const float e = h[(size_t)iz * res + ix];
+            const float sx = clampf((H(ix + 1, iz) - H(ix - 1, iz)) / (2.f * texel) * slope, -1.f, 1.f);
+            const float sz = clampf((H(ix, iz + 1) - H(ix, iz - 1)) / (2.f * texel) * slope, -1.f, 1.f);
+            uint8_t* p = &snowMask_[(size_t)(iz * res + ix) * 4];
+            p[0] = (uint8_t)(clampf(e, 0.f, 1.f) * 255.f + 0.5f);
+            p[1] = (uint8_t)((0.5f + 0.5f * sx) * 255.f + 0.5f);
+            p[2] = (uint8_t)((0.5f + 0.5f * sz) * 255.f + 0.5f);
+            p[3] = (uint8_t)(clampf(-e / 0.25f, 0.f, 1.f) * 255.f + 0.5f);
+        }
+    }
+    snowMaskHas_ = true;
+    snowMaskVersion_++;
+}
+
 void Engine::updateWeather(float dt) {
     const auto& all = biomes();
     float chance = 0;
     for (int i = 0; i < (int)all.size() && i < 32; ++i) chance += hereWeights_[i] * all[i].rainChance;
-    const bool snow = dominant_ >= 0 && all[dominant_].snow;
+    const bool snow = snowing_;
     const int mode = weatherMode_.load();
     float rate = 0.06f;  // ~15 s from clear to a full downpour
     if (mode == 1) { wx_.target = 0; rate = 0.35f; }
@@ -2713,10 +2969,13 @@ void Engine::updateWeather(float dt) {
     wx_.rain += clampf(wx_.target - wx_.rain, -rate * dt, rate * dt);
     // the ground soaks up within ~20 s and dries over a minute or so
     wx_.wet += wx_.rain > wx_.wet ? std::min(wx_.rain - wx_.wet, dt * 0.05f) : -std::min(wx_.wet - wx_.rain, dt * 0.015f);
-    // lightning in heavy rain (never in snow): a double flicker every 8-25 s
+    // Thunderstorms need warm, moist, unstable air: cold rain barely sparks, snow almost never.
+    // A rare thundersnow can still fire in a heavy snowstorm near freezing.
+    const float thunderK = smoothstep(2.f, 20.f, ambientC_);
     wx_.flash = 0;
-    if (!snow && wx_.rain > 0.75f) {
-        wx_.flashTimer -= dt;
+    wx_.snowFlashTimer = std::max(0.f, wx_.snowFlashTimer - dt);
+    if (!snow && wx_.rain > 0.75f && thunderK > 0.08f) {
+        wx_.flashTimer -= dt * (0.15f + 0.85f * thunderK);
         if (wx_.flashTimer <= 0) {
             wx_.flashT = 0.0001f;
             wx_.flashTimer = rng_.range(8, 25);
@@ -2724,7 +2983,13 @@ void Engine::updateWeather(float dt) {
             thunderDelay_ = rng_.range(0.4f, 3.f);
             thunderGain_ = 1.2f - thunderDelay_ * 0.22f;
         }
+    } else if (snow && wx_.rain > 0.82f && ambientC_ > -12.f && ambientC_ < 1.f && wx_.snowFlashTimer <= 0.f) {
+        wx_.flashT = 0.0001f;
+        wx_.snowFlashTimer = rng_.range(240.f, 600.f);  // once every several minutes at most
+        thunderDelay_ = rng_.range(0.6f, 2.8f);
+        thunderGain_ = 0.8f - thunderDelay_ * 0.12f;
     }
+    if (snow && wx_.rain < 0.5f && wx_.snowFlashTimer < 90.f) wx_.snowFlashTimer = 90.f;
     if (wx_.flashT > 0) {
         wx_.flashT += dt;
         float t = wx_.flashT;
@@ -2780,7 +3045,7 @@ void Engine::updateAudio(float dt) {
             if (b->id == sp.id) prof = sp;
     // crickets at the fireside places, a little everywhere green
     if (b && b->fireflies) prof.crickets = std::max(prof.crickets, 0.35f);
-    const bool snow = b && b->snow;
+    const bool snow = snowing_;
     const float rain = wx_.rain;
     const float x = camPos_.x, z = camPos_.z;
     const float hours = clockHours_.load();
@@ -2845,6 +3110,26 @@ void Engine::updateAudio(float dt) {
         // quiet when strolling, heavier when running
         p.stepGain.store(0.18f + 0.22f * clampf(speed, 0.f, 1.f) + 0.3f * sprintK_);
         p.steps.fetch_add(1);
+    }
+    // footprints in the snow: a boot mark every short stride, alternating feet
+    {
+        const bool onFoot = !riding_ && swim_ <= 0.5f && prof.ground == Surface::Snow && crowdNear_ <= 0.25f &&
+                            !(probe_.gen && probe_.waterDepth(x, z) > 0.05f);
+        const float sp = std::hypot(player_.vx, player_.vz);
+        if (onFoot && sp > 0.5f) {
+            snowTrailAcc_ += sp * dt;
+            const float spacing = lerpf(0.42f, 0.56f, clampf(sp / kSprintSpeed, 0.f, 1.f));
+            while (snowTrailAcc_ >= spacing) {
+                snowTrailAcc_ -= spacing;
+                const float inv = 1.f / sp;
+                const float fx = player_.vx * inv, fz = player_.vz * inv;
+                snowFootSide_ = -snowFootSide_;
+                snowStampFoot(player_.x - fx * snowTrailAcc_, player_.z - fz * snowTrailAcc_, fx, fz,
+                              lerpf(0.58f, 0.86f, clampf(sprintK_, 0.f, 1.f)), snowFootSide_);
+            }
+        } else {
+            snowTrailAcc_ = 0.f;
+        }
     }
     // the horse: a hoofbeat every quarter of its stride, a little stutter in the gait
     if (riding_) {
@@ -3098,6 +3383,36 @@ void Engine::updateParticles(float dt) {
         float k = clampf(sp.life / 0.22f, 0.f, 1.f);
         points_.push_back({sp.p.x, sp.p.y, sp.p.z, 0.05f + 0.07f * (1 - k), 225, 232, 245, (uint8_t)(k * 150), 0});
     }
+    // breath vapor in the cold: soft puffs drifting from the mouth on each exhale
+    {
+        const float breathVis = smoothstep(13.f, -2.f, feelsC_);
+        if (breathT_ >= 0.f) {
+            breathT_ += dt;
+            const Vec3 fwd{-std::sin(player_.yaw), 0, -std::cos(player_.yaw)};
+            const Vec3 rgt{std::cos(player_.yaw), 0, -std::sin(player_.yaw)};
+            for (int i = breathNext_; i < 4 && breathT_ >= i * 0.13f; ++i) {
+                breathNext_ = i + 1;
+                const Vec3 p = camPos_ + fwd * 0.42f + rgt * 0.05f + Vec3{0, -0.13f, 0};
+                const Vec3 v = fwd * (0.38f + 0.14f * i) + rgt * rng_.range(-0.04f, 0.04f) + Vec3{0, 0.05f, 0};
+                const float life = rng_.range(0.9f, 1.35f);
+                breathPuffs_.push_back({p, v, life, life, rng_.range(0.016f, 0.030f), 0.34f * breathVis});
+            }
+            if (breathT_ > 0.55f) breathT_ = -1.f;
+        }
+        for (size_t i = 0; i < breathPuffs_.size();) {
+            auto& bp = breathPuffs_[i];
+            bp.life -= dt;
+            if (bp.life <= 0) { breathPuffs_[i] = breathPuffs_.back(); breathPuffs_.pop_back(); continue; }
+            bp.p += bp.v * dt;
+            bp.v = bp.v * (1.f - 1.6f * dt);
+            bp.v.y += 0.06f * dt;
+            const float k = clampf(bp.life / bp.maxLife, 0.f, 1.f);
+            const float a = bp.alpha * std::sin((1.f - k) * PI);
+            points_.push_back({bp.p.x, bp.p.y, bp.p.z, bp.size * (1.8f - 1.0f * k), 228, 236, 250,
+                               (uint8_t)(clampf(a, 0.f, 1.f) * 255), 0});
+            ++i;
+        }
+    }
     plap(6);
 }
 
@@ -3128,8 +3443,11 @@ FrameParams Engine::frameParams() {
     // steel-on-flesh ring: a fast decaying camera wobble through the hitstop frames (the
     // world clock freezes then, so the phase runs on the real-time spark clock)
     const float ring = hitstopFrames_ > 0 ? .0042f * (float)hitstopFrames_ * std::sin(combatShakePhase_) : 0.f;
-    f.view = Mat4::rotZ(-player_.roll - combatKick_ * .30f - ring * .55f) *
-             Mat4::rotX(-player_.pitch + combatKick_ + ring) *
+    const float shiver = coldK_ > 0.3f ? (coldK_ - 0.3f) * 0.014f : 0.f;
+    const float jitterZ = std::sin(time_ * 31.f) * shiver;
+    const float jitterX = std::sin(time_ * 37.f + 1.3f) * shiver * 0.6f;
+    f.view = Mat4::rotZ(-player_.roll - combatKick_ * .30f - ring * .55f - jitterZ) *
+             Mat4::rotX(-player_.pitch + combatKick_ + ring + jitterX) *
              Mat4::rotY(-player_.yaw) * Mat4::translation(-camPos_);
     f.camPos = camPos_;
     f.camRight = {f.view.m[0], f.view.m[4], f.view.m[8]};
@@ -3718,6 +4036,17 @@ FrameParams Engine::frameParams() {
             f.mountRigOn = true;
         }
     }
+    f.aurora = &aurora_.vertices();
+    f.auroraStrength = aurora_.strength();
+    if (!snowMask_.empty()) {
+        f.snowMask = snowMask_.data();
+        f.snowMaskVersion = snowMaskVersion_;
+        f.snowMaskRes = kSnowMaskRes;
+        f.snowCenterX = snowMaskCX_;
+        f.snowCenterZ = snowMaskCZ_;
+        f.snowSpan = kSnowSpan;
+        f.snowStrength = snowMaskHas_ ? 1.f : 0.f;
+    }
     f.particles = &points_;
     bool sparkBatch = false;
     for (const auto& spark : combatSparks_) {
@@ -3735,7 +4064,7 @@ FrameParams Engine::frameParams() {
     if (sparkBatch) f.particles = &framePoints_;
     f.rain = &rainLines_;
     f.creatures = &creatures_;
-    const bool snow = dominant_ >= 0 && biomes()[dominant_].snow;
+    const bool snow = snowing_;
     f.overcast = smoothstep(0.f, 0.6f, wx_.rain);
     f.wet = snow ? 0.f : wx_.wet;
     f.rainAmount = snow ? 0.f : wx_.rain;

@@ -22,3 +22,11 @@ jobs:
             tools/headless/combat_test.cpp app/src/main/cpp/engine/combat.cpp \
             -o "$RUNNER_TEMP/combat_test"
           "$RUNNER_TEMP/combat_test"
+
+      - name: Check duel sword geometry
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic \
+            -iquote app/src/main/cpp/engine \
+            tools/headless/sword_model_test.cpp app/src/main/cpp/engine/{sword_model,mesh}.cpp \
+            -o "$RUNNER_TEMP/sword_model_test"
+          "$RUNNER_TEMP/sword_model_test"

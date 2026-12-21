@@ -375,6 +375,8 @@ uniform highp vec4 uTerrainT;  // their tile sizes (metres per repeat)
 uniform vec4 uTerrain;         // x: which layer has glowing cracks (-1 none), y: crack slice, z: glow strength
 uniform highp vec4 uHaze;      // x, y: distance haze start / full; z, w: shadow fade start / end
 uniform vec4 uWeather;         // x: wetness 0..1, y: rain, z: lightning flash, w: unused
+uniform sampler2D uSnowMask;   // footprints: r pressed depth, gb slope x/z, a rim
+uniform highp vec4 uSnowRect;  // xy centre xz, z 1/span, w strength (0 = off)
 uniform vec3 uGlowCol;
 
 out vec4 oColor;
@@ -506,6 +508,8 @@ void main() {
     const bool useNm = false;
 #endif
     vec3 glow = vec3(0.0);
+    float snowD = 0.0, snowR = 0.0;
+    vec2 snowN = vec2(0.0);
     if (uMode == 5) {
         highp vec2 uvw = vUVL.xy;
         float w0 = vCol.a, w1 = vPrm.x, w2 = vPrm.y;
@@ -559,6 +563,27 @@ void main() {
         if (useNm) nxy = nxy / wsum * 2.0 - 1.0;
         albedo = vCol.rgb * acc.rgb;
         rough = acc.a;
+        // Trodden snow: one world-space mask tap darkens and compacts the snow, tilts the normal
+        // and lifts the pushed-up rim. Only chunks with a snow layer pay for the fetch.
+        if (uSnowRect.w > 0.0 && uTerrain.w >= 0.0) {
+            highp vec2 suv = (vWorld.xz - uSnowRect.xy) * uSnowRect.z + 0.5;
+            if (suv.x > 0.0 && suv.x < 1.0 && suv.y > 0.0 && suv.y < 1.0) {
+                float sw = 0.0;
+                if (abs(uTerrainL.x - uTerrain.w) < 0.5) sw = w0;
+                else if (abs(uTerrainL.y - uTerrain.w) < 0.5) sw = w1;
+                else if (abs(uTerrainL.z - uTerrain.w) < 0.5) sw = w2;
+                else if (abs(uTerrainL.w - uTerrain.w) < 0.5) sw = w3;
+                sw = sw / wsum * uSnowRect.w;
+                if (sw > 0.001) {
+                    vec4 smp = texture(uSnowMask, suv);
+                    snowD = smp.r * sw;
+                    snowR = smp.a * sw;
+                    snowN = (smp.gb * 2.0 - 1.0) * (clamp(max(smp.r, smp.a), 0.0, 1.0) * sw);
+                    albedo *= mix(vec3(1.0), vec3(0.74, 0.80, 0.92), snowD);
+                    albedo *= mix(1.0, 1.14, snowR);
+                }
+            }
+        }
         // THE far-field fix. Past ~80 m one tile is a handful of pixels, a mip of a tiling image is
         // still that image, and the eye resolves the repeat as a diagonal lattice no matter how the UV
         // is warped - displacement hides a repeat only while the displaced detail is still visible.
@@ -636,6 +661,7 @@ void main() {
     highp float dist = length(toCam);
     vec3 V = vec3(toCam / dist);
     if (useNm) N = perturb(N, nxy * (uMode == 5 ? 0.8 : 1.0), (uMode == 5) ? vUVL.xy / uTerrainT.x : vUVL.xy);
+    if (uMode == 5 && (snowD > 0.0 || snowR > 0.0)) N = normalize(N + vec3(snowN.x, 0.0, snowN.y));
 
     float emis = uMode == 5 ? 0.0 : vPrm.y;
     // rain: ground and up-facing surfaces darken as they soak (characters and foliage barely)
@@ -1243,6 +1269,90 @@ precision mediump float;
 in mediump vec4 vCol;
 out vec4 oColor;
 void main() { oColor = vec4(vCol.rgb * vCol.a, vCol.a); }
+)";
+
+// Aurora: additive ribbons at infinity (direction vectors, view rotation only). Drawn as
+// distinct vertical brush strokes of light, green base -> teal -> magenta/red upper fringe.
+inline const char* kAuroraVS = R"(#version 300 es
+layout(location = 0) in highp vec3 aDir;
+layout(location = 1) in highp vec3 aUVSheet;
+uniform highp mat4 uViewProjRot;
+out highp vec3 vDir;
+out mediump vec2 vUV;
+out mediump float vSheet;
+void main() {
+    vDir = aDir;
+    vUV = aUVSheet.xy;
+    vSheet = aUVSheet.z;
+    highp vec4 p = uViewProjRot * vec4(aDir, 0.0);
+    gl_Position = p.xyww;
+}
+)";
+
+inline const char* kAuroraFS = R"(#version 300 es
+precision mediump float;
+in highp vec3 vDir;
+in mediump vec2 vUV;
+in mediump float vSheet;
+uniform highp float uAuroraTime;
+uniform float uAuroraStrength;
+out vec4 oColor;
+
+float hash11(float p) {
+    p = fract(p * 0.1031);
+    p *= p + 33.33;
+    p *= p + p;
+    return fract(p);
+}
+float noise11(float x) {
+    float i = floor(x), f = fract(x);
+    float u = f * f * (3.0 - 2.0 * f);
+    return mix(hash11(i), hash11(i + 1.0), u);
+}
+
+void main() {
+    float u = vUV.x;
+    float v = vUV.y;
+    float t = uAuroraTime;
+    float s = vSheet * 17.0;
+    float gain = vSheet < 0.2 ? 1.0 : 0.52;
+
+    // Two thin vertical stroke layers, stretched in v and drifting slowly in u.
+    float n1 = noise11(u * 38.0 + s + t * 0.018);
+    float n2 = noise11(u * 67.0 + s * 2.3 - t * 0.026);
+    float rays = smoothstep(0.54, 0.70, n1);
+    float fine = smoothstep(0.60, 0.76, n2);
+
+    // Each stroke ends at its own height.
+    float cellA = floor(u * 38.0 + s);
+    float cellB = floor(u * 67.0 + s * 2.3);
+    float reachA = mix(0.42, 0.96, hash11(cellA + 5.0));
+    float reachB = mix(0.55, 1.00, hash11(cellB + 9.0));
+    float drift = 0.045 * sin(t * 0.21 + u * 9.0 + s);
+    float vv = clamp(v + drift * (0.3 + 0.7 * v), 0.0, 1.0);
+    float fadeA = 1.0 - smoothstep(reachA * 0.68, reachA, vv);
+    float fadeB = 1.0 - smoothstep(reachB * 0.80, reachB, vv);
+    float seg = noise11(vv * 3.6 + u * 5.0 + s + t * 0.11);
+    float strokes = rays * fadeA * (0.62 + 0.38 * seg) + fine * fadeB * 0.55;
+
+    // Slow brightness shimmer and gentle fold brightening.
+    float shimmer = 0.74 + 0.26 * noise11(u * 9.0 + s + t * 0.33) * (0.7 + 0.3 * sin(t * 0.55 + u * 13.0));
+    float fold = 0.78 + 0.42 * noise11(u * 11.0 + s * 0.7 + t * 0.07);
+
+    // Altitude band: violet fringe under a bright green base, teal, then magenta/red high.
+    vec3 col = vec3(0.14, 0.14, 0.62);
+    col = mix(col, vec3(0.16, 1.00, 0.40), smoothstep(0.045, 0.16, v));
+    col = mix(col, vec3(0.10, 0.72, 0.66), smoothstep(0.32, 0.46, v));
+    col = mix(col, vec3(0.92, 0.16, 0.54), smoothstep(0.54, 0.69, v));
+    col = mix(col, vec3(1.00, 0.22, 0.18), smoothstep(0.78, 0.96, v));
+
+    // Sharp-ish bottom edge and soft top fade; fade ribbon ends in u.
+    float vMask = smoothstep(0.0, 0.04, v) * (1.0 - smoothstep(0.88, 1.0, v));
+    float uEdge = smoothstep(0.0, 0.07, u) * smoothstep(0.0, 0.07, 1.0 - u);
+    float a = strokes * vMask * uEdge * gain * fold * shimmer;
+    if (a < 0.002) discard;
+    oColor = vec4(col * a * uAuroraStrength * 1.5, 0.0);
+}
 )";
 
 }  // namespace ash::shaders

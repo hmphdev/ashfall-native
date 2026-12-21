@@ -9,6 +9,7 @@
 
 #include "program_cache.h"
 #include "shaders.h"
+#include "sword_model.h"
 
 namespace {
 constexpr GLenum kTimeElapsed = 0x88BF;  // GL_TIME_ELAPSED_EXT
@@ -187,65 +188,8 @@ void main() {
 }
 )";
 
-// The cutting edge spans local Y=0 to Y=1; only the guard and handle extend past the base.
-// Flat faces, brighter bevels, a brass crossguard and a dark grip, all in one static mesh.
-// Y scales with the blade capsule length (drawSword's {1, len, 1}); X/Z are metres. The
-// proportions are a real two-hander: 10cm of steel at the base, and a grip long enough that
-// the off hand (seated ~0.25m down the handle by combat_anim's LEFT_GRIP_OFF) is on wood.
-MeshBuilder makeSword() {
-    MeshBuilder mesh;
-    Geo blade;
-    const Vec2 section[] = {{1, 0}, {.57f, 1}, {-.57f, 1}, {-1, 0}, {-.57f, -1}, {.57f, -1}};
-    auto p = [&](int i, float y, float width, float thickness) {
-        return Vec3{section[i].x * width, y, section[i].y * thickness};
-    };
-    auto face = [&](Vec3 a, Vec3 b, Vec3 c, Vec3 d, float tint, bool quad) {
-        Vec3 n = normalize(cross(b - a, c - a));
-        uint32_t k = blade.addVertex(a, n, {});
-        blade.addVertex(b, n, {});
-        blade.addVertex(c, n, {});
-        if (quad) blade.addVertex(d, n, {});
-        for (int i = 0; i < (quad ? 4 : 3); ++i) blade.col.push_back({tint, tint, tint});
-        blade.tri(k, k + 1, k + 2);
-        if (quad) blade.tri(k, k + 2, k + 3);
-    };
-    for (int i = 0; i < 6; ++i) {
-        const int j = (i + 1) % 6;
-        const float tint = i % 3 == 1 ? 0.69f : 1.f;
-        const Vec3 a = p(i, .78f, .037f, .011f), b = p(j, .78f, .037f, .011f);
-        face(p(i, 0, .050f, .0155f), a, b, p(j, 0, .050f, .0155f), tint, true);
-        face(a, {0, 1, 0}, b, {}, tint, false);
-    }
-    Material steel, brass, leather;
-    steel.color = 0xcde3f7; steel.metalness = 1.f;
-    brass.color = 0xb98342; brass.metalness = 0.55f;
-    leather.color = 0x462f34;
-    mesh.add(blade, Mat4::identity(), steel);
-    mesh.add(geoBox(.19f, .036f, .050f), Mat4::translation({0, -.016f, 0}), brass);
-    mesh.add(geoCylinder(.021f, .018f, .27f, 6), Mat4::translation({0, -.155f, 0}), leather);
-    mesh.add(geoCylinder(.024f, .020f, .028f, 6), Mat4::translation({0, -.302f, 0}), brass);
-    return mesh;
-}
-
-// Same sword-local profile, with an open throat at y=0. The steel can slide through it.
-MeshBuilder makeScabbard() {
-    MeshBuilder mesh;
-    Material leather, brass;
-    leather.color = 0x353039;
-    brass.color = 0x8d6037; brass.metalness = .55f;
-    auto walls = [&](float start, float end, float trim, const Material& mat) {
-        const float h = end - start, y = (start + end) * .5f;
-        for (float side : {-1.f, 1.f}) {
-            mesh.add(geoBox(.13f + trim * 2, h, .012f + trim), Mat4::translation({0, y, side * (.025f + trim * .5f)}), mat);
-            mesh.add(geoBox(.012f + trim, h, .038f + trim * 2), Mat4::translation({side * (.059f + trim * .5f), y, 0}), mat);
-        }
-    };
-    walls(0, 1.015f, 0, leather);
-    walls(-.008f, .044f, .004f, brass);
-    walls(.94f, 1.018f, .004f, brass);
-    mesh.add(geoBox(.13f, .018f, .062f), Mat4::translation({0, 1.018f, 0}), brass);
-    return mesh;
-}
+// Detailed duel sword + open scabbard live in sword_model.cpp (same sword-local
+// Y=0 guard .. Y=1 tip, X/Z in metres; drawSword scales Y to the capsule length).
 
 // Sword-local: +Y points to the tip, +Z faces the wielder in the upright pose.
 constexpr Vec3 kWrist{.038f, -.115f, .064f};
@@ -463,12 +407,14 @@ bool Renderer::buildLit(int debug) {
         lp.tex = U("uTex"); lp.nrm = U("uNrm"); lp.shadow = U("uShadow"); lp.debug = U("uDebug");
         lp.shadowTaps = U("uShadowTaps"); lp.normalMap = U("uNormalMap"); lp.terrain = U("uTerrain");
         lp.glowCol = U("uGlowCol"); lp.toon = U("uToon"); lp.outline = U("uOutline"); lp.weather = U("uWeather");
+        lp.snowMask = U("uSnowMask"); lp.snowRect = U("uSnowRect");
         // Sampler assignments belong to the program, not the frame. Binary loads
         // start with default uniforms too, so initialize on both link paths.
         glUseProgram(p);
         if (lp.tex >= 0) glUniform1i(lp.tex, 0);
         if (lp.shadow >= 0) glUniform1i(lp.shadow, 1);
         if (lp.nrm >= 0) glUniform1i(lp.nrm, 2);
+        if (lp.snowMask >= 0) glUniform1i(lp.snowMask, 3);
         modelIsIdentity_[m] = false;
         litStamp_[m] = 0;
     }
@@ -599,10 +545,11 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     particleProg_ = linkProgram(cache, "particle", shaders::kParticleVS, shaders::kParticleFS);
     waterProg_ = linkProgram(cache, "water", shaders::kWaterVS, std::string(shaders::kWaterFSHead) + shaders::kFinalize + shaders::kWaterFSBody);
     lineProg_ = linkProgram(cache, "line", shaders::kLineVS, shaders::kLineFS);
+    auroraProg_ = linkProgram(cache, "aurora", shaders::kAuroraVS, shaders::kAuroraFS);
     swordProg_.id = linkProgram(cache, "sword", kSwordVS, std::string(kSwordFS) + shaders::kFinalize + kSwordFSBody);
     combatMark_.id = linkProgram(cache, "combat-mark", kCombatMarkVS, kCombatMarkFS);
     if (!shadowProg_ || !shadowCutProg_ || !skyProg_ || !glowProg_ || !particleProg_ || !waterProg_ || !lineProg_ ||
-        !swordProg_.id || !combatMark_.id) return false;
+        !auroraProg_ || !swordProg_.id || !combatMark_.id) return false;
     GLuint p = 0;
     auto U = [&](const char* n) { return glGetUniformLocation(p, n); };
 
@@ -626,6 +573,8 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     wt_.haze = U("uHaze"); wt_.fogCol = U("uFogCol");
     p = lineProg_;
     lnVP_ = U("uViewProj");
+    p = auroraProg_;
+    auroraVPR_ = U("uViewProjRot"); auroraTime_ = U("uAuroraTime"); auroraStrength_ = U("uAuroraStrength");
     p = glowProg_;
     glVP_ = U("uViewProj"); glCam_ = U("uCam"); glRight_ = U("uRight"); glUp_ = U("uUp"); glFlick_ = U("uFlick");
     p = particleProg_;
@@ -638,12 +587,12 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     swordProg_.exposure = U("uExposure"); swordProg_.grade = U("uGrade"); swordProg_.invRes = U("uInvRes");
     p = combatMark_.id;
     combatMark_.anchor = U("uAnchor"); combatMark_.sizes = U("uSizes"); combatMark_.cue = U("uCue");
-    sword_ = uploadMesh(makeSword());
+    sword_ = uploadMesh(makeDuelSword());
     MeshBuilder hand;
     addSwordHand(hand);
     swordHand_ = uploadMesh(hand);
     swordSleeve_ = uploadMesh(makeSwordSleeve());
-    scabbard_ = uploadMesh(makeScabbard());
+    scabbard_ = uploadMesh(makeDuelScabbard());
 
     {
         MeshBuilder dome;
@@ -678,10 +627,35 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(LineVertex), (void*)0);
     glEnableVertexAttribArray(1);
     glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(LineVertex), (void*)12);
+    static_assert(sizeof(AuroraVertex) == 24, "aurora vertex layout");
+    glGenVertexArrays(1, &auroraVao_);
+    glBindVertexArray(auroraVao_);
+    glGenBuffers(1, &auroraVbo_);
+    glBindBuffer(GL_ARRAY_BUFFER, auroraVbo_);
+    auroraCap_ = 4096;
+    glBufferData(GL_ARRAY_BUFFER, auroraCap_ * sizeof(AuroraVertex), nullptr, GL_STREAM_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(AuroraVertex), (void*)0);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(AuroraVertex), (void*)12);
     glBindVertexArray(0);
 
     // ---- texture arrays ----
     nrmArray_ = 0;  // never reuse or delete a texture name from the previous context
+    // Footprint mask on snow: 256x256 RGBA8, uploaded only when the engine stamps or fades a print.
+    snowLayer_ = tex.find("snow");
+    snowVersion_ = ~0u;
+    glGenTextures(1, &snowTex_);
+    glBindTexture(GL_TEXTURE_2D, snowTex_);
+    {
+        const std::vector<uint8_t> zero((size_t)kSnowMaskRes * kSnowMaskRes * 4, 0);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, kSnowMaskRes, kSnowMaskRes, 0, GL_RGBA, GL_UNSIGNED_BYTE, zero.data());
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
     pendingNormals_ = &tex;
     // Cutout cards overlap heavily and are viewed edge-on. Don't spend the terrain's
     // anisotropic footprint on transparent leaf texels. Filter within the closest authored mip.
@@ -1559,7 +1533,9 @@ void Renderer::frameUniforms() {
     glUniform1i(lit_.debug, f.debug);
     glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
     glUniform1i(lit_.normalMap, quality_.normalMaps ? 1 : 0);
-    glUniform4f(lit_.terrain, -1.f, 0.f, 0.f, 0.f);
+    glUniform4f(lit_.terrain, -1.f, 0.f, 0.f, -1.f);
+    if (lit_.snowRect >= 0)
+        glUniform4f(lit_.snowRect, f.snowCenterX, f.snowCenterZ, 1.f / std::max(f.snowSpan, 0.1f), f.snowStrength);
 }
 
 // The frame's light from the blended atmosphere and the two skies it fades between.
@@ -1660,7 +1636,8 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
             sleeveModel[i] = toWorld * Mat4::translation(wrist) * Mat4::alignY(arm) * Mat4::scale({1, length(arm), 1});
         }
     } else {
-        const float r = std::max(.19f * len, blade.radius);  // include the hilt beyond the base
+        // Include the pommel behind the base and the swept guard on either side.
+        const float r = std::max({.39f * len, .22f, blade.radius});
         if (!visible({std::min(base.x, blade.tip.x) - r, std::min(base.y, blade.tip.y) - r, std::min(base.z, blade.tip.z) - r},
                      {std::max(base.x, blade.tip.x) + r, std::max(base.y, blade.tip.y) + r, std::max(base.z, blade.tip.z) + r})) return;
         swordPose = Mat4::translation(base) * Mat4::alignY(span);
@@ -1843,6 +1820,12 @@ void Renderer::render(const FrameParams& f) {
         float l = hemiSky_.x * 0.2126f + hemiSky_.y * 0.7152f + hemiSky_.z * 0.0722f;
         curHemiSky_ = lerp(hemiSky_, Vec3{l * 0.95f, l * 1.0f, l * 1.1f} * 1.05f, oc * 0.85f) +
                       Vec3{0.75f, 0.8f, 1.0f} * (f.flash * 2.5f);
+        if (f.auroraStrength > 0.f) {
+            // aurora green spill on snow and hills
+            const float as = clampf(f.auroraStrength, 0.f, 1.f);
+            curHemiSky_ += Vec3{0.07f, 0.34f, 0.20f} * as;
+            fogCol_ += Vec3{0.015f, 0.06f, 0.035f} * as;
+        }
         storm_ = Vec3{0.86f, 0.9f, 1.0f} * (skyLum_ * 0.9f);
     }
     // Select only resident tiers. One decision for both halves of a tree and all passes;
@@ -1893,6 +1876,13 @@ void Renderer::render(const FrameParams& f) {
     glBindTexture(GL_TEXTURE_2D, shadowTex_);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D_ARRAY, nrmArray_);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, snowTex_);
+    if (f.snowMask && f.snowMaskRes == kSnowMaskRes && f.snowStrength > 0.f && f.snowMaskVersion != snowVersion_) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kSnowMaskRes, kSnowMaskRes, GL_RGBA, GL_UNSIGNED_BYTE, f.snowMask);
+        snowVersion_ = f.snowMaskVersion;
+    }
+    glActiveTexture(GL_TEXTURE0);
     frame_ = &f;
     ++frameNo_;
     litCur_ = -1;
@@ -1980,7 +1970,8 @@ void Renderer::render(const FrameParams& f) {
             glUniform4f(lit_.terrainL, (float)w.terrainLayers[0], (float)w.terrainLayers[1], (float)w.terrainLayers[2],
                         (float)w.terrainLayers[3]);
             glUniform4f(lit_.terrainT, w.terrainTile[0], w.terrainTile[1], w.terrainTile[2], w.terrainTile[3]);
-            glUniform4f(lit_.terrain, w.glowSlot >= 0 ? (float)w.glowSlot : -1.f, (float)w.glowLayer, w.glowStrength, 0.f);
+            glUniform4f(lit_.terrain, w.glowSlot >= 0 ? (float)w.glowSlot : -1.f, (float)w.glowLayer, w.glowStrength,
+                        snowLayer_ >= 0 ? (float)snowLayer_ : -1.f);
             setVec3(lit_.glowCol, w.glowColor);
             drawCells(c->terrain, w.terrainCells, mode, 0.f, c->dist <= kShadowCull);
         }
@@ -2098,6 +2089,28 @@ void Renderer::render(const FrameParams& f) {
     glUniform1f(skyFlash_, f.flash);
     glBindVertexArray(skyDome_.vao);
     if (!(f.debug & DBG_NO_SKY)) issueElements(GL_TRIANGLES, skyDome_.count, skyDome_.indexType, nullptr), draws_++;
+    if (f.aurora && !f.aurora->empty() && f.auroraStrength > 0.001f && !(f.debug & DBG_NO_SKY)) {
+        otherProgram(auroraProg_);
+        glUniformMatrix4fv(auroraVPR_, 1, GL_FALSE, vpr.m);
+        glUniform1f(auroraTime_, f.time);
+        glUniform1f(auroraStrength_, f.auroraStrength);
+        glDepthFunc(GL_LEQUAL);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE);
+        glBindVertexArray(auroraVao_);
+        glBindBuffer(GL_ARRAY_BUFFER, auroraVbo_);
+        const size_t n = f.aurora->size();
+        if (n > auroraCap_) {
+            auroraCap_ = n;
+            glBufferData(GL_ARRAY_BUFFER, auroraCap_ * sizeof(AuroraVertex), nullptr, GL_STREAM_DRAW);
+        }
+        glBufferSubData(GL_ARRAY_BUFFER, 0, n * sizeof(AuroraVertex), f.aurora->data());
+        issueArrays(GL_TRIANGLES, 0, (GLsizei)n);
+        draws_++;
+        glDepthFunc(GL_LESS);
+        glDisable(GL_BLEND);
+    }
     glDepthFunc(GL_LESS);
 
     // ---- transparent: water, street decals, flames, particles, rain, glows ----

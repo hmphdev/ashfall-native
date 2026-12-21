@@ -13,6 +13,7 @@
 #include "ambient.h"
 #include "assets.h"
 #include "audio.h"
+#include "aurora.h"
 #include "combat.h"
 #include "mind/melee.h"
 #include "renderer.h"
@@ -49,6 +50,9 @@ public:
     void setDialogueOpen(bool open);
     void setSprint(bool on) { sprintWanted_.store(on); }
     float stamina() const { return staminaOut_.load(); }  // 0..1, negative while winded
+    float temperature() const { return ambientCOut_.load(); }  // air temperature, degrees C
+    float feelsLike() const { return feelsCOut_.load(); }      // wind/wet adjusted, degrees C
+    float warmth() const { return warmthOut_.load(); }         // 0..1 core warmth (1 = warm)
     void combatAttack() { combatButtons_.fetch_or(1); }
     void combatDodge() { combatButtons_.fetch_or(2); }
     void toggleSword() { combatButtons_.fetch_or(8); }
@@ -186,6 +190,10 @@ private:
     static Mat4 breath(float t, float phase, float chestY);
     void updateParticles(float dt);
     void updateWeather(float dt);
+    void updateTemperature(float dt);
+    void updateSnowMask(float dt);       // recentre and fill in the footprint mask
+    void snowRecenter(float x, float z);
+    void snowStampFoot(float x, float z, float fx, float fz, float depth, float side);
     void updateAudio(float dt);
     FrameParams frameParams();
 
@@ -287,6 +295,7 @@ private:
     int clothBudgetMax() const { return quality_ == QUALITY_HIGH ? kClothParticleBudget * 2 : kClothParticleBudget; }
     float phaseMs_[7] = {}, partMs_[7] = {};
     std::atomic<float> rainNow_{0};
+    std::atomic<float> ambientCOut_{12.f}, feelsCOut_{12.f}, warmthOut_{1.f};
     std::atomic<float> clockHours_{8.f};  // world time, hours; advanced by update()
     static constexpr float kDaySeconds = 24.f * 60.f;  // one in-game day of play
     std::atomic<float> poseX_{0}, poseZ_{0}, poseYaw_{0};
@@ -436,7 +445,26 @@ private:
     AmbientEvents ambientEv_;
     std::vector<LineVertex> creatures_;
     // weather (GL thread): rain = current intensity, target = where it's heading; wet lags behind
-    struct { float rain = 0, target = 0, timer = 30, wet = 0, flash = 0, flashTimer = 10, flashT = 0; } wx_;
+    struct { float rain = 0, target = 0, timer = 30, wet = 0, flash = 0, flashTimer = 10, flashT = 0, snowFlashTimer = 240; } wx_;
+    // temperature and cold (GL thread): ambient/feels-like in C, warmth 0..1, coldK 0 comfortable..1 freezing
+    float ambientC_ = 12.f, feelsC_ = 12.f, night_ = 0.f, warmth_ = 1.f, coldK_ = 0.f, bodyWet_ = 0.f, heat_ = 0.f;
+    bool snowing_ = false;
+    // cold breath: exhale timer and the puffs drifting out in front of the mouth
+    struct BreathPuff { Vec3 p{}, v{}; float life = 0, maxLife = 1, size = 0.04f, alpha = 0.2f; };
+    std::vector<BreathPuff> breathPuffs_;
+    float breathTimer_ = 1.5f, breathT_ = -1.f;
+    int breathNext_ = 0;
+    // footprints in snow: a world-anchored 256x256 mask around the player, RGBA8
+    // r = pressed depth, gb = surface slope x/z (0.5 = flat), a = pushed-up rim
+    std::vector<float> snowHeight_;      // signed height (positive = lowered), for slopes
+    std::vector<uint8_t> snowMask_;
+    float snowMaskCX_ = 0, snowMaskCZ_ = 0;
+    uint32_t snowMaskVersion_ = 1;
+    float snowDecayAcc_ = 0, snowTrailAcc_ = 0, snowFootSide_ = 1.f;
+    bool snowMaskHas_ = false;
+    // aurora: slow solar-storm activity and the curtain mesh
+    float auroraStorm_ = 0.4f, auroraStormTarget_ = 0.6f, auroraStormTimer_ = 20.f;
+    Aurora aurora_;
     float waterNear_ = 0, waterTimer_ = 0;
     float canopy_ = 0, canopyTimer_ = 0;  // 0 open ground .. 1 under a closed canopy (the leaves' bed)
     std::vector<PointVertex> points_, framePoints_;  // merged only while a melee burst is alive

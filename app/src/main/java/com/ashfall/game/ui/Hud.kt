@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.ashfall.game.NativeEngine
+import kotlin.math.roundToInt
 
 /** FPS readout; tapping it cycles the quality preset, long-pressing cycles the perf probes. */
 @OptIn(ExperimentalFoundationApi::class)
@@ -89,6 +90,28 @@ fun StatsChip(fps: Int, quality: String, hint: String, hintVisible: Boolean, not
                     .padding(horizontal = 9.dp, vertical = 5.dp),
             )
         }
+    }
+}
+
+/** Small diegetic cold readout: appears only when the air bites or core warmth drops. */
+@Composable
+fun ColdChip(feelsLike: Float, warmth: Float, modifier: Modifier = Modifier) {
+    val show = feelsLike < 12f || warmth < 0.85f
+    val freezing = warmth < 0.25f || feelsLike < 0f
+    AnimatedVisibility(visible = show, enter = fadeIn(tween(350)), exit = fadeOut(tween(500)), modifier = modifier) {
+        BasicText(
+            "❄ ${feelsLike.roundToInt()}°C · ${if (freezing) "Freezing" else "Cold"}",
+            style = Ash.chip.copy(
+                color = if (freezing) Ash.Danger else Ash.Paper.copy(alpha = 0.85f),
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+            ),
+            modifier = Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .background(Ash.Glass)
+                .border(1.dp, Ash.GlassStroke, RoundedCornerShape(10.dp))
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+        )
     }
 }
 

@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "assets.h"
+#include "aurora.h"
 #include "combat.h"
 #include "platform.h"
 #include "world.h"
@@ -12,6 +13,9 @@ namespace ash {
 // The sun's azimuth at solar noon (it sets behind the far end of the village road). The day/night
 // arc in Engine::updateAtmosphere centres the sun's daily sweep on this; defined in renderer.cpp.
 extern const float kSunAzimuth;
+
+// Footprint mask resolution; the snow shader samples the same size.
+static constexpr int kSnowMaskRes = 256;
 
 struct PointVertex {
     float x, y, z, size;
@@ -154,6 +158,13 @@ struct FrameParams {
     const std::vector<PointVertex>* particles = nullptr;
     const std::vector<LineVertex>* rain = nullptr;  // streaks, two vertices each
     const std::vector<LineVertex>* creatures = nullptr;  // birds, insects, leaves: flat triangles
+    const std::vector<AuroraVertex>* aurora = nullptr;  // northern lights ribbons (world-space sky directions)
+    float auroraStrength = 0;
+    // footprint mask on snow (RGBA8, res x res): r = pressed depth, gb = slope, a = rim
+    const uint8_t* snowMask = nullptr;
+    uint32_t snowMaskVersion = 0;
+    int snowMaskRes = 0;
+    float snowCenterX = 0, snowCenterZ = 0, snowSpan = 10.24f, snowStrength = 0;
     // weather: overcast dims the sun and greys the sky, wet darkens the ground, flash = lightning
     float overcast = 0, wet = 0, rainAmount = 0, flash = 0;
     int debug = 0;  // DebugFlags
@@ -199,7 +210,7 @@ private:
         GLint viewProj, model, model2, nrmMat, nrmMat2, skin, breath, rig, rigOn, fade, push, shadowVP, time, cam, sunDir,
             sunCol, hemiSky, hemiGround, plPos, plCol, fogCol, fogSunCol, skySunDir, shadowTexel, mode, fxAlpha,
             exposure, grade, invRes, tex, nrm, shadow, debug, shadowTaps, normalMap, terrain, terrainL, terrainT, haze,
-            glowCol, toon, outline, weather;
+            glowCol, toon, outline, weather, snowMask, snowRect;
     };
     struct ChunkGpu {
         const World* w = nullptr;
@@ -299,7 +310,7 @@ private:
 
     LitProgram lit_{};
     GLuint shadowProg_ = 0, shadowCutProg_ = 0, skyProg_ = 0, glowProg_ = 0, particleProg_ = 0, waterProg_ = 0,
-           lineProg_ = 0;
+           lineProg_ = 0, auroraProg_ = 0;
     struct {
         GLint viewProj, tex, nrm, sky, ripple, time, cam, sunDir, sunCol, hemiSky, shallow, deep, skyRot, skyLift,
             skyScale, overcast, weather, exposure, grade, invRes, haze, fogCol;
@@ -315,6 +326,12 @@ private:
     GLint lnVP_ = -1, skyOvercast_ = -1, skyFlash_ = -1;
     GLuint lineVao_ = 0, lineVbo_ = 0;
     size_t lineCap_ = 0;
+    GLuint snowTex_ = 0;
+    uint32_t snowVersion_ = ~0u;
+    int snowLayer_ = -1;
+    GLuint auroraVao_ = 0, auroraVbo_ = 0;
+    size_t auroraCap_ = 0;
+    GLint auroraVPR_ = -1, auroraTime_ = -1, auroraStrength_ = -1;
     std::vector<LineVertex> echoVerts_;  // slash-echo ribbon scratch, rebuilt per frame
     GLint shLightVP_ = -1, shModel_ = -1, scLightVP_ = -1, scModel_ = -1, scTex_ = -1;
     GLint skySat_ = -1, skyVPR_ = -1, skyRot_ = -1, skyLift_ = -1, skyScale_ = -1, skySun_ = -1, skyDisc_ = -1, skyFog_ = -1,
