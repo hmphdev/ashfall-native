@@ -782,9 +782,18 @@ def build_blender_scene(all_frames, blend_path):
             blade.keyframe_insert("scale", frame=offset + fi + 1)
             bpy.context.view_layer.update()
 
-        # linear interpolation: exact replay of the baked frames between keys
+        # linear interpolation: exact replay of the baked frames between keys.
+        # Blender 4.4+ slotted actions: fcurves live on channelbags, not the Action.
         for act in (rig_action, blade_action):
-            for fc in act.fcurves:
+            fcurves = getattr(act, "fcurves", None)
+            if fcurves is None:  # slotted action (Blender >= 4.4)
+                fcurves = []
+                for layer in act.layers:
+                    for strip in layer.strips:
+                        cb = getattr(strip, "channelbag", None)
+                        if cb is not None:
+                            fcurves.extend(cb.fcurves)
+            for fc in fcurves:
                 for kp in fc.keyframe_points:
                     kp.interpolation = 'LINEAR'
 
