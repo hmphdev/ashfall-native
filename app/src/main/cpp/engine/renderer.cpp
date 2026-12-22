@@ -1728,18 +1728,32 @@ static ViewModelSpan viewModelMap(const FrameParams& f, const Capsule& blade) {
     // Give the downward follow-through room on screen instead of letting the tip drop out
     // of the viewmodel just as it reaches floor height. Echoes use this same framing.
     const float lowCut = smoothstep(.42f, .95f, -vm.axis.y);
-    // Screen path from the baked swing: guard pulls up to the sword-side shoulder when
-    // the blade cocks back/high, sweeps left through the cut; a forward-pointing blade
-    // sits deeper so idle reads short instead of looming. Hitbox/enemy untouched.
-    const float liftCut = std::max(smoothstep(-.55f, .05f, vm.axis.z), smoothstep(.90f, 1.28f, vm.axis.y));
-    const float fwdCut = 1.f - smoothstep(-1.0f, -.2f, vm.axis.z);
-    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) +
-               .42f * lowCut + .32f * liftCut + .45f * fwdCut;
-    // Guard travel amplified around ready (relSide .31, rel.y -.36 at eye 1.68).
-    vm.side = std::min(.025f + 1.07f * dot(rel, levelRight) + .22f * liftCut, .56f * vm.depth / f.proj.m[0]);
-    vm.low = .041f + 1.38f * rel.y + .08f * lowCut + .26f * liftCut;
+    // Coefficients match the GIF's viewmodel exactly (verified 0.000 NDC at keyframes);
+    // later amplified travel diverged from that approved screen path. Hitbox unaffected.
+    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) + .42f * lowCut;
+    vm.side = std::min(.18f + .57f * dot(rel, levelRight), .56f * vm.depth / f.proj.m[0]);
+    vm.low = -.59f + .48f * (rel.y + .64f) + .08f * lowCut;
     vm.base = f.camPos + f.camRight * vm.side + f.camUp * vm.low - back * vm.depth;
     return vm;
+}
+
+// Blade frame: Y along the blade, X across the flat, Z the flat normal (mesh: width along
+// local X, flat faces +Z). alignY's minimal rotation whips the flat ~63°/tick mid-cut, so
+// settle rolls it onto the view-pinned frame: X (near-)perpendicular to the blade on screen,
+// flat facing the camera — the flat leads the cut, no whip. At low settle the blade is aligned
+// with the scabbard axis; the roll happens as it leaves the sheath. `axis` is camera-space
+// (right/up/back), so the pinned reference is +Z (back).
+static Mat4 bladeFrame(Vec3 axis, float settle) {
+    const Vec3 ax = normalize(axis);
+    const Mat4 base = Mat4::alignY(ax);
+    if (settle <= 0.f) return base;
+    Vec3 across = cross(ax, Vec3{0, 0, 1});
+    const float m = length(across);
+    if (m < .06f) return base;  // blade aimed at the eye: width undefined, keep minimal roll
+    across *= 1.f / m;
+    const Vec3 x0 = base.dir(Vec3{1, 0, 0});
+    const float phi = std::atan2(dot(ax, cross(x0, across)), std::max(dot(x0, across), -1.f));
+    return base * Mat4::rotY(phi * settle);
 }
 
 void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsule& blade, bool player) {
@@ -1769,7 +1783,7 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
         Vec3 swordBase = lerp(extracted, guard, settle);
         // While turning, stay out in front of the camera even if the hilt has been pulled close.
         swordBase.z -= .40f * 4.f * settle * (1.f - settle);
-        const Mat4 grip = Mat4::alignY(lerp(sheathAxis, normalize(vm.axis), settle));
+        const Mat4 grip = bladeFrame(lerp(sheathAxis, normalize(vm.axis), settle), settle);
         swordPose = toWorld * Mat4::translation(swordBase) * grip;
         for (int i = 0; held && i < 2; ++i) {
             Vec3 socket = i == 0 ? kWrist : leftHand.point(kWrist);
