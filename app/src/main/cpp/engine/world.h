@@ -58,6 +58,10 @@ struct SmokeSource { Vec3 pos; float size; };
 struct Layers {
     int flat = 0, soft = 0, plaster = 0, beam = 0, planks = 0, shingles = 0, stone = 0, path = 0,
         barkPine = 0, barkOak = 0, ruin = 0, sandstone = 0, linen = 0, wool = 0, leather = 0;
+    // Fractal-tree slices, resolved by name in World::build via
+    // resolveFractalLayers() (missing names fall back to sibling slices).
+    int barkRedwood = 0, barkPalm = 0, barkCherry = 0, barkCharred = 0;
+    int leafClump = 0, pineClump = 0, pineSnow = 0, cherryClump = 0, tropicFrond = 0;
     std::vector<bool> cutout;  // per slice
 };
 
@@ -108,6 +112,7 @@ struct World {
     // structures are made with GEO_SIMPLE primitives.
     int detail = 0;
     bool balancedBudget = false;  // visual build policy from the chunk request, independent of detail/placement
+    bool fractal = false;         // fractal-tree snapshot this chunk was queued with (job-owned, like bakeKey)
     const WorldGen* gen = nullptr;
     float x0() const { return cx * kChunk; }
     float z0() const { return cz * kChunk; }
@@ -212,7 +217,7 @@ struct World {
     void selectTreeLods(float cameraX, float cameraZ, TreeChoices& choices, TreeBlend& blend,
                         bool budgetBands = false) const;
     void build(const WorldGen& g, int cx, int cz, int detail, const TexturePak& tex, const MeshPak& meshes,
-               bool balancedBudget = false);
+               bool balancedBudget = false, bool fractal = false);
     // Ground height. A chunk asks the generator; the engine's probe (enableHeightCache) answers from a
     // cache of the 2 m grid the near terrain mesh is built on, interpolated over the same triangles, so
     // the hundreds of per-frame questions (feet, particles, birds, rain) cost a table lookup and agree

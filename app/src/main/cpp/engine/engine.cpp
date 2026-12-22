@@ -1,4 +1,6 @@
 #include "engine.h"
+#include "fractal_tree.h"
+#include "platform.h"
 #include "weapon_arm.h"
 #include "trail_study.h"
 
@@ -143,7 +145,7 @@ Quality Engine::qualityFor(int level) {
         // 0.7 pulled grass in to ~20 m, which read as an empty midground; 0.9 keeps it low-end but visible.
         case QUALITY_LOW: q.shadowSize = 1024; q.anisotropy = 2.f; q.shadowTaps = 1; q.normalMaps = false; q.outlines = false;
             q.clutterScale = 0.9f; q.grassFar = 20.f; break;
-        case QUALITY_HIGH: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 4; q.normalMaps = true; break;
+        case QUALITY_HIGH: q.shadowSize = 2048; q.anisotropy = 4.f; q.shadowTaps = 4; q.normalMaps = true; q.procedural = true; q.displacement = true; q.fractal = true; q.alphaMasking = true; q.pcss = true; q.gtao = true; q.planarReflection = true; q.flowMap = true; break;
         // BALANCED (measured on SD665, perf report): painted textures barely show normal maps, and the
         // building outline pass cost ~4 ms of a 43 ms frame; characters keep their outlines
         // 2x left horizontal stripes across the meadow in the distance: at a grazing angle the
@@ -323,7 +325,8 @@ void Engine::worker() {
         g = gen();
         if (!g || job.gen != genId_.load()) continue;
         auto w = std::make_unique<World>();
-        w->build(*g, job.cx, job.cz, job.lod, textures_, meshes_, job.budget);
+        { ProcBakeScope bake(job.bakeAmp);
+          w->build(*g, job.cx, job.cz, job.lod, textures_, meshes_, job.budget, job.fractal); }
         std::lock_guard<std::mutex> lock(jobMutex_);
         done_.push_back({job, std::move(w)});
     }
@@ -355,6 +358,26 @@ void Engine::resetWorld() {
 void Engine::stream(bool all) {
     auto g = gen();
     if (!g) return;
+    const bool fractalNow = currentQuality().fractal;
+    if (fractalNow && assetsReady_.load() && fractalVariantCount("af_oak_") == 0 && !textures_.layers.empty()) {
+        // Prewarm before any job is queued, on this (stream) thread: the first
+        // generation wins the resolver's layers for the whole session, so it
+        // must happen here — under worldStateMutex_ and off the chunk workers —
+        // not whichever worker happens to touch a fractal family first.
+        ensureFractalTrees(fractalFamilies(), resolveFractalLayers(textures_), &textures_);
+    }
+    const uint32_t bk = procBakeKey();
+    if (bk != seenBakeKey_) {
+        // The bake appeared or toggled: cached heights predate it by up to
+        // +-11 cm (grain + field). Refresh the probe cache here; loaded
+        // chunks rebuild below via their recorded bakeKey.
+        seenBakeKey_ = bk;
+        probe_.gen = g.get();
+        probe_.enableHeightCache();
+        // The near-grass ring seats tufts on ground() heights of the OLD amp;
+        // force its rebuild now (it otherwise only moves with the player).
+        nearAtX_ = 1e9f;
+    }
     if (builtGen_ != genId_.load() || probe_.gen != g.get()) {
         probe_.gen = g.get();
         probe_.enableHeightCache();
@@ -431,13 +454,18 @@ void Engine::stream(bool all) {
                 const int have = it->second.w->detail;
                 if (have == World::CHUNK_FULL && d < kFullKeep) lod = World::CHUNK_FULL;
                 else if (have != World::CHUNK_FAR && lod == World::CHUNK_FAR && d < kNearKeep) lod = World::CHUNK_MID;
-                if (have == lod && it->second.w->balancedBudget==budget) {
+                // A chunk built before the bake field existed (or under another
+                // amplitude) has different heights: queue a rebuild at the same
+                // lod instead of skipping. requestKey covers queued jobs only,
+                // not loaded ones.
+                if (have == lod && it->second.w->balancedBudget == budget && it->second.bakeKey == bk &&
+                    it->second.fractal == fractalNow) {
                     pending_.erase(k);  // cancel an unneeded LOD change if we moved back
                     continue;
                 }
             }
             auto p = pending_.find(k);
-            Job job{cx,cz,lod,gid,budget};
+            Job job{cx,cz,lod,gid,budget,bk,gProcBakeAmp.load(std::memory_order_relaxed),fractalNow};
             if (p != pending_.end() && p->second == job.requestKey()) continue;
             pending_[k] = job.requestKey();
             want.push_back(job);
@@ -447,7 +475,8 @@ void Engine::stream(bool all) {
     if (sync_) {
         for (const Job& j : want) {
             auto w = std::make_unique<World>();
-            w->build(*g, j.cx, j.cz, j.lod, textures_, meshes_, j.budget);
+            { ProcBakeScope bake(j.bakeAmp);
+              w->build(*g, j.cx, j.cz, j.lod, textures_, meshes_, j.budget, j.fractal); }
             got.push_back({j, std::move(w)});
         }
     }
@@ -486,6 +515,8 @@ void Engine::stream(bool all) {
         if (replacing) old = std::move(it->second.w);
         Loaded l;
         l.w = std::move(w);
+        l.bakeKey = job.bakeKey;  // what the job actually built with, not today's preset
+        l.fractal = job.fractal;
         reconcileChunkAgents(*l.w);
         reconcileChunkBeasts(*l.w);
         if (glReady_) {
@@ -691,6 +722,20 @@ void Engine::onDrawFrame() {
         // Kick off the first chunks before the GL thread compiles shaders and uploads textures.
         // On a context rebuild, finishGlInit reuploads the existing chunks instead.
         if (!sync_ && !firstFrame_) {
+            // The heightfield bake must exist before the first chunks are
+            // built, or the spawn ring is baked with amp 0 and needs a rebuild.
+            // Generation is pure CPU; the GL thread only uploads later.
+            // The amp is published (not just the field) so the bake is live
+            // from the first queued job; a failed upload clears it again.
+            {
+                const Quality& cq = currentQuality();
+                if (cq.procedural) {
+                    generateProcTextures();
+                    if (cq.displacement) setProcBakeAmp(0.10f);
+                }
+                // Fractal templates prewarm inside stream() below, under the
+                // same quality snapshot its jobs are queued with.
+            }
             std::lock_guard<std::mutex> stateLock(worldStateMutex_);
             stream(true);
         }
@@ -3449,7 +3494,9 @@ FrameParams Engine::frameParams() {
     const float shiver = coldK_ > 0.3f ? (coldK_ - 0.3f) * 0.014f : 0.f;
     const float jitterZ = std::sin(time_ * 31.f) * shiver;
     const float jitterX = std::sin(time_ * 37.f + 1.3f) * shiver * 0.6f;
-    f.view = Mat4::rotZ(-player_.roll - combatKick_ * .30f - ring * .55f - jitterZ) *
+    // swingRoll_: the committed cut rolls the view into the diagonal (spring in
+    // updateCombatSparks). -rotZ turns the horizon with the blade's travel.
+    f.view = Mat4::rotZ(-player_.roll - combatKick_ * .30f - ring * .55f - jitterZ + swingRoll_) *
              Mat4::rotX(-player_.pitch + combatKick_ + ring + jitterX) *
              Mat4::rotY(-player_.yaw) * Mat4::translation(-camPos_);
     f.camPos = camPos_;

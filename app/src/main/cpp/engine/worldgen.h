@@ -57,6 +57,8 @@ struct Ground {
     // needing a 25 m trench through a hillside to reach a flat sea. `river` is the mask that decides
     // whether this is the sea or a channel (surfaces blend across the bank).
     float water = 0;
+    // Flow-map direction (unit xz) and magnitude from the nearest river reach; 0 on the sea.
+    float flowU = 0, flowV = 0, flowMag = 0;
     BiomeMix mix;
 };
 
@@ -228,6 +230,7 @@ private:
         float cut = 0;   // 0..1, 1 on the centreline and 0 at the channel's edge
         float bed = 0;   // the bed height at the nearest point of the reach
         float surface = 0;  // the water surface height there
+        Vec2 flow{0, 0};  // unit xz direction of the nearest reach (toward the mouth); 0 = none
         bool inLake = false;  // a lake covers this spot: no channel carve, the basin is the water
         float lake = 0;       // the lake's water level when inLake
     };
@@ -235,7 +238,8 @@ private:
     // low ground because the low ground was there first. `base` and `mix` are not river terms.
     float land(float x, float z, float* base, BiomeMix* mix, bool landformOnly = false) const;
     // The carved height, given the landform height at the same spot.
-    void carve(float x, float z, float landH, float* h, float* river, float* water) const;
+    void carve(float x, float z, float landH, float* h, float* river, float* water,
+               RiverField* rfOut = nullptr) const;
     RiverField riverField(float x, float z) const;
     void buildRiverNet();
     RiverNet riverNet_;  // built before settlement placement, immutable once the seed is published

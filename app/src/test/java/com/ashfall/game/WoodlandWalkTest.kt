@@ -7,10 +7,19 @@ class WoodlandWalkTest {
     @Test fun onlyBalancedAndItsSmoothVariantSelectTheBudget() {
         for (q in Quality.entries) {
             val v = q.settings.toNative()
-            assertEquals(14, v.size)
-            assertEquals(if (q == Quality.BALANCED || q == Quality.SMOOTH) 1 else 0, v.last())
+            assertEquals(18, v.size)
+            assertEquals(if (q == Quality.BALANCED || q == Quality.SMOOTH) 1 else 0, v[13])
         }
-        assertEquals(0, Quality.BALANCED.settings.copy(outlines = true).toNative().last())
+        assertEquals(0, Quality.BALANCED.settings.copy(outlines = true).toNative()[13])
+        // procedural/displacement/fractal/alphaMasking ride at the end (14-17); only HIGH sets them
+        assertEquals(1, Quality.HIGH.settings.toNative()[14])
+        assertEquals(1, Quality.HIGH.settings.toNative()[15])
+        assertEquals(1, Quality.HIGH.settings.toNative()[16])
+        assertEquals(1, Quality.HIGH.settings.toNative()[17])
+        assertEquals(0, Quality.BALANCED.settings.toNative()[14])
+        assertEquals(0, Quality.BALANCED.settings.toNative()[15])
+        assertEquals(0, Quality.BALANCED.settings.toNative()[16])
+        assertEquals(0, Quality.BALANCED.settings.toNative()[17])
     }
     @Test fun walkStopsStayInTheAuthoredClearingAndItsOakSightline() {
         assertEquals(WoodlandStop.TRAIL, WoodlandStop.entries.first())

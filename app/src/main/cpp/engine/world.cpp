@@ -9,6 +9,7 @@
 #include <unordered_map>
 
 #include "build_util.h"
+#include "fractal_tree.h"
 #include "trail_study.h"
 #include "platform.h"
 #include "structures.h"
@@ -1489,7 +1490,14 @@ void World::makeWater(BuildContext& c, const std::vector<Ground>& ground, int te
         float x = x0() + i * step, z = z0() + j * step;
         const Ground& gr = sample(i, j);
         id[k] = (int)g.addVertex({x, gr.water, z}, {0, 1, 0}, {x, z});
-        g.col.push_back({clampf((gr.water - gr.h + 0.5f) / 3.5f, 0.f, 1.f), clampf(gr.river * 0.3f, 0.f, 1.f), 0.f});
+        // col.r = depth, col.g = flowU encoded [0,1] (0.5 when still), col.b = flow
+        // magnitude (channel mask). col.a (via Geo::alpha) = flowV encoded (0.5 when
+        // still). The shader decodes dir = (2g-1, 2a-1); still water decodes to (0,0)
+        // and falls back to the legacy scroll, whose speed comes from col.b.
+        g.col.push_back({clampf((gr.water - gr.h + 0.5f) / 3.5f, 0.f, 1.f),
+                         gr.flowMag > 0.f ? clampf(gr.flowU * 0.5f + 0.5f, 0.f, 1.f) : 0.5f,
+                         clampf(gr.flowMag, 0.f, 1.f)});
+        g.alpha.push_back(gr.flowMag > 0.f ? clampf(gr.flowV * 0.5f + 0.5f, 0.f, 1.f) : 0.5f);
         return (uint32_t)id[k];
     };
     for (int j = 0; j < n; ++j)
@@ -1735,6 +1743,26 @@ bool World::placeScatterItem(BuildContext& c, const ScatterRule& r, const Scatte
             studyCoverItems_.push_back({sf.coverMid[idx],sf.coverCard[idx],xf,tint,r.wind,fade});
             return true; // small plants only: no collider or keep-out
         }
+    }
+    // Fractal trees (HIGH): recursive templates replace the pack mesh at every
+    // tier. Seating, keep-out and collider above already used the pack mesh's
+    // footprint; templates are sized to the same heights. The job snapshot
+    // (`fractal`) decides, so a chunk can never mix pack and fractal mid-build.
+    if (this->fractal && isFractalFamily(f)) {
+        FractalLayers fl{c.L.barkOak, c.L.barkPine, c.L.barkRedwood, c.L.barkPalm, c.L.barkCherry, c.L.barkCharred,
+                         c.L.leafClump, c.L.pineClump, c.L.pineSnow, c.L.cherryClump, c.L.tropicFrond};
+        ensureFractalTrees(f, fl, &c.tex);
+        const int tier = lod > 0 ? 2 : detail == CHUNK_MID ? 1 : 0;
+        const int variant = (int)(pick % (uint32_t)std::max(1, fractalVariantCount(f)));
+        const FractalPair pr = fractalPair(f, variant, tier);
+        if (pr.bark) {
+            appendMesh(opaque, *pr.bark, xf, tint, r.wind);
+            if (pr.leaves) appendMesh(foliage, *pr.leaves, xf, tint, r.wind);
+            if (r.collide > 0) addCircle(x, z, footprint(m) * s * r.collide);
+            return true;
+        }
+        // No template (unreachable today: the trunk always emits): fall
+        // through to the pack path rather than returning a placed-nothing.
     }
     // Keep the original seed, acceptance, scale, seating and keep-outs above. Select the fir's
     // *visual* suffix from the full pick, not the independent farU placement footprint.
@@ -2006,11 +2034,12 @@ void World::buildStructures(BuildContext& c) {
 }
 
 void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const TexturePak& tex, const MeshPak& meshes,
-                  bool balancedBudget) {
+                  bool balancedBudget, bool fractal) {
     *this = World();
     cutoutTarget_ = &foliage;  // the copy above took the temporary's addresses
     opaqueTarget_ = &opaque;
     gen = &g;
+    this->fractal = fractal;
     cx = chunkX;
     cz = chunkZ;
     this->detail = detail;
@@ -2028,6 +2057,17 @@ void World::build(const WorldGen& g, int chunkX, int chunkZ, int detail, const T
     c.L.barkPine = L("bark_pine"); c.L.barkOak = L("bark_oak"); c.L.ruin = L("ruin_wall");
     c.L.linen = std::max(0, tex.find("linen")); c.L.wool = std::max(0, tex.find("wool"));
     c.L.leather = std::max(0, tex.find("leather"));
+    // Fractal slices via the one shared resolver, so chunk builds and the
+    // Engine prewarm can never bake different layers.
+    {
+        FractalLayers fl = resolveFractalLayers(tex);
+        c.L.barkOak = fl.barkOak; c.L.barkPine = fl.barkPine;
+        c.L.barkRedwood = fl.barkRedwood; c.L.barkPalm = fl.barkPalm;
+        c.L.barkCherry = fl.barkCherry; c.L.barkCharred = fl.barkCharred;
+        c.L.leafClump = fl.leafClump; c.L.pineClump = fl.pineClump;
+        c.L.pineSnow = fl.pineSnow; c.L.cherryClump = fl.cherryClump;
+        c.L.tropicFrond = fl.tropicFrond;
+    }
     for (const auto& l : tex.layers) c.L.cutout.push_back(l.cutout);
 
     {

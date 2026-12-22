@@ -86,9 +86,9 @@ ASH_JNI(void, setQuality)(JNIEnv*, jclass, jint level) { engine()->setQuality(le
 // Every graphics option: see NativeEngine.setGraphics for the order.
 ASH_JNI(void, setGraphics)(JNIEnv* env, jclass, jintArray values) {
     const jsize n = values ? env->GetArrayLength(values) : 0;
-    if (n != 14) return;
-    jint v[14];
-    env->GetIntArrayRegion(values, 0, 14, v);
+    if (n < 22) return;
+    jint v[22] = {};
+    env->GetIntArrayRegion(values, 0, std::min<jsize>(n, 22), v);
     ash::Quality q;
     q.shadowSize = v[0] >= 2048 ? 2048 : 1024;
     q.shadowTaps = v[1] <= 0 ? 0 : v[1] >= 2 ? 4 : 1;
@@ -104,6 +104,14 @@ ASH_JNI(void, setGraphics)(JNIEnv* env, jclass, jintArray values) {
     q.dynFps = std::max(0, v[11]);
     q.dynMin = std::max(30, std::min(100, v[12])) / 100.f;
     engine()->setForestBudgetPreset(v[13] == 1);
+    q.procedural = v[14] != 0;
+    q.displacement = q.procedural && v[15] != 0;
+    q.fractal = v[16] != 0;
+    q.alphaMasking = v[17] != 0;
+    q.pcss = v[18] != 0;
+    q.gtao = v[19] != 0;
+    q.planarReflection = v[20] != 0;
+    q.flowMap = v[21] != 0;
     engine()->setGraphics(q);
 }
 ASH_JNI(jfloat, gpuMs)(JNIEnv*, jclass) { return engine()->gpuMs(); }

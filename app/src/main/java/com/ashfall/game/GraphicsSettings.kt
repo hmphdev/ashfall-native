@@ -31,6 +31,22 @@ data class GraphicsSettings(
     val anisotropy: Int,
     val fxaa: Boolean,
     val sunShafts: Boolean,
+    /** CPU-generated world-space detail texture (see proc_texture.*); HIGH only. */
+    val procedural: Boolean = false,
+    /** Procedural-height relief baked into the CPU heightfield (needs [procedural]); HIGH only. */
+    val displacement: Boolean = false,
+    /** Recursive fractal tree geometry (see fractal_tree.*); HIGH only. */
+    val fractal: Boolean = false,
+    /** AA-smoothed alpha-tested cutout edges (see renderer buildLit); HIGH only. */
+    val alphaMasking: Boolean = false,
+    /** PCSS soft shadows: filter radius grows with occluder distance; HIGH only. */
+    val pcss: Boolean = false,
+    /** GTAO ambient occlusion from the depth buffer; HIGH only. */
+    val gtao: Boolean = false,
+    /** Mirrored-scene planar reflections on water; HIGH only. */
+    val planarReflection: Boolean = false,
+    /** River-direction flow map on water; HIGH only. */
+    val flowMap: Boolean = false,
 ) {
     /** Smooth also budgets the long edge: a 19.5:9 phone otherwise draws 22% more pixels than 16:9. */
     fun renderShort(screenShort: Int, screenLong: Int = 0): Int {
@@ -61,6 +77,14 @@ data class GraphicsSettings(
         dynamicFps,
         65,  // dynamic resolution never goes below 65% of the render resolution
         if (this == Quality.BALANCED.settings || this == Quality.SMOOTH.settings) 1 else 0, // same woodland scene
+        if (procedural) 1 else 0,
+        if (displacement) 1 else 0,
+        if (fractal) 1 else 0,
+        if (alphaMasking) 1 else 0,
+        if (pcss) 1 else 0,
+        if (gtao) 1 else 0,
+        if (planarReflection) 1 else 0,
+        if (flowMap) 1 else 0,
     )
 
     /** The preset these settings are, or null when they're custom. */

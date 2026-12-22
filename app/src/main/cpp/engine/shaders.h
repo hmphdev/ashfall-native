@@ -377,6 +377,29 @@ uniform highp vec4 uHaze;      // x, y: distance haze start / full; z, w: shadow
 uniform vec4 uWeather;         // x: wetness 0..1, y: rain, z: lightning flash, w: unused
 uniform sampler2D uSnowMask;   // footprints: r pressed depth, gb slope x/z, a rim
 uniform highp vec4 uSnowRect;  // xy centre xz, z 1/span, w strength (0 = off)
+#ifndef Q_PROCEDURAL
+#define Q_PROCEDURAL 0
+#endif
+#ifndef Q_ALPHA_MASK
+#define Q_ALPHA_MASK 0  // 1: AA-smoothed cutout edges (see the mode 2/7 tests below)
+#endif
+#ifndef Q_PCSS
+#define Q_PCSS 0  // 1: PCSS - blocker search + penumbra PCF against the depth map (see shadowAt)
+#endif
+#ifndef Q_GTAO
+#define Q_GTAO 0  // 1: GTAO - ambient scaled by the half-res AO buffer (see the lighting tail)
+#endif
+#if Q_PCSS
+uniform sampler2D uShadowRaw;   // PCSS moments: blurred E[d], E[d^2] half-res depth map (unit 6)
+uniform highp vec4 uPcssParams; // xy: blocker-search radius in texels (x = sharp map, y = moments map), z: sun radius (m), w: unused
+#endif
+#if Q_GTAO
+uniform sampler2D uAo;          // GTAO ambient-occlusion texture (unit 7); white = no occlusion
+uniform highp vec4 uAoParams;   // x: ao strength, yz: 1/sceneMax uv scale, w unused
+#endif
+uniform sampler2DArray uProc;  // procedural detail: grey height, alpha matte roughness
+uniform sampler2DArray uProcN; // procedural tangent-space normals (rg = xy)
+uniform highp vec3 uDispCentre;  // procedural detail fade centre (shadow centre, or camera)
 uniform vec3 uGlowCol;
 // LOD crossfade. Only the dedicated dither variants declare it (uLodAlpha >= 0 keeps that
 // fraction of pixels; negative means keep the complementary fraction, so the two tiers tile
@@ -391,6 +414,40 @@ out vec4 oColor;
 inline const char* kLitFSBody = R"(
 const float PI = 3.14159265;
 
+#if Q_PCSS
+float shadowAt(highp vec3 s) {
+#if Q_SHADOW_TAPS == 0
+    return 1.0;  // shadows switched off in the settings
+#endif
+    if (uShadowTaps < 1) return 1.0;
+    if (s.x <= 0.0 || s.x >= 1.0 || s.y <= 0.0 || s.y >= 1.0 || s.z >= 1.0) return 1.0;
+    if ((uDebug & 128) != 0 || uPcssParams.w < 0.5) return texture(uShadow, s);  // probe, or moments not captured yet
+    {
+        // Blocker search on the blurred moments map (half res): E[d] is sampled at
+        // offsets in MOMENTS texels (uPcssParams.y), converted from the sharp texel.
+        float avgBlocker = 0.0; int samples = 0;
+        highp float rawTexel = uShadowTexel * 2.0;  // moments map is half the shadow size
+        for (int dy = -2; dy <= 2; ++dy)
+            for (int dx = -2; dx <= 2; ++dx) {
+                vec2 sd = texture(uShadowRaw, s.xy + vec2(dx, dy) * rawTexel * uPcssParams.y * 0.5).rg;
+                if (sd.r < s.z) { avgBlocker += sd.r; ++samples; }
+            }
+        if (samples == 0) return 1.0;
+        avgBlocker /= float(samples);
+        float penumbra = (s.z - avgBlocker) / max(avgBlocker, 1e-4);
+        // Radius in SHARP texels (uPcssParams.x is the sun-radius scale, kept for parity
+        // with the search radius): the similar-triangles penumbra scaled to texels.
+        float radius = clamp(uPcssParams.z * penumbra * 24.0, 0.5, 12.0);
+        float sum = texture(uShadow, s) * 0.5;
+        vec2 off = vec2(uShadowTexel) * radius;
+        sum += 0.125 * (texture(uShadow, vec3(s.xy + vec2( off.x, 0.0), s.z))
+                      + texture(uShadow, vec3(s.xy + vec2(-off.x, 0.0), s.z))
+                      + texture(uShadow, vec3(s.xy + vec2(0.0,  off.y), s.z))
+                      + texture(uShadow, vec3(s.xy + vec2(0.0, -off.y), s.z)));
+        return sum;
+    }
+}
+#else
 float shadowAt(highp vec3 s) {
 #if Q_SHADOW_TAPS == 0
     return 1.0;  // shadows switched off in the settings
@@ -409,6 +466,7 @@ float shadowAt(highp vec3 s) {
     return sum * 0.25;
 #endif
 }
+#endif  // Q_PCSS
 
 // Cel lighting has no metals, so f0 is the 0.04 dielectric grey in all three channels: one scalar
 // Fresnel is the same numbers. As vec3 the compiler can't prove that (mix(0.04, albedo, 0.0) isn't
@@ -471,7 +529,25 @@ void main() {
     // depth writes and Forward Pixel Kill for every opaque draw (the whole world was shaded with
     // its overdraw). Only modes 2 and 7 really cut out.
 #if !defined(FIXED_MODE) || FIXED_MODE == 2
+#if Q_ALPHA_MASK
+    // Alpha masking: the hard 0.5 test aliases at grazing angles and under
+    // minification. Widen the cutoff by half the screen-space alpha slope so
+    // edge texels blend out over ~1 pixel instead of popping; the discard
+    // itself stays (early-Z / depth write), only its threshold moves. The
+    // clamp is load-bearing: fwidth is a SUM of |dFdx|+|dFdy|, so a binary
+    // silhouette edge routinely gives fw >= 1 and an unclamped widening would
+    // disable the test there (alpha~0 texels drawing solid). Mode 8 (the
+    // colour pass after the mode 7 prepass below) never discards: its
+    // coverage agrees with the prepass through depth + GL_EQUAL, so the
+    // prepass below uses this identical clamped test.
+#ifndef LOD_DITHER
+    if (uMode == 2 && alpha < max(0.5 - 0.5 * fwidth(alpha), 0.25)) discard;
+#else
+    if (uMode == 2 && alpha < 0.5) discard;  // dither discard above makes fwidth undefined here
+#endif
+#else
     if (uMode == 2 && alpha < 0.5) discard;
+#endif
 #endif
     if (uMode == 3) alpha = vCol.a;
 
@@ -492,7 +568,15 @@ void main() {
 #endif
     if (uMode == 7) {  // foliage depth prepass: only the cutout test, colour writes are masked off
 #if !defined(FIXED_MODE) || FIXED_MODE == 7
+#if Q_ALPHA_MASK
+#ifndef LOD_DITHER
+        if (alpha < max(0.5 - 0.5 * fwidth(alpha), 0.25)) discard;  // same widened test as mode 2
+#else
+        if (alpha < 0.5) discard;  // dither discard above makes fwidth undefined here
+#endif
+#else
         if (alpha < 0.5) discard;
+#endif
 #endif
         oColor = vec4(0.0);
         return;
@@ -523,6 +607,11 @@ void main() {
 #else
     const bool useNm = false;
 #endif
+    // Procedural detail (terrain only): a world-space tileable noise layer that
+    // breaks up the pack textures' repeat at close range and fades with
+    // distance. Its UV is world metres, so no new attribute is needed; the
+    // samplers are bound by the renderer and the blend is distance-gated here.
+    vec2 procNxy = vec2(0.0);
     vec3 glow = vec3(0.0);
     float snowD = 0.0, snowR = 0.0;
     vec2 snowN = vec2(0.0);
@@ -546,6 +635,7 @@ void main() {
         //
         // ANTI_TILE_OFF keeps the same fetch count and skips only the displacement, so the preview can
         // render both and measure the real effect. Judging this by feel produced three wrong attempts.
+        highp vec2 puvw = uvw;  // pre-warp, world-locked (see the procedural sample below)
         highp vec3 coarse = texture(uTex, vec3(uvw * 0.034 + vec2(17.3, 41.9), uTerrainL.x)).rgb;
 #if !ANTI_TILE_OFF
         highp float warpAmp = smoothstep(16.0, 80.0, distance(uCam, vWorld)) * 0.9;
@@ -579,6 +669,26 @@ void main() {
         if (useNm) nxy = nxy / wsum * 2.0 - 1.0;
         albedo = vCol.rgb * acc.rgb;
         rough = acc.a;
+        // Procedural world-space detail: multiplies the albedo by tileable
+        // noise (1 tile per ~3 m) and nudges roughness; fades out by 45 m so
+        // the far field, which the anti-tiling warp already handles, is free.
+        // The fade centre is the shadow map centre (the camera when shadows
+        // are off): the detail appears in the same disc the shadow map covers,
+        // so neither steps in ahead of the other.
+#if Q_PROCEDURAL
+        {
+            highp float dProc = distance(uDispCentre, vWorld);
+            float procFade = 1.0 - smoothstep(18.0, 45.0, dProc);
+            if (procFade > 0.001) {
+                vec4 pd = texture(uProc, vec3(puvw * 0.33, 0.0));
+                albedo *= 1.0 + (pd.r - 0.5) * procFade * 0.7;
+                rough = mix(rough, pd.a, procFade * 0.25);
+#if Q_NORMAL_MAP
+                if (useNm) procNxy = (texture(uProcN, vec3(puvw * 0.33, 0.0)).rg * 2.0 - 1.0) * procFade * 0.6;
+#endif
+            }
+        }
+#endif
         // Trodden snow: one world-space mask tap darkens and compacts the snow, tilts the normal
         // and lifts the pushed-up rim. Only chunks with a snow layer pay for the fetch.
         if (uSnowRect.w > 0.0 && uTerrain.w >= 0.0) {
@@ -676,6 +786,9 @@ void main() {
     highp vec3 toCam = uCam - vWorld;
     highp float dist = length(toCam);
     vec3 V = vec3(toCam / dist);
+#if defined(FIXED_MODE) && FIXED_MODE == 5
+    if (useNm) { nxy += procNxy; }
+#endif
     if (useNm) N = perturb(N, nxy * (uMode == 5 ? 0.8 : 1.0), (uMode == 5) ? vUVL.xy / uTerrainT.x : vUVL.xy);
     if (uMode == 5 && (snowD > 0.0 || snowR > 0.0)) N = normalize(N + vec3(snowN.x, 0.0, snowN.y));
 
@@ -711,7 +824,21 @@ void main() {
         // Wet ground is the exception - it is matte in roughness but glossy in reality.
         bool spec = FIXED_SPEC == 1 && (uDebug & 64) == 0 && (rough < 0.75 || wetK > 0.25);
 
-        vec3 Ld = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
+        vec3 hemiAmb = mix(uHemiGround, uHemiSky, N.y * 0.5 + 0.5);
+#if Q_GTAO
+        // GTAO scales ONLY the hemisphere ambient (direct sun/point/specular untouched).
+        // The AO buffer is half the scene-max size; the drawn part under dynamic res is
+        // sceneW/sceneMax of it, so normalized ao uv = gl_FragCoord/sceneMax — written via
+        // uAoParams.yz (1/sceneMaxW, 1/sceneMaxH). Fades OUT by 60 m where the 1.2 m
+        // radius is sub-pixel. uAoParams.x = 0 (pass skipped / fallback) is a no-op.
+        {
+            vec2 aoUv = gl_FragCoord.xy * uAoParams.yz;
+            float ao = texture(uAo, aoUv).r;
+            float gtaoK = clamp(uAoParams.x, 0.0, 1.0) * (1.0 - smoothstep(45.0, 60.0, float(dist)));
+            hemiAmb *= mix(1.0, ao, gtaoK);
+        }
+#endif
+        vec3 Ld = hemiAmb;
         vec3 Ls = vec3(0.0);
         float ndl = dot(N, uSunDir);
         float wrap = foliage > 0.0 ? 0.45 : 0.0;
@@ -952,6 +1079,7 @@ layout(location = 3) in highp vec2 aUV;
 layout(location = 4) in mediump vec4 aPrm;
 uniform highp mat4 uLightVP;
 uniform highp mat4 uModel;
+
 out highp vec3 vUVL;
 void main() {
     vUVL = vec3(aUV, floor(aPrm.x * 255.0 + 0.5));
@@ -983,13 +1111,147 @@ inline const char* kShadowFS = R"(#version 300 es
 void main() {}
 )";
 
+// PCSS moments capture: writes E[d] / E[d^2] from the shadow map's light-space depth.
+// The depth texture is sampled as a plain sampler2D (no compare): the capture program
+// binds a second, compare-disabled view of the same depth texture (see makeShadowTarget
+// binding a sampler object on the capture pass), so .r is the raw depth, not a PCF result.
+inline const char* kShadowMomentsFS = R"(#version 300 es
+precision mediump float;
+uniform sampler2D uShadow;
+in highp vec2 vUv;
+out vec4 oColor;
+void main() {
+    float d = texture(uShadow, vUv).r;
+    oColor = vec4(d, d * d, 0.0, 1.0);
+}
+)";
+
+// Fullscreen triangle VS shared by the GTAO/blur/moments passes (no attributes).
+inline const char* kFsTriVS = R"(#version 300 es
+out highp vec2 vUv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    vUv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+)";
+
+// Separable 5-tap blur for the PCSS moments; direction is a uniform (uDir), so one
+// program serves both passes (the H/V program pair below is kept for sampler setup).
+inline const char* kBlurFS = R"(#version 300 es
+precision mediump float;
+uniform sampler2D uTex;
+uniform highp vec2 uTexel;
+uniform highp vec2 uDir;
+in highp vec2 vUv;
+out vec4 oColor;
+void main() {
+    vec2 o = uTexel * uDir;
+    vec4 c = texture(uTex, vUv) * 0.227027;
+    c += texture(uTex, vUv + o * 1.3846154) * 0.3162162;
+    c += texture(uTex, vUv - o * 1.3846154) * 0.3162162;
+    c += texture(uTex, vUv + o * 3.2307692) * 0.0702703;
+    c += texture(uTex, vUv - o * 3.2307692) * 0.0702703;
+    oColor = c;
+}
+)";
+
+// GTAO (Jimenez et al.): horizon-based ambient occlusion. Reconstructs world position
+// and normal from the depth texture, walks one screen direction (both ways) in the
+// view plane, and accumulates the horizon angle above the tangent plane. All world
+// math is highp (fp16 quantizes metre offsets at world distance). Dynamic resolution
+// draws into the bottom-left of the depth texture: depth uv = aoUv * uUvScale, while
+// NDC comes from the AO uv itself — the two are kept separate. Direction is a static
+// per-texel hash (no time term): temporal noise without accumulation only flickers.
+inline const char* kGtaoFS = R"(#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D uDepth;
+uniform highp mat4 uViewProj;   // world -> clip (radius probe projection)
+uniform highp mat4 uInvVP;
+uniform highp vec4 uParams;   // x: strength, y: radius (m), z: falloff, w: unused
+uniform highp vec2 uUvScale;  // drawn part of the depth texture, in uv (dynamic res)
+uniform highp vec3 uCamRight; // view-plane basis: the walk stays parallel to the screen
+uniform highp vec3 uCamUp;
+in highp vec2 vUv;
+out vec4 oColor;
+highp vec3 worldPos(highp vec2 auv) {
+    highp vec2 duv = auv * uUvScale;
+    highp float d = texture(uDepth, duv).r;
+    highp vec4 c = uInvVP * vec4(auv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    return c.xyz / max(c.w, 1e-4);
+}
+highp vec3 surfNormal(highp vec3 P, highp vec2 auv) {
+    // One depth texel step in AO uv (depth texture is sceneMax; AO is half of it, and
+    // worldPos scales by uUvScale, so 2/sceneMax in depth uv = 2 texels). Clamped
+    // inside the drawn part so edge pixels never sample the unpainted padding.
+    highp vec2 texel = vec2(2.0) / vec2(textureSize(uDepth, 0));
+    highp vec2 ax = min(auv + vec2(texel.x, 0.0), vec2(1.0));
+    highp vec2 ay = min(auv + vec2(0.0, texel.y), vec2(1.0));
+    highp vec3 px = worldPos(ax) - P;
+    highp vec3 py = worldPos(ay) - P;
+    highp vec3 n = cross(px, py);  // +X screen, +Y screen -> faces the camera
+    highp float l = length(n);
+    return l > 1e-6 ? n / l : vec3(0.0, 1.0, 0.0);
+}
+void main() {
+    highp vec3 P = worldPos(vUv);
+    highp vec3 N = surfNormal(P, vUv);
+    float strength = uParams.x;
+    float radius = uParams.y > 0.0 ? uParams.y : 1.2;
+    float falloff = uParams.z > 0.0 ? uParams.z : 0.6;
+    const int steps = 4;
+    float h = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+    float ang = h * 6.28318;
+    vec2 dir2 = vec2(cos(ang), sin(ang));
+    float horizon = 0.0;
+    int used = 0;
+    for (int side = 0; side < 2; ++side) {
+        vec2 sdir = side == 0 ? dir2 : -dir2;
+        for (int i = 0; i < steps; ++i) {
+            float t = (float(i + 1) / float(steps));
+            // Reach ~radius*t metres: offset P along sdir in the VIEW plane, project,
+            // and sample there (world-XZ probes would miss on walls/ceilings).
+            highp vec3 probe = P + (uCamRight * sdir.x + uCamUp * sdir.y) * radius * t;
+            highp vec4 pc = uViewProj * vec4(probe, 1.0);
+            highp vec2 puv = pc.xy / max(pc.w, 1e-4) * 0.5 + 0.5;  // drawn-viewport uv
+            if (puv.x <= 0.0 || puv.x >= 1.0 || puv.y <= 0.0 || puv.y >= 1.0) continue;
+            highp vec3 S = worldPos(puv);  // worldPos takes drawn-viewport uv directly
+            highp vec3 v = S - P;
+            float dist = length(v);
+            if (!(dist > 1e-4) || dist > radius * 2.0) continue;
+            float w = clamp(1.0 - dist / (radius * (1.0 + falloff)), 0.0, 1.0);
+            if (w <= 0.0) continue;  // zero-weight taps must not dilute the average
+            highp float vn = dot(v, N);
+            highp float vh = length(v - N * vn);
+            float hz = max(atan(vn, max(vh, 1e-4)), 0.0);  // below-plane probes don't cancel occlusion
+            horizon += hz * w;
+            ++used;
+        }
+    }
+    float ao = used > 0 ? clamp(1.0 - horizon / float(used) * strength * 1.6, 0.0, 1.0) : 1.0;
+    oColor = vec4(ao, 0.0, 0.0, 1.0);
+}
+)";
+
 // Cutout casters (leaves, needles, grass) test their coverage so the shadows have holes.
+// Q_ALPHA_MASK matches the lit cutout test, so caster holes agree with the edges drawn.
 inline const char* kShadowCutFS = R"(#version 300 es
 precision mediump float;
 precision mediump sampler2DArray;
 uniform sampler2DArray uTex;
+#ifndef Q_ALPHA_MASK
+#define Q_ALPHA_MASK 0
+#endif
 in highp vec3 vUVL;
-void main() { if (texture(uTex, vUVL).a < 0.5) discard; }
+void main() {
+    float a = texture(uTex, vUVL).a;
+#if Q_ALPHA_MASK
+    if (a < max(0.5 - 0.5 * fwidth(a), 0.25)) discard;
+#else
+    if (a < 0.5) discard;
+#endif
+}
 )";
 
 inline const char* kSkyVS = R"(#version 300 es
@@ -1149,12 +1411,15 @@ uniform highp mat4 uViewProj;
 out highp vec3 vWorld;
 out highp vec2 vUV;
 out mediump float vDepth;
-out mediump float vFlow;
+out mediump vec3 vFlowDir;   // xy = flow-xz unit dir (encoded), z = flow magnitude (0 = legacy scroll)
 void main() {
     vWorld = aPos;
     vUV = aUV;
     vDepth = aCol.r * 3.5 - 0.5;
-    vFlow = aCol.g * 2.0;
+    // aCol.g/a encode the flow direction in [0,1] (see World::makeWater) and aCol.b the
+    // channel magnitude (0 on still water). Chunks rebuild on quality change, so no
+    // legacy-byte compatibility path is needed.
+    vFlowDir = vec3(aCol.g * 2.0 - 1.0, aCol.a * 2.0 - 1.0, aCol.b);
     gl_Position = uViewProj * vec4(aPos, 1.0);
 }
 )";
@@ -1165,10 +1430,14 @@ precision mediump sampler2DArray;
 in highp vec3 vWorld;
 in highp vec2 vUV;
 in mediump float vDepth;
-in mediump float vFlow;
+in mediump vec3 vFlowDir;
 uniform sampler2DArray uTex;
 uniform sampler2DArray uNrm;
 uniform sampler2D uSky;
+uniform sampler2D uReflTex;      // planar reflection render target (unit 4)
+uniform highp mat4 uReflMat;     // world -> reflection [0,1] uvw (bias baked in); strength in uReflStrength
+uniform float uReflStrength;     // 0 = no planar sample; >0 blends by this * fresnel
+uniform float uFlowMap;          // 1: vFlowDir drives the scroll; 0: legacy -Z scroll
 uniform float uRipple;          // texture slice of the ripple pattern
 uniform highp float uTime;
 uniform highp vec3 uCam;
@@ -1192,11 +1461,19 @@ void main() {
     highp vec3 toCam = uCam - vWorld;
     highp float dist = length(toCam);
     vec3 V = vec3(toCam / dist);
-    // flow: rivers scroll along uv.y (metres downstream); lakes drift slowly
+    // Flow: with the flow map on, the ripple UVs scroll ALONG the per-vertex river direction
+    // (world xz, from the routed polyline) at a speed set by the channel mask (vFlowDir.z);
+    // lakes/sea (mask 0) keep the legacy drift. Layer B mirrors x, so its scroll flips x.
+    // Legacy (flow off / still water) reproduces the pre-flow scroll exactly: vFlow was
+    // 2*(river*0.3) = 0.6*mask along -z, i.e. drift = (0, -t*0.6*mask) in uv space.
     highp vec2 uv = vUV;
-    highp vec2 drift = vec2(0.0, -uTime * vFlow);
+    bool flowOn = uFlowMap > 0.5 && vFlowDir.z > 0.001 && length(vFlowDir.xy) > 1e-4;
+    vec2 fdir = flowOn ? normalize(vFlowDir.xy) : vec2(0.0, 1.0);
+    float flowSpeed = flowOn ? 0.95 * vFlowDir.z : 0.6 * vFlowDir.z;  // flow-on runs a touch faster than legacy
+    highp vec2 drift = flowOn ? fdir * (-uTime * flowSpeed) : vec2(0.0, -uTime * flowSpeed);
     highp vec2 uvA = uv * 0.16 + drift * 0.16 + vec2(uTime * 0.011, uTime * 0.004);
-    highp vec2 uvB = uv * vec2(-0.23, 0.23) + drift * 0.23 + vec2(-uTime * 0.006, uTime * 0.013);
+    highp vec2 driftB = vec2(-drift.x, drift.y);
+    highp vec2 uvB = uv * vec2(-0.23, 0.23) + driftB * 0.23 + vec2(-uTime * 0.006, uTime * 0.013);
     vec4 a = texture(uTex, vec3(uvA, uRipple));
     vec4 b = texture(uTex, vec3(uvB, uRipple));
     vec2 nxy = (texture(uNrm, vec3(uvA * 1.7, uRipple)).rg - 0.5) * 2.0;
@@ -1232,6 +1509,21 @@ void main() {
     float t2 = t1 * t1;
     float fres = 0.04 + 0.86 * t2 * t2 * t1;
     vec3 col = mix(body, sky, fres);
+    // Planar reflection: project through the mirrored texture matrix (bias baked into
+    // uReflMat, distorted by the ripple normal), and blend fresnel-weighted in. The
+    // reflection target holds the LIT shader's finalized colour (ACES+sqrt+vignette);
+    // undoing ACES exactly is impractical, so square it back toward linear (the sqrt
+    // dominates) and let the water's own finalize re-tonemap the blend. Approximation,
+    // but keeps reflected geometry in the same range as `body`/`sky`.
+    if (uReflStrength > 0.001) {
+        vec4 rp = uReflMat * vec4(vWorld + vec3(nxy.x * 0.4, 0.0, nxy.y * 0.4), 1.0);
+        vec2 ruv = rp.xy / max(rp.w, 1e-4);
+        if (ruv.x > 0.02 && ruv.x < 0.98 && ruv.y > 0.02 && ruv.y < 0.98) {
+            vec3 refl = texture(uReflTex, ruv).rgb;
+            refl = refl * refl;
+            col = mix(col, mix(body, refl, 0.85), fres * uReflStrength * 0.85);
+        }
+    }
     // painted ripple lines: where the two scrolling layers cross, plus a faint single layer
     float lines = smoothstep(1.15, 1.45, a.r + b.r) * 0.75 + smoothstep(0.55, 0.85, a.r) * 0.18;
     lines *= 0.6 + 0.4 * b.g;

@@ -37,6 +37,14 @@ struct Quality {
     float anisotropy = 4.f;
     int shadowTaps = 4;        // 0: no shadows at all (the shadow map isn't drawn either)
     bool normalMaps = true;
+    bool procedural = false;   // procedural detail texture (CPU-generated, see proc_texture.*)
+    bool displacement = false; // procedural-height relief baked into the CPU heightfield (needs procedural)
+    bool fractal = false;  // recursive fractal tree geometry (HIGH only)
+    bool alphaMasking = false; // AA smooth alpha-tested cutout edges (HIGH only)
+    bool pcss = false;  // percentage-closer soft shadows: PCF radius grows with occluder distance (HIGH only)
+    bool gtao = false;  // ground-truth ambient occlusion from the depth buffer (HIGH only)
+    bool planarReflection = false;  // mirrored scene render for water surfaces (HIGH only)
+    bool flowMap = false;  // river-direction flow map on water (HIGH only)
     bool outlines = true;  // ink outlines on buildings and props (characters always have them)
     float clutterScale = 1.f;  // scales every grass / clutter cull distance (clutter LOD)
     float grassFar = 48.f;     // metres: blade grass is microgeometry, so its cull distance is the fill budget
@@ -141,6 +149,10 @@ struct FrameParams {
     // One duel. World-space base-to-tip spans from swordPose(); radius 0 hides a blade.
     Capsule playerBlade{}, enemyBlade{};
     float playerDraw = -1.f;  // -1 hides the equipment, 0 seated in the scabbard, 1 ready
+    // First-person swing feel, derived per frame from the live blade (see swipeInfo in
+    // renderer.cpp): lagX/lagY sway the viewmodel hilt behind the cut, drop drives the
+    // off-hand's sink + fade through the follow-through. Zero outside a swing.
+    struct SwipeInfo { float lagX = 0, lagY = 0, drop = 0; bool active = false; };
     // slash echoes: the recent blade spans of a live swing, newest first (world space; the
     // player's are pulled through the first-person viewmodel mapping when drawn). Age counts
     // down from 10 ticks; 0 marks an empty slot. Radius 0 hides an echo.
@@ -220,7 +232,8 @@ private:
         GLint viewProj, model, model2, nrmMat, nrmMat2, skin, breath, rig, rigOn, fade, push, lodAlpha, shadowVP, time,
             cam, sunDir, sunCol, hemiSky, hemiGround, plPos, plCol, fogCol, fogSunCol, skySunDir, shadowTexel, mode,
             fxAlpha, exposure, grade, invRes, tex, nrm, shadow, debug, shadowTaps, normalMap, terrain, terrainL, terrainT,
-            haze, glowCol, toon, outline, weather, snowMask, snowRect;
+            haze, glowCol, toon, outline, weather, snowMask, snowRect, procTex, procNrm, dispCentre, pcssParams,
+            shadowRaw, aoTex, aoParams;
     };
     struct ChunkGpu {
         const World* w = nullptr;
@@ -255,7 +268,11 @@ private:
     bool buildLit(int debug);
     int litDebug_ = 0, litShadowTaps_ = -1;
     bool litNormalMaps_ = false;
+    bool litProcedural_ = false;
+    bool litPcss_ = false;  // Q_PCSS baked into the current lit set
+    bool litGtao_ = false;  // Q_GTAO baked into the current lit set
     bool litCel_ = true;  // the programs have uToon = 1 baked in (every biome is fully cel-lit)
+    bool litAlphaMask_ = false;  // Q_ALPHA_MASK baked into the current lit set (like litProcedural_)
     // per texture layer: its alpha (roughness) never drops below 0.75 in any mip, so nothing drawn
     // with it alone takes the specular branch
     std::vector<uint8_t> layerMatte_;
@@ -269,6 +286,8 @@ private:
     int skinV_ = 0;
     void useLit(int mode);
     void frameUniforms();
+    bool buildShadowProgram();  // link the plain shadow program
+    bool buildShadowCutProgram();  // link the cutout caster (Q_ALPHA_MASK baked in)
     void otherProgram(GLuint p) { glUseProgram(p); litCur_ = -1; }
     void setToon(float v) { toonV_ = v; if (litCur_ >= 0) glUniform1f(lit_.toon, v); }
     void setOutline(float v) { outlineV_ = v; if (litCur_ >= 0) glUniform1f(lit_.outline, v); }
@@ -335,7 +354,7 @@ private:
            lineProg_ = 0, auroraProg_ = 0;
     struct {
         GLint viewProj, tex, nrm, sky, ripple, time, cam, sunDir, sunCol, hemiSky, shallow, deep, skyRot, skyLift,
-            skyScale, overcast, weather, exposure, grade, invRes, haze, fogCol;
+            skyScale, overcast, weather, exposure, grade, invRes, haze, fogCol, reflTex, reflMat, reflStrength, flowMap;
     } wt_{};
     struct {
         GLuint id = 0;
@@ -362,6 +381,7 @@ private:
     GLint auroraVPR_ = -1, auroraTime_ = -1, auroraStrength_ = -1;
     std::vector<LineVertex> echoVerts_;  // slash-echo ribbon scratch, rebuilt per frame
     GLint shLightVP_ = -1, shModel_ = -1, scLightVP_ = -1, scModel_ = -1, scTex_ = -1;
+
     GLint skySat_ = -1, skyVPR_ = -1, skyRot_ = -1, skyLift_ = -1, skyScale_ = -1, skySun_ = -1, skyDisc_ = -1, skyFog_ = -1,
           skyFogSun_ = -1, skyExposure_ = -1, skyGrade_ = -1, skyInvRes_ = -1, skyTex2_ = -1, skyPrm2_ = -1, skyMix_ = -1,
           skyTex1_ = -1;
@@ -384,7 +404,33 @@ private:
     struct Sky { GLuint tex = 0; float rotation = 0, sunElevation = 0; Vec3 zenith, horizon; };
     std::vector<Sky> skies_;
     GLuint texArray_ = 0, nrmArray_ = 0, shadowTex_ = 0, shadowFbo_ = 0;
+    GLuint shadowBlurProg_ = 0, shadowBlurProgH_ = 0, shadowMomentsProg_ = 0;
+    GLint shBlurTex_ = -1, shBlurDir_ = -1, shBlurTexel_ = -1, shBlurTexelH_ = -1, shBlurDirH_ = -1, shBlurTexH_ = -1;
+    GLint shMomentsTex_ = -1;
+    GLuint shadowRawPing_ = 0, shadowRawPong_ = 0, shadowRawPingFbo_ = 0, shadowRawPongFbo_ = 0;  // PCSS moments + blur ping-pong
+    GLuint rawDepthSampler_ = 0;  // compare-disabled sampler for the moments capture (raw depth .r)
+    bool shadowRawReady_ = false;  // moments targets hold a capture for the current shadow map
+    GLuint procAlb_ = 0, procNrm_ = 0;  // procedural detail arrays (0 = generated texture unavailable)
     GLuint cutoutSampler_ = 0;
+    void makeShadowRawTarget();
+    // GTAO: half-res single-channel AO render target + the scene depth texture it reads.
+    GLuint aoFbo_ = 0, aoTex_ = 0;
+    GLuint aoWhiteTex_ = 0;  // 1x1 white fallback: sampling it means "no occlusion"
+    GLuint sceneDepthTex_ = 0;  // scene depth as a texture (GTAO on); 0 = renderbuffer path
+    GLint aoViewProj_ = -1, aoInvVP_ = -1, aoParams_ = -1, aoUvScale_ = -1, aoTexLoc_ = -1, aoRight_ = -1, aoUp_ = -1;
+    GLuint aoProg_ = 0;  // depth-based GTAO, rendered into aoTex_ at half res
+    void makeAoTarget();
+    bool aoValid_ = false;  // aoTex_ holds a completed pass (vs. cleared/uninitialized)
+    // Planar reflection: the scene re-rendered mirrored about the camera's water plane
+    // into reflTex_ (half res, every other frame). viewOverride_ points frameUniforms
+    // at the mirrored view while the reflection pass draws.
+    GLuint reflFbo_ = 0, reflTex_ = 0, reflDepth_ = 0;
+    void makeReflTarget();
+    bool reflWanted_ = true;  // last frame decided a reflection pass was worth rendering
+    bool reflValid_ = false;  // reflTex_ holds a completed pass for the current camera water plane
+    Mat4 viewOverride_{};     // mirrored view for the reflection pass (identity = main pass)
+    bool viewOverrideOn_ = false;
+    float reflW_ = 0, reflH_ = 0;  // target size, for stale-size detection
     const TexturePak* pendingNormals_ = nullptr;  // until nrmArray_ holds the full pack; water is always resident
     bool ensureFullNormals();
     Mat4 shadowVP_{}, lightVP_{};

@@ -1,4 +1,5 @@
 #include "worldgen.h"
+#include "proc_texture.h"
 #include "river_raster_cache.h"
 #include "world.h"
 
@@ -566,23 +567,60 @@ WorldGen::RiverField WorldGen::riverField(float x, float z) const {
     const auto bucket = net.buckets.find(cellKey(4, cx, cz));
     if (bucket == net.buckets.end()) return rf;
     float best = 1e9f, bed = 0, width = 0, surface = 0;
+    Vec2 flow{0, 0};
+    // Direction from an inverse-distance blend over ALL bucket segments within a
+    // near-tie band of the nearest distance (collected in the same pass that finds
+    // bed/width/surface from the single nearest). A hard nearest pick jumps at every
+    // segment join; blending smooths bends and tributary merges. Collecting first and
+    // blending after keeps the result independent of bucket order.
+    struct Cand { float d; Vec2 dir; };
+    Cand cands[8];
+    int ncand = 0;
     for (int idx : bucket->second) {
         const RiverSeg& s = net.segs[(size_t)idx];
         const float d = segDist(Vec2{s.x0, s.y0}, Vec2{s.x1, s.y1}, x, z);
-        if (d >= best) continue;
-        best = d;
         const float dx = s.x1 - s.x0, dz = s.y1 - s.y0;
         const float len2 = dx * dx + dz * dz;
+        if (len2 > 1e-6f) {
+            const float sl = std::sqrt(len2);
+            // Keep the 8 NEAREST candidates (insertion into a tiny sorted-by-distance
+            // ring), so dense buckets at confluences cannot evict the nearest reaches.
+            int pos = ncand;
+            if (ncand < 8) { ++ncand; pos = ncand - 1; }
+            else if (d < cands[7].d) pos = 7;
+            else continue;
+            while (pos > 0 && cands[pos - 1].d > d) { cands[pos] = cands[pos - 1]; --pos; }
+            cands[pos] = {d, {dx / sl, dz / sl}};
+        }
+        if (d >= best) continue;
+        best = d;
         const float t = len2 > 1e-6f ? clampf(((x - s.x0) * dx + (z - s.y0) * dz) / len2, 0.f, 1.f) : 0.f;
         bed = lerpf(s.h0, s.h1, t);
         width = lerpf(s.w0, s.w1, t);
         surface = lerpf(s.s0, s.s1, t);
+    }
+    if (ncand > 0) {
+        Vec2 acc{0, 0};
+        float asum = 0;
+        const float band = best * 1.6f + 2.f;
+        for (int i = 0; i < ncand; ++i) {
+            if (cands[i].d > band) continue;
+            const float w = 1.f / (1.f + cands[i].d * cands[i].d);
+            acc.x += cands[i].dir.x * w;
+            acc.y += cands[i].dir.y * w;
+            asum += w;
+        }
+        if (asum > 0) {
+            const float al = std::sqrt(acc.x * acc.x + acc.y * acc.y);
+            if (al > 1e-6f) flow = {acc.x / al, acc.y / al};
+        }
     }
     if (best >= width) return rf;
     // `cut` is 1 on the centreline and 0 at the bank, so the carve follows the channel.
     rf.cut = 1.f - smoothstep(0.f, 1.f, best / std::max(0.1f, width));
     rf.bed = bed;
     rf.surface = surface;
+    rf.flow = flow;
     return rf;
 }
 
@@ -801,10 +839,12 @@ float WorldGen::land(float x, float z, float* baseOut, BiomeMix* mixOut, bool la
 // World::makeWater), so a channel that climbed with its land would hold no water at all. The visible
 // depth therefore varies - inches at the spring, metres toward the mouth - which is a fair reading of
 // a river rather than a flat canal.
-void WorldGen::carve(float x, float z, float landH, float* hOut, float* riverOut, float* waterOut) const {
+void WorldGen::carve(float x, float z, float landH, float* hOut, float* riverOut, float* waterOut,
+                     RiverField* rfOut) const {
     float river = 0;
     float h = landH;
     const RiverField rf = riverField(x, z);
+    if (rfOut) *rfOut = rf;
     float water = rf.inLake ? rf.lake : kSeaLevel;
     if (rf.cut > 0.f) {
         // The bank rise is a fraction of the ground it found rather than a fixed 6.5 m, so on the
@@ -834,12 +874,55 @@ float WorldGen::raw(float x, float z, Ground* out) const {
     BiomeMix m;
     const float landH = land(x, z, &base, &m);
     float h = landH, river = 0, water = kSeaLevel;
-    carve(x, z, landH, &h, &river, &water);
+    RiverField rf;
+    carve(x, z, landH, &h, &river, &water, &rf);
+    // Displacement relief, applied after the carve so it can never breach a
+    // channel or flip a shoreline wet/dry (it fades out at the waterline and
+    // inside rivers, exactly like the wet-darkening tint does). Both terms
+    // live in the heightfield, so terrain mesh, collision, scatter seating
+    // and trail decals all see the same surface — no GPU vertex offset,
+    // nothing floating or sinking, shadows match for free. Heights read by
+    // placement/river scoring (out == nullptr) skip both and see pure landform.
+    //  - micro-grain (value noise, ~8 m cells, on whenever the bake is): a
+    //    second octave at 4 m cells sits at the far grid's Nyquist, but at
+    //    +-6 cm it cannot crack a skirted border.
+    //  - the procedural height field the GPU samples for detail, baked at the
+    //    published amplitude (0.10 m, i.e. +-5 cm for this term; +-11 cm with
+    //    the grain). At full mip the GPU
+    //    converges the detail to its 0.5 mean, so "same field" holds close up;
+    //    the relief stays in the mesh at all distances.
+    if (out) {
+        // Acquire pairs with setProcBakeAmp's release store: seeing amp > 0
+        // guarantees the published height snapshot is visible too. A chunk
+        // worker building a job overrides it with the job's captured amp, so
+        // one chunk can never mix two amplitudes mid-build.
+        const float bakeAmp = gProcBakeAmpLocal >= 0.f ? gProcBakeAmpLocal
+                                                       : gProcBakeAmp.load(std::memory_order_acquire);
+        if (bakeAmp > 0.f) {
+            const auto& all = ash::biomes();
+            float bumpAmp = 0;
+            for (int i = 0; i < m.n; ++i) bumpAmp += m.w[i] * all[m.id[i]].bumpAmp;
+            const float dry = clampf((h - water) / 0.5f, 0.f, 1.f) * (1.f - river);
+            if (dry > 0.f && bumpAmp > 0.f) {
+                const float gx = x * 0.125f + off_[6][0] * 3.f, gz = z * 0.125f + off_[6][1] * 3.f;
+                float v = 0, amp = 0.5f;
+                for (int o = 0; o < 2; ++o) { v += amp * (float)valueNoise(gx * (1 << o), gz * (1 << o)); amp *= 0.5f; }
+                h += (v / 0.75f - 0.5f) * 0.12f * clampf(bumpAmp, 0.f, 1.f) * dry;
+            }
+            if (dry > 0.f)
+                h += (sampleProcHeight(x, z) - 0.5f) * bakeAmp * dry;
+        }
+    }
     if (out) {
         out->h = h;
         out->base = base;
         out->river = river;
         out->water = water;
+        // Flow map: the blended reach direction at this spot (carve already fetched the
+        // RiverField; reuse it). flowMag is the channel mask, so sea/lakes stay still.
+        out->flowU = rf.flow.x;
+        out->flowV = rf.flow.y;
+        out->flowMag = river;
         out->mix = m;
     }
     return h;
@@ -878,6 +961,7 @@ Ground WorldGen::ground(float x, float z) const {
         float k = 1.f - smoothstep(s.radius, s.radius * 1.35f, d);
         g.h = lerpf(g.h, s.base, k);
         g.river *= 1.f - k;
+        g.flowMag *= 1.f - k;  // a flattened yard kills the channel: kill its flow too
         // Suppress the surface as well as the carve under a flattened yard.
         g.water = lerpf(g.water, kSeaLevel, k);
     }

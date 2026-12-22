@@ -39,6 +39,14 @@ class GamePrefs(context: Context) {
                 anisotropy = prefs.getInt(KEY_G_ANISO, d.anisotropy),
                 fxaa = prefs.getBoolean(KEY_G_FXAA, d.fxaa),
                 sunShafts = prefs.getBoolean(KEY_G_SHAFTS, d.sunShafts),
+                procedural = prefs.getBoolean(KEY_G_PROCEDURAL, d.procedural),
+                displacement = prefs.getBoolean(KEY_G_PROCEDURAL, d.procedural) && prefs.getBoolean(KEY_G_DISPLACEMENT, d.displacement),
+                fractal = prefs.getBoolean(KEY_G_FRACTAL, d.fractal),
+                alphaMasking = prefs.getBoolean(KEY_G_ALPHA_MASKING, d.alphaMasking),
+                pcss = prefs.getBoolean(KEY_G_PCSS, d.pcss),
+                gtao = prefs.getBoolean(KEY_G_GTAO, d.gtao),
+                planarReflection = prefs.getBoolean(KEY_G_PLANAR, d.planarReflection),
+                flowMap = prefs.getBoolean(KEY_G_FLOW, d.flowMap),
             )
         }
         set(g) {
@@ -47,6 +55,10 @@ class GamePrefs(context: Context) {
                 .putInt(KEY_G_SHADOWS, g.shadows).putBoolean(KEY_G_NORMALS, g.normalMaps).putBoolean(KEY_G_OUTLINES, g.outlines)
                 .putInt(KEY_G_GRASS, g.grassDistance).putInt(KEY_G_DETAIL, g.detailDistance).putInt(KEY_G_ANISO, g.anisotropy)
                 .putBoolean(KEY_G_FXAA, g.fxaa).putBoolean(KEY_G_SHAFTS, g.sunShafts)
+                .putBoolean(KEY_G_PROCEDURAL, g.procedural).putBoolean(KEY_G_DISPLACEMENT, g.displacement && g.procedural)
+                .putBoolean(KEY_G_FRACTAL, g.fractal).putBoolean(KEY_G_ALPHA_MASKING, g.alphaMasking)
+                .putBoolean(KEY_G_PCSS, g.pcss).putBoolean(KEY_G_GTAO, g.gtao)
+                .putBoolean(KEY_G_PLANAR, g.planarReflection).putBoolean(KEY_G_FLOW, g.flowMap)
                 .apply()
             g.preset()?.let { quality = it }
         }
@@ -76,6 +88,14 @@ class GamePrefs(context: Context) {
         const val KEY_G_ANISO = "g_aniso"
         const val KEY_G_FXAA = "g_fxaa"
         const val KEY_G_SHAFTS = "g_shafts"
+        const val KEY_G_PROCEDURAL = "g_procedural"
+        const val KEY_G_DISPLACEMENT = "g_displacement"
+        const val KEY_G_FRACTAL = "g_fractal"
+        const val KEY_G_ALPHA_MASKING = "g_alpha_masking"
+        const val KEY_G_PCSS = "g_pcss"
+        const val KEY_G_GTAO = "g_gtao"
+        const val KEY_G_PLANAR = "g_planar"
+        const val KEY_G_FLOW = "g_flow"
     }
 }
 
@@ -113,7 +133,9 @@ enum class Quality(val label: String, val maxShortSide: Int, val engineLevel: In
         outlines = false, grassDistance = 32, detailDistance = 100, anisotropy = 4, fxaa = true, sunShafts = true)),
     // same native resolution, full effects (4 tap shadows, normal maps, outlines)
     HIGH("HIGH", 720, 2, 0, GraphicsSettings(720, Upscaler.BILINEAR, 0, shadows = 3, normalMaps = true,
-        outlines = true, grassDistance = 48, detailDistance = 100, anisotropy = 4, fxaa = true, sunShafts = true)),
+        outlines = true, grassDistance = 48, detailDistance = 100, anisotropy = 4, fxaa = true, sunShafts = true,
+        procedural = true, displacement = true, fractal = true, alphaMasking = true,
+        pcss = true, gtao = true, planarReflection = true, flowMap = true)),
     // Append: older installs persist BATTERY, BALANCED and HIGH by ordinal.
     SMOOTH("SMOOTH", 576, 1, 0, BALANCED.settings.copy(resolution = 576));
 

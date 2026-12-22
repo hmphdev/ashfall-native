@@ -16,6 +16,7 @@
 #include "aurora.h"
 #include "combat.h"
 #include "mind/melee.h"
+#include "proc_texture.h"
 #include "renderer.h"
 #include "world.h"
 #include "worldgen.h"
@@ -198,8 +199,9 @@ private:
     FrameParams frameParams();
 
     // ---- streaming ----
-    struct Job { int cx, cz, lod; uint32_t gen; bool budget=false; int requestKey() const {return lod+(budget?4:0);} };
-    struct Loaded { std::unique_ptr<World> w; bool uploaded = false; };
+    struct Job { int cx, cz, lod; uint32_t gen; bool budget=false; uint32_t bakeKey=0; float bakeAmp=0.f; bool fractal=false;
+                 int requestKey() const {return (int)(bakeKey<<4)|((fractal?1:0)<<3)|(budget?4:0)|lod;} };
+    struct Loaded { std::unique_ptr<World> w; bool uploaded = false; uint32_t bakeKey = 0; bool fractal = false; };  // proc bake + tree mode baked in
     static int64_t key(int cx, int cz) { return (int64_t)cx * (int64_t{1} << 32) + (uint32_t)cz; }
     void stream(bool all);              // ask for missing chunks, take finished ones, drop far ones
     void worker();
@@ -220,6 +222,7 @@ private:
     std::mutex worldStateMutex_;  // serializes seed changes with GL-thread streaming
     std::atomic<uint32_t> seed_{0}, genId_{0};
     uint32_t builtGen_ = 0;
+    uint32_t seenBakeKey_ = 0;  // bake key the probe height cache was refreshed for
     std::vector<std::thread> workers_;    // chunk builders (WorldGen is pure, so any thread can build)
     std::thread loader_;                  // loads the packs off the GL thread (startup used to ANR)
     // Dense near-field grass ring (buildGrassRing): requested from the GL thread, built on its own thread.
@@ -318,6 +321,8 @@ private:
     std::atomic<SwordEquip> swordEquipOut_{SwordEquip::Sheathed};
     std::string duelKey_;
     float combatAcc_ = 0, combatScan_ = 0, respawnIn_ = 0, combatKick_ = 0;
+    float swingRoll_ = 0;  // first-person roll impulse from a committed swing (Light/Heavy)
+    float swingRollVel_ = 0;  // spring velocity; the impulse snaps over mid-cut then overshoots back
     float combatShakePhase_ = 0;  // real-time phase for the steel-ring wobble (time_ freezes in hitstop)
     int hitstopFrames_ = 0;
     struct CombatSpark { Vec3 pos{}, vel{}; float life = 0, maxLife = 1; uint32_t color = 0; };

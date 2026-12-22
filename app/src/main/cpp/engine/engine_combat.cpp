@@ -63,7 +63,7 @@ void Engine::resetCombat(bool restoreHealth) {
     if (restoreHealth) {
         swordCarry_ = {};
         swordEquipOut_.store(swordCarry_.state);
-        respawnIn_ = combatKick_ = combatAcc_ = 0;
+        respawnIn_ = combatKick_ = combatAcc_ = swingRoll_ = swingRollVel_ = 0;
         staminaOut_.store(1.f);
         combatButtons_.store(0);
         combatBlock_.store(false);
@@ -144,6 +144,19 @@ void Engine::updateCombat(float dt) {
         }
     } else if (playerCombat_.current_state != S::Idle) cancelCombat(playerCombat_);
     advanceCombat(playerCombat_, in);
+    // First-person roll impulse: kicked on the windup -> active edge, when the cut
+    // actually commits (Light / Heavy only). This is the one `frame == 0` tick that
+    // cannot be re-read - enter() resets it on the same tick - so the impulse fires
+    // exactly once even if the render frame spans several combat ticks. The spring
+    // overshoots back to level through the follow-through.
+    if (playerCombat_.current_state == S::Active && playerCombat_.frame == 0 &&
+        (playerCombat_.strike == Strike::Light || playerCombat_.strike == Strike::Heavy)) {
+        swingRoll_ = 0.f;
+        swingRollVel_ = playerCombat_.strike == Strike::Heavy ? -2.4f : -1.5f;
+    } else if (playerCombat_.current_state != S::WindingUp && playerCombat_.current_state != S::Active &&
+               playerCombat_.current_state != S::Recovery) {
+        swingRoll_ = swingRollVel_ = 0.f;
+    }
 
     if (enemy) {
         const Vec3 delta = feet - enemy->pos;
@@ -233,6 +246,15 @@ void Engine::playCombatEvent(CombatEvent event) {
 
 void Engine::updateCombatSparks(float dt) {
     combatKick_ = std::max(0.f, combatKick_ - dt * .16f);
+    // Swing roll impulse: kicked at cut start, springy overshoot back to level over
+    // the swing + pickup. Runs on real time, so it reads through hitstop.
+    {
+        const float stiff = 120.f, damp = 13.f;
+        swingRollVel_ += (-stiff * swingRoll_ - damp * swingRollVel_) * dt;
+        swingRoll_ += swingRollVel_ * dt;
+        if (std::fabs(swingRoll_) < 1e-4f && std::fabs(swingRollVel_) < 1e-3f)
+            swingRoll_ = swingRollVel_ = 0.f;
+    }
     combatShakePhase_ += dt * 120.f;  // ~19 Hz: the blade's ring through the hitstop
     for (auto& spark : combatSparks_) {
         if (spark.life <= 0) continue;

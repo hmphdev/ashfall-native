@@ -4,10 +4,12 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # Just the world generator: the terrain's shape has no GL in it, so this builds without EGL or a GPU.
+# proc_texture_stub.cpp satisfies worldgen's bake references with inert values.
 set(ENGINE_DIR ${CMAKE_CURRENT_LIST_DIR}/../../app/src/main/cpp/engine)
 set(WORLD_SRC
     ${ENGINE_DIR}/worldgen.cpp
-    ${ENGINE_DIR}/biome.cpp)
+    ${ENGINE_DIR}/biome.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/proc_texture_stub.cpp)
 
 find_package(Threads REQUIRED)
 add_executable(terrainmap terrainmap.cpp ${WORLD_SRC})

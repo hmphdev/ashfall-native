@@ -7,6 +7,7 @@
 #include <chrono>
 #include <string>
 
+#include "proc_texture.h"
 #include "program_cache.h"
 #include "shaders.h"
 #include "sword_model.h"
@@ -377,8 +378,10 @@ static int layerMinAlpha(const TextureLayerData& L, int levels, int floor) {
 
 bool Renderer::buildLit(int debug) {
     ProgramCache cache;
-    for (auto& lp : litVar_)
-        if (lp.id) glDeleteProgram(lp.id), lp.id = 0;
+    // Transactional: stage every new program first and only retire the old
+    // ones once all of them linked, so a failed relink (driver bug, OOM)
+    // keeps the previous set instead of leaving deleted ids behind.
+    LitProgram staged[kLitModes];
     std::string fsHead = shaders::kLitFSHead;
     const size_t afterVersion = fsHead.find('\n') + 1;
     static constexpr int kDitherBase[] = {0, 1, 2, 7, 8, 6, 0, 0, 6, 5, 5};
@@ -395,6 +398,8 @@ bool Renderer::buildLit(int debug) {
         common += std::string("#define FIXED_PUSH ") + (blade ? "1.0" : "0.0") + "\n";
         common += std::string("#define FIXED_SKIN ") + (skin ? "1" : "0") + "\n";
         common += std::string("#define FIXED_BLADE ") + (blade ? "1" : "0") + "\n";
+        // Displacement lives in the CPU heightfield (no GPU vertex offset),
+        // so toggling it needs no shader rebuild at all.
         // The flat texture probe needs the original vertex tint, not the pre-lit colours.
         if (litCel_ && !quality_.normalMaps && !blade && (base == 1 || base == 2 || base == 8) && !(debug & 8192))
             common += "#define FAST_CEL_CUTOUT 1\n";
@@ -404,15 +409,26 @@ bool Renderer::buildLit(int debug) {
         defs += "#define FIXED_DEBUG " + std::to_string(debug) + "\n";
         defs += "#define Q_SHADOW_TAPS " + std::to_string(quality_.shadowTaps >= 2 ? 4 : quality_.shadowTaps >= 1 ? 1 : 0) + "\n";
         defs += std::string("#define Q_NORMAL_MAP ") + (quality_.normalMaps ? "1" : "0") + "\n";
+        defs += std::string("#define Q_PROCEDURAL ") + (quality_.procedural && procAlb_ ? "1" : "0") + "\n";
+        defs += std::string("#define Q_ALPHA_MASK ") + (quality_.alphaMasking ? "1" : "0") + "\n";
+        defs += std::string("#define Q_PCSS ") + (quality_.pcss ? "1" : "0") + "\n";
+        defs += std::string("#define Q_GTAO ") + (quality_.gtao ? "1" : "0") + "\n";
         if (dither) defs += "#define LOD_DITHER 1\n";
         if (litCel_) defs += "#define FIXED_TOON 1.0\n";
         if (m == kTerrainMatteMode || m == kLodTerrainMatteMode) defs += "#define FIXED_SPEC 0\n";
         fs.insert(afterVersion, defs);
-        LitProgram& lp = litVar_[m];
+        LitProgram& lp = staged[m];
         // A probe can replace the last debug variant, but never the normal return-launch entry.
         const std::string slot = (debug ? "debug-lit-" : "lit-") + std::to_string(m);
         lp.id = linkProgram(cache, slot, vs, fs + shaders::kFinalize + shaders::kLitFSBody);
-        if (!lp.id) return false;
+        if (!lp.id) {
+            for (int k = 0; k < m; ++k) if (staged[k].id) glDeleteProgram(staged[k].id);
+            // The loop glUseProgram'ed each staged variant for its sampler
+            // setup; restore the old current program so a later useLit(mode)
+            // early-return (litCur_ unchanged) still draws with the right one.
+            glUseProgram(litCur_ >= 0 ? litVar_[litCur_].id : 0);
+            return false;  // old set stays live; caller keeps running on it
+        }
         GLuint p = lp.id;
         auto U = [&](const char* n) { return glGetUniformLocation(p, n); };
         lp.viewProj = U("uViewProj"); lp.model = U("uModel"); lp.model2 = U("uModel2");
@@ -430,6 +446,8 @@ bool Renderer::buildLit(int debug) {
         lp.shadowTaps = U("uShadowTaps"); lp.normalMap = U("uNormalMap"); lp.terrain = U("uTerrain");
         lp.glowCol = U("uGlowCol"); lp.toon = U("uToon"); lp.outline = U("uOutline"); lp.weather = U("uWeather");
         lp.snowMask = U("uSnowMask"); lp.snowRect = U("uSnowRect");
+        lp.procTex = U("uProc"); lp.procNrm = U("uProcN"); lp.dispCentre = U("uDispCentre");
+        lp.pcssParams = U("uPcssParams"); lp.shadowRaw = U("uShadowRaw"); lp.aoTex = U("uAo"); lp.aoParams = U("uAoParams");
         // Sampler assignments belong to the program, not the frame. Binary loads
         // start with default uniforms too, so initialize on both link paths.
         glUseProgram(p);
@@ -437,6 +455,15 @@ bool Renderer::buildLit(int debug) {
         if (lp.shadow >= 0) glUniform1i(lp.shadow, 1);
         if (lp.nrm >= 0) glUniform1i(lp.nrm, 2);
         if (lp.snowMask >= 0) glUniform1i(lp.snowMask, 3);
+        if (lp.procTex >= 0) glUniform1i(lp.procTex, 4);
+        if (lp.procNrm >= 0) glUniform1i(lp.procNrm, 5);
+        if (lp.shadowRaw >= 0) glUniform1i(lp.shadowRaw, 6);
+        if (lp.aoTex >= 0) glUniform1i(lp.aoTex, 7);
+    }
+    // All variants linked: retire the old set and publish the new one.
+    for (int m = 0; m < kLitModes; ++m) {
+        if (litVar_[m].id) glDeleteProgram(litVar_[m].id);
+        litVar_[m] = staged[m];
         modelIsIdentity_[m] = false;
         litStamp_[m] = 0;
     }
@@ -445,6 +472,43 @@ bool Renderer::buildLit(int debug) {
     litDebug_ = debug;
     litShadowTaps_ = quality_.shadowTaps;
     litNormalMaps_ = quality_.normalMaps;
+    litProcedural_ = quality_.procedural && procAlb_ != 0;
+    litAlphaMask_ = quality_.alphaMasking;
+    litPcss_ = quality_.pcss;
+    litGtao_ = quality_.gtao;
+    return true;
+}
+
+// The cutout caster program (leaves/needles/grass with coverage holes). The
+// vertex stage is the shadow VS with the leaf-dab billboarding compiled in;
+// Q_ALPHA_MASK is baked into the FS so caster holes match the lit edges.
+bool Renderer::buildShadowCutProgram() {
+    ProgramCache cache;
+    std::string vs = shaders::kShadowVS;
+    vs.insert(vs.find('\n') + 1, "#define FIXED_DAB 1\n");
+    std::string fs = shaders::kShadowCutFS;
+    fs.insert(fs.find('\n') + 1, std::string("#define Q_ALPHA_MASK ") + (quality_.alphaMasking ? "1" : "0") + "\n");
+    GLuint p = linkProgram(cache, "shadow-cut", vs, fs);
+    if (!p) return false;
+    if (shadowCutProg_) glDeleteProgram(shadowCutProg_);
+    shadowCutProg_ = p;
+    scLightVP_ = glGetUniformLocation(p, "uLightVP");
+    scModel_ = glGetUniformLocation(p, "uModel");
+    scTex_ = glGetUniformLocation(p, "uTex");
+    return true;
+}
+
+// The plain shadow program. Terrain displacement lives in the CPU
+// heightfield (see WorldGen::raw), so casters and receivers share one
+// geometry and this program never needs a displacement variant.
+bool Renderer::buildShadowProgram() {
+    ProgramCache cache;
+    GLuint p = linkProgram(cache, "shadow", shaders::kShadowVS, shaders::kShadowFS);
+    if (!p) return false;
+    if (shadowProg_) glDeleteProgram(shadowProg_);
+    shadowProg_ = p;
+    shLightVP_ = glGetUniformLocation(shadowProg_, "uLightVP");
+    shModel_ = glGetUniformLocation(shadowProg_, "uModel");
     return true;
 }
 
@@ -506,6 +570,15 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     chunks_.clear();
     skies_.clear();
     shadowTex_ = shadowFbo_ = 0;
+    // PCSS/GTAO/planar targets from a previous context mean nothing here; zero them all
+    // so make*Target never deletes a new-context id that happens to collide.
+    shadowBlurProg_ = shadowBlurProgH_ = shadowMomentsProg_ = 0;
+    rawDepthSampler_ = 0; cutoutSampler_ = 0;
+    shadowRawPing_ = shadowRawPong_ = shadowRawPingFbo_ = shadowRawPongFbo_ = 0;
+    shadowRawReady_ = false;
+    aoProg_ = 0; aoFbo_ = aoTex_ = aoWhiteTex_ = 0; sceneDepthTex_ = 0; aoValid_ = false;
+    reflFbo_ = reflTex_ = reflDepth_ = 0; reflValid_ = false; reflW_ = reflH_ = 0;
+    procAlb_ = procNrm_ = 0;  // ids of the previous context mean nothing here
     shadowDirty_ = true;
     const char* ext = (const char*)glGetString(GL_EXTENSIONS);
     hasAniso_ = ext && std::string(ext).find("GL_EXT_texture_filter_anisotropic") != std::string::npos;
@@ -517,13 +590,66 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     ASH_LOGI("GL: %s | %s | samples=%d aniso=%d", (const char*)glGetString(GL_RENDERER),
              (const char*)glGetString(GL_VERSION), samples_, hasAniso_ ? 1 : 0);
 
+    // Procedural textures first: buildLit bakes Q_PROCEDURAL from procAlb_, so
+    // generating them after the first build would leave HIGH at launch off.
+    // Only when the launch preset actually uses them — LOW/BALANCED never pay
+    // the generation cost or the VRAM (setQuality generates lazily on demand).
+    // Generation is CPU-only and usually already done (Engine publishes the
+    // field + amp before the first chunks); this is just the upload, and a
+    // failure clears the amp again (see uploadProcTextures).
+    if (q.procedural && !uploadProcTextures(procAlb_, procNrm_))
+        ASH_LOGE("procedural detail textures unavailable");
+    setProcBakeAmp(q.displacement && q.procedural && procAlb_ ? 0.10f : 0.f);
+    ProgramCache cache;
+    // Link the PCSS/GTAO helper programs BEFORE buildLit, so a link failure clears
+    // the flag and the lit set compiles without them (PCF / no AO) instead of
+    // baking Q_PCSS=1 with no moments behind it.
+    if (q.pcss) {
+        shadowMomentsProg_ = linkProgram(cache, "shadow-moments", shaders::kFsTriVS, shaders::kShadowMomentsFS);
+        shadowBlurProg_ = linkProgram(cache, "shadow-blur", shaders::kFsTriVS, shaders::kBlurFS);
+        shadowBlurProgH_ = linkProgram(cache, "shadow-blur-h", shaders::kFsTriVS, shaders::kBlurFS);
+        if (!shadowMomentsProg_ || !shadowBlurProg_ || !shadowBlurProgH_) {
+            ASH_LOGE("PCSS program link failed; falling back to PCF");
+            quality_.pcss = false;
+            // Retire any partially linked helpers so a later retry starts clean.
+            if (shadowMomentsProg_) { glDeleteProgram(shadowMomentsProg_); shadowMomentsProg_ = 0; }
+            if (shadowBlurProg_) { glDeleteProgram(shadowBlurProg_); shadowBlurProg_ = 0; }
+            if (shadowBlurProgH_) { glDeleteProgram(shadowBlurProgH_); shadowBlurProgH_ = 0; }
+        } else {
+            shMomentsTex_ = glGetUniformLocation(shadowMomentsProg_, "uShadow");
+            shBlurTex_ = glGetUniformLocation(shadowBlurProg_, "uTex");
+            shBlurTexel_ = glGetUniformLocation(shadowBlurProg_, "uTexel");
+            shBlurDir_ = glGetUniformLocation(shadowBlurProg_, "uDir");
+            shBlurTexH_ = glGetUniformLocation(shadowBlurProgH_, "uTex");
+            shBlurTexelH_ = glGetUniformLocation(shadowBlurProgH_, "uTexel");
+            shBlurDirH_ = glGetUniformLocation(shadowBlurProgH_, "uDir");
+            makeShadowRawTarget();
+        }
+    }
+    if (q.gtao) {
+        aoProg_ = linkProgram(cache, "gtao", shaders::kFsTriVS, shaders::kGtaoFS);
+        if (!aoProg_) {
+            ASH_LOGE("GTAO program link failed; falling back to no AO");
+            quality_.gtao = false;
+        } else {
+            aoViewProj_ = glGetUniformLocation(aoProg_, "uViewProj");
+            aoInvVP_ = glGetUniformLocation(aoProg_, "uInvVP");
+            aoParams_ = glGetUniformLocation(aoProg_, "uParams");
+            aoUvScale_ = glGetUniformLocation(aoProg_, "uUvScale");
+            aoTexLoc_ = glGetUniformLocation(aoProg_, "uDepth");
+            aoRight_ = glGetUniformLocation(aoProg_, "uCamRight");
+            aoUp_ = glGetUniformLocation(aoProg_, "uCamUp");
+            // Targets wait for resize(): sceneMax* is 1 until then (see makeSceneTarget).
+        }
+    }
+    // Planar reflection target likewise waits for resize() (see makeSceneTarget).
     // ---- programs ---- (ids from a previous GL context mean nothing in this one)
     for (auto& lp : litVar_) lp.id = 0;
+    shadowProg_ = 0;  // stale id from the old context: never delete it in the new one
+    shadowCutProg_ = 0;
     if (!buildLit(0)) return false;
-    ProgramCache cache;
-    shadowProg_ = linkProgram(cache, "shadow", shaders::kShadowVS, shaders::kShadowFS);
-    // cutout casters: the same program with the leaf-dab billboarding compiled in (dabs face the light)
-    { std::string vs = shaders::kShadowVS; vs.insert(vs.find('\n') + 1, "#define FIXED_DAB 1\n"); shadowCutProg_ = linkProgram(cache, "shadow-cut", vs, shaders::kShadowCutFS); }
+    if (!buildShadowProgram()) return false;
+    if (!buildShadowCutProgram()) return false;
     skyProg_ = linkProgram(cache, "sky", shaders::kSkyVS, std::string(shaders::kSkyFSHead) + shaders::kFinalize + shaders::kSkyFSBody);
     for (int v = 0; v < 2; ++v) {
         std::string fs = shaders::kFxaaFS;
@@ -575,11 +701,6 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     GLuint p = 0;
     auto U = [&](const char* n) { return glGetUniformLocation(p, n); };
 
-    shLightVP_ = glGetUniformLocation(shadowProg_, "uLightVP");
-    shModel_ = glGetUniformLocation(shadowProg_, "uModel");
-    scLightVP_ = glGetUniformLocation(shadowCutProg_, "uLightVP");
-    scModel_ = glGetUniformLocation(shadowCutProg_, "uModel");
-    scTex_ = glGetUniformLocation(shadowCutProg_, "uTex");
     p = skyProg_;
     skyVPR_ = U("uViewProjRot"); skyRot_ = U("uSkyRot"); skyLift_ = U("uSkyLift"); skyScale_ = U("uSkyScale"); skySat_ = U("uSkySat");
     skySun_ = U("uSkySunDir"); skyDisc_ = U("uSunDiscCol"); skyFog_ = U("uFogCol"); skyFogSun_ = U("uFogSunCol");
@@ -593,6 +714,7 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     wt_.skyLift = U("uSkyLift"); wt_.skyScale = U("uSkyScale"); wt_.overcast = U("uOvercast"); wt_.weather = U("uWeather");
     wt_.exposure = U("uExposure"); wt_.grade = U("uGrade"); wt_.invRes = U("uInvRes");
     wt_.haze = U("uHaze"); wt_.fogCol = U("uFogCol");
+    wt_.reflTex = U("uReflTex"); wt_.reflMat = U("uReflMat"); wt_.reflStrength = U("uReflStrength"); wt_.flowMap = U("uFlowMap");
     p = lineProg_;
     lnVP_ = U("uViewProj");
     p = auroraProg_;
@@ -684,6 +806,14 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     glGenSamplers(1, &cutoutSampler_);
     glSamplerParameteri(cutoutSampler_, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
     glSamplerParameteri(cutoutSampler_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    // Raw-depth sampler for the PCSS moments capture: the shadow depth texture stays in
+    // compare mode for PCF; this sampler object disables the compare so .r is raw depth.
+    glGenSamplers(1, &rawDepthSampler_);
+    glSamplerParameteri(rawDepthSampler_, GL_TEXTURE_COMPARE_MODE, GL_NONE);
+    glSamplerParameteri(rawDepthSampler_, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glSamplerParameteri(rawDepthSampler_, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glSamplerParameteri(rawDepthSampler_, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(rawDepthSampler_, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     texArray_ = uploadTextureArray(tex, GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC, 0, (GLsizei)tex.layers.size());
     if (!texArray_) return false;
     rippleLayer_ = std::max(0, tex.find("water_ripple"));
@@ -850,15 +980,204 @@ void Renderer::setQuality(const Quality& q) {
         updateSceneSize();
         makeSceneTarget();
     }
-    if (litVar_[0].id && (q.shadowTaps != litShadowTaps_ || quality_.normalMaps != litNormalMaps_)) buildLit(litDebug_);
+    // Displacement lifts the terrain into the CPU heightfield (see
+    // WorldGen::raw), so it needs the generated height data at collision/query
+    // time too. Generating on first ask after launch keeps LOW/BALANCED free
+    // of the CPU cost and the VRAM. The field is an immutable snapshot, so
+    // worker threads sampling it mid-switch read either the old or the new
+    // field, never a half-assigned vector. Loaded chunks built under another
+    // amplitude rebuild on the next stream pass via their recorded bakeKey
+    // (Engine::stream); until then they differ by at most +-11 cm.
+    if (q.procedural && !procAlb_ && !makeProcTextures(procAlb_, procNrm_))
+        ASH_LOGE("procedural detail textures unavailable");
+    const bool wantProc = q.procedural && procAlb_ != 0;
+    const bool wantDisp = q.displacement && q.procedural && procAlb_ != 0;
+    // Displacement itself lives in the CPU heightfield, so toggling it needs
+    // no program rebuild (and no shadow relink): the atomic amplitude IS the
+    // switch (0 = off). Publish it only once the lit programs match the new
+    // procedural setting, so a failed buildLit can't leave baked relief the
+    // GPU doesn't show.
+    bool litOk = true;
+    const bool alphaFlip = q.alphaMasking != litAlphaMask_;
+    const bool pcssFlip = q.pcss != litPcss_;
+    const bool gtaoFlip = q.gtao != litGtao_;
+    // Link helper programs BEFORE buildLit, so a failure clears the flag and the lit
+    // set compiles without PCSS/GTAO instead of baking Q_PCSS=1 with no moments.
+    if (quality_.pcss && pcssFlip) {
+        ProgramCache cache;
+        if (!shadowMomentsProg_) shadowMomentsProg_ = linkProgram(cache, "shadow-moments", shaders::kFsTriVS, shaders::kShadowMomentsFS);
+        if (!shadowBlurProg_) shadowBlurProg_ = linkProgram(cache, "shadow-blur", shaders::kFsTriVS, shaders::kBlurFS);
+        if (!shadowBlurProgH_) shadowBlurProgH_ = linkProgram(cache, "shadow-blur-h", shaders::kFsTriVS, shaders::kBlurFS);
+        if (!shadowMomentsProg_ || !shadowBlurProg_ || !shadowBlurProgH_) {
+            ASH_LOGE("PCSS program link failed; spells off");
+            quality_.pcss = false;
+            if (shadowMomentsProg_) { glDeleteProgram(shadowMomentsProg_); shadowMomentsProg_ = 0; }
+            if (shadowBlurProg_) { glDeleteProgram(shadowBlurProg_); shadowBlurProg_ = 0; }
+            if (shadowBlurProgH_) { glDeleteProgram(shadowBlurProgH_); shadowBlurProgH_ = 0; }
+        } else {
+            shMomentsTex_ = glGetUniformLocation(shadowMomentsProg_, "uShadow");
+            shBlurTex_ = glGetUniformLocation(shadowBlurProg_, "uTex");
+            shBlurTexel_ = glGetUniformLocation(shadowBlurProg_, "uTexel");
+            shBlurDir_ = glGetUniformLocation(shadowBlurProg_, "uDir");
+            shBlurTexH_ = glGetUniformLocation(shadowBlurProgH_, "uTex");
+            shBlurTexelH_ = glGetUniformLocation(shadowBlurProgH_, "uTexel");
+            shBlurDirH_ = glGetUniformLocation(shadowBlurProgH_, "uDir");
+            makeShadowRawTarget();
+            shadowDirty_ = true;  // freshly built lit set needs a moments capture now
+        }
+    }
+    if (quality_.gtao && gtaoFlip && !aoProg_) {
+        ProgramCache cache;
+        aoProg_ = linkProgram(cache, "gtao", shaders::kFsTriVS, shaders::kGtaoFS);
+        if (!aoProg_) {
+            ASH_LOGE("GTAO program link failed; spells off");
+            quality_.gtao = false;
+        } else {
+            aoViewProj_ = glGetUniformLocation(aoProg_, "uViewProj");
+            aoInvVP_ = glGetUniformLocation(aoProg_, "uInvVP");
+            aoParams_ = glGetUniformLocation(aoProg_, "uParams");
+            aoUvScale_ = glGetUniformLocation(aoProg_, "uUvScale");
+            aoTexLoc_ = glGetUniformLocation(aoProg_, "uDepth");
+            aoRight_ = glGetUniformLocation(aoProg_, "uCamRight");
+            aoUp_ = glGetUniformLocation(aoProg_, "uCamUp");
+        }
+    }
+    // GTAO needs the scene depth as a texture; if it was off when makeSceneTarget last ran,
+    // rebuild the scene target now (it picks the depth attachment from quality_.gtao).
+    if (quality_.gtao && aoProg_ && !sceneDepthTex_ && fxaa_[0].id) makeSceneTarget();
+    if (quality_.gtao && aoProg_ && !aoTex_ && fxaa_[0].id) makeAoTarget();
+    if (litVar_[0].id && (q.shadowTaps != litShadowTaps_ || quality_.normalMaps != litNormalMaps_ ||
+                         wantProc != litProcedural_ || alphaFlip || pcssFlip || gtaoFlip)) litOk = buildLit(litDebug_);
+    // Planar reflection needs no lit rebuild (the water program reads a uniform); create its
+    // target whenever the flag is on and one is missing or stale-sized (off->resize->on).
+    if (quality_.planarReflection && fxaa_[0].id &&
+        (!reflTex_ || reflW_ != (float)std::max(1, sceneMaxW_ / 2) || reflH_ != (float)std::max(1, sceneMaxH_ / 2)))
+        makeReflTarget();
+    // Caster holes must match the lit edges: relink the shadow-cut program on
+    // the same toggle (one cheap link; the old id is retired inside). Only
+    // once the lit set actually flipped (a failed buildLit leaves both at the
+    // old mode, still in agreement).
+    if (litOk && alphaFlip && shadowCutProg_ && !buildShadowCutProgram())
+        ASH_LOGE("shadow cutout program relink failed");
+    setProcBakeAmp(litOk && wantDisp ? 0.10f : 0.f);
     if (hasAniso_) {
         glBindTexture(GL_TEXTURE_2D_ARRAY, texArray_);
         glTexParameterf(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::max(1.f, q.anisotropy));
     }
     if (rebuild) {
         makeShadowTarget();
+        if (quality_.pcss) makeShadowRawTarget();  // moments follow the shadow size
         shadowDirty_ = true;
     }
+}
+
+void Renderer::makeShadowRawTarget() {
+    // PCSS moments: R = E[d], G = E[d^2] at half shadow resolution, blurred ping-pong.
+    // Rebuilt whenever the shadow size changes (setQuality's rebuild path calls this
+    // alongside makeShadowTarget); contents are uninitialized until the next capture.
+    auto makeTex = [&](GLuint& tex, GLuint& fbo) {
+        if (fbo) glDeleteFramebuffers(1, &fbo);
+        if (tex) glDeleteTextures(1, &tex);
+        tex = fbo = 0;
+        const int size = std::max(64, quality_.shadowSize / 2);
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_RG16F, size, size);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+        GLenum drawBuf = GL_COLOR_ATTACHMENT0;
+        glDrawBuffers(1, &drawBuf);
+        glReadBuffer(GL_NONE);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) ASH_LOGE("PCSS moments FBO incomplete");
+        glBindFramebuffer(GL_FRAMEBUFFER, target_);
+    };
+    makeTex(shadowRawPing_, shadowRawPingFbo_);
+    makeTex(shadowRawPong_, shadowRawPongFbo_);
+    shadowRawReady_ = false;  // no capture yet at this size; renderShadows fills it
+}
+
+void Renderer::makeAoTarget() {
+    // GTAO: half-res R8 AO + a depth texture sharing the scene FBO's depth buffer.
+    // The depth texture is re-pointed at the live scene depth every makeSceneTarget;
+    // here we allocate the AO color + the GTAO program's uniforms.
+    if (aoFbo_) glDeleteFramebuffers(1, &aoFbo_);
+    if (aoTex_) glDeleteTextures(1, &aoTex_);
+    aoFbo_ = aoTex_ = 0;
+    const int w = std::max(1, sceneMaxW_ / 2), h = std::max(1, sceneMaxH_ / 2);
+    glGenTextures(1, &aoTex_);
+    glBindTexture(GL_TEXTURE_2D, aoTex_);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_R8, w, h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, &aoFbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, aoFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, aoTex_, 0);
+    GLenum drawBuf = GL_COLOR_ATTACHMENT0;
+    glDrawBuffers(1, &drawBuf);
+    glReadBuffer(GL_NONE);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) ASH_LOGE("GTAO FBO incomplete");
+    // glTexStorage2D contents are undefined: clear to white (no occlusion) so the first
+    // frames before a pass completes never darken the scene with garbage.
+    glClearColor(1.f, 1.f, 1.f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    aoValid_ = false;
+    glBindFramebuffer(GL_FRAMEBUFFER, target_);
+    // 1x1 white fallback ("no occlusion") for frames/passes where aoTex_ is absent.
+    if (!aoWhiteTex_) {
+        glGenTextures(1, &aoWhiteTex_);
+        glBindTexture(GL_TEXTURE_2D, aoWhiteTex_);
+        const uint8_t white = 255;
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 1, 1, 0, GL_RED, GL_UNSIGNED_BYTE, &white);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+}
+
+void Renderer::makeReflTarget() {
+    // Planar reflection: half-res RGBA8 mirrored scene, rendered before the main pass.
+    if (reflFbo_) glDeleteFramebuffers(1, &reflFbo_);
+    if (reflTex_) glDeleteTextures(1, &reflTex_);
+    if (reflDepth_) glDeleteRenderbuffers(1, &reflDepth_);
+    reflFbo_ = reflTex_ = reflDepth_ = 0;
+    const int w = std::max(1, sceneMaxW_ / 2), h = std::max(1, sceneMaxH_ / 2);
+    glGenTextures(1, &reflTex_);
+    glBindTexture(GL_TEXTURE_2D, reflTex_);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, w, h);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenRenderbuffers(1, &reflDepth_);
+    glBindRenderbuffer(GL_RENDERBUFFER, reflDepth_);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, w, h);
+    glGenFramebuffers(1, &reflFbo_);
+    glBindFramebuffer(GL_FRAMEBUFFER, reflFbo_);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, reflTex_, 0);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, reflDepth_);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        ASH_LOGE("reflection FBO incomplete");
+        glDeleteFramebuffers(1, &reflFbo_);
+        glDeleteTextures(1, &reflTex_);
+        glDeleteRenderbuffers(1, &reflDepth_);
+        reflFbo_ = reflTex_ = reflDepth_ = 0;
+        reflValid_ = false;
+    } else {
+        glClearColor(0.f, 0.f, 0.f, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        reflValid_ = false;  // cleared; a pass must complete before sampling is trusted
+        reflW_ = (float)w; reflH_ = (float)h;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, target_);
 }
 
 void Renderer::makeShadowTarget() {
@@ -953,6 +1272,55 @@ void Renderer::renderShadows(Vec3 centre) {
     glDisable(GL_POLYGON_OFFSET_FILL);
     glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget());
     glViewport(0, 0, sceneW_, sceneH_);
+    // PCSS moments + blur: capture E[d]/E[d^2] from the fresh depth map, blur twice
+    // (ping-pong), and publish the result on unit 6 for the lit shader's blocker search.
+    // The capture samples the depth texture through a compare-disabled sampler object
+    // so .r is raw depth (the depth texture itself stays in compare mode for PCF).
+    if (quality_.pcss && shadowMomentsProg_ && shadowBlurProg_ && shadowBlurProgH_ && shadowTex_) {
+        if (!shadowRawPing_) makeShadowRawTarget();
+        const int half = std::max(64, quality_.shadowSize / 2);
+        // Capture moments into the ping target.
+        glBindFramebuffer(GL_FRAMEBUFFER, shadowRawPingFbo_);
+        glViewport(0, 0, half, half);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);
+        otherProgram(shadowMomentsProg_);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, shadowTex_);
+        glBindSampler(1, rawDepthSampler_);  // raw depth, compare disabled (see init)
+        glUniform1i(shMomentsTex_, 1);
+        glBindVertexArray(fxaaVao_);
+        issueArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glBindSampler(1, 0);
+        // Horizontal blur (ping -> pong) then vertical blur (pong -> ping).
+        otherProgram(shadowBlurProg_);
+        glBindFramebuffer(GL_FRAMEBUFFER, shadowRawPongFbo_);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, shadowRawPing_);
+        glUniform1i(shBlurTex_, 1);
+        glUniform2f(shBlurTexel_, 1.f / half, 1.f / half);
+        glUniform2f(shBlurDir_, 1.f, 0.f);
+        glBindVertexArray(fxaaVao_);
+        issueArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        otherProgram(shadowBlurProgH_);
+        glBindFramebuffer(GL_FRAMEBUFFER, shadowRawPingFbo_);
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, shadowRawPong_);
+        glUniform1i(shBlurTexH_, 1);
+        glUniform2f(shBlurTexelH_, 1.f / half, 1.f / half);
+        glUniform2f(shBlurDirH_, 0.f, 1.f);
+        glBindVertexArray(fxaaVao_);
+        issueArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        shadowRawReady_ = true;
+        glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget());
+        glViewport(0, 0, sceneW_, sceneH_);
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_CULL_FACE);
+    }
 }
 
 void Renderer::drawShadowCaster(GLint modelLoc, const Batch& b, const Mat4& model, GLsizei first, GLsizei count) {
@@ -1436,6 +1804,7 @@ void Renderer::makeSceneTarget() {
         glDeleteFramebuffers(1, &sceneFbo_);
         glDeleteTextures(1, &sceneTex_);
         glDeleteRenderbuffers(1, &sceneDepth_);
+        if (sceneDepthTex_) { glDeleteTextures(1, &sceneDepthTex_); sceneDepthTex_ = 0; }
     }
     if (postFbo_) {
         glDeleteFramebuffers(1, &postFbo_);
@@ -1452,19 +1821,41 @@ void Renderer::makeSceneTarget() {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glGenRenderbuffers(1, &sceneDepth_);
-    glBindRenderbuffer(GL_RENDERBUFFER, sceneDepth_);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width_, height_);
-    glGenFramebuffers(1, &sceneFbo_);
-    glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneTex_, 0);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, sceneDepth_);
+    // GTAO reads the scene depth as a texture; otherwise keep the renderbuffer (cheaper
+    // on tilers, and the FXAA pass invalidates depth either way).
+    if (quality_.gtao) {
+        if (sceneDepthTex_) glDeleteTextures(1, &sceneDepthTex_);
+        sceneDepthTex_ = 0;
+        glGenTextures(1, &sceneDepthTex_);
+        glBindTexture(GL_TEXTURE_2D, sceneDepthTex_);
+        glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT24, width_, height_);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glGenFramebuffers(1, &sceneFbo_);
+        glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneTex_, 0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, sceneDepthTex_, 0);
+    } else {
+        // GTAO off: release any scene-depth texture from an earlier GTAO-on build, so a
+        // stale non-zero id can neither leak nor fool setQuality's rebuild gate.
+        if (sceneDepthTex_) { glDeleteTextures(1, &sceneDepthTex_); sceneDepthTex_ = 0; }
+        glGenRenderbuffers(1, &sceneDepth_);
+        glBindRenderbuffer(GL_RENDERBUFFER, sceneDepth_);
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, width_, height_);
+        glGenFramebuffers(1, &sceneFbo_);
+        glBindFramebuffer(GL_FRAMEBUFFER, sceneFbo_);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sceneTex_, 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, sceneDepth_);
+    }
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         ASH_LOGE("FXAA target incomplete, drawing straight to the surface");
         glDeleteFramebuffers(1, &sceneFbo_);
         glDeleteTextures(1, &sceneTex_);
         glDeleteRenderbuffers(1, &sceneDepth_);
-        sceneFbo_ = sceneTex_ = sceneDepth_ = 0;
+        if (sceneDepthTex_) glDeleteTextures(1, &sceneDepthTex_);
+        sceneFbo_ = sceneTex_ = sceneDepth_ = sceneDepthTex_ = 0;
     }
     // smaller than the window (now or under dynamic resolution): FXAA's output, for the upscaler
     if (sceneFbo_ && (sceneMaxW_ != this->width_ || sceneMaxH_ != this->height_ || quality_.dynFps > 0)) {
@@ -1490,6 +1881,10 @@ void Renderer::makeSceneTarget() {
         sceneMaxH_ = sceneH_ = this->height_;
         dynScale_ = 1.f;
     }
+    // Half-res GTAO AO and planar-reflection targets follow the scene size; they are
+    // (re)built here so launch (init before resize) and renderShort changes both land.
+    if (quality_.gtao && aoProg_ && sceneFbo_) makeAoTarget();
+    if (quality_.planarReflection && sceneFbo_) makeReflTarget();
     ASH_LOGI("scene %dx%d into a %dx%d window (%s)", sceneMaxW_, sceneMaxH_, this->width_, this->height_,
              postFbo_ ? (quality_.upscaler ? "SGSR" : "bilinear") : "native");
     glBindFramebuffer(GL_FRAMEBUFFER, target_);
@@ -1639,7 +2034,9 @@ void Renderer::useLit(int mode) {
 void Renderer::frameUniforms() {
     const FrameParams& f = *frame_;
     const Atmosphere& a = atmos_;
-    const Mat4 viewProj = f.proj * f.view;
+    // Planar reflection swaps in the mirrored view for its pass (see render()):
+    // viewOverrideOn_ makes every lit program use it until the pass restores.
+    const Mat4 viewProj = viewOverrideOn_ ? f.proj * viewOverride_ : f.proj * f.view;
     const float invRes[2] = {1.f / sceneW_, 1.f / sceneH_};
     glUniformMatrix4fv(lit_.viewProj, 1, GL_FALSE, viewProj.m);
     glUniformMatrix4fv(lit_.shadowVP, 1, GL_FALSE, shadowVP_.m);
@@ -1673,6 +2070,20 @@ void Renderer::frameUniforms() {
     glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
     glUniform1i(lit_.normalMap, quality_.normalMaps ? 1 : 0);
     glUniform4f(lit_.terrain, -1.f, 0.f, 0.f, -1.f);
+    // Fade centre for the procedural detail: normally the shadow map centre,
+    // so detail appears in the same disc the shadow map covers; with shadows
+    // off the map never redraws, so track the camera or the detail would fade
+    // out around a stale 1e9 sentinel.
+    if (lit_.dispCentre >= 0) setVec3(lit_.dispCentre, quality_.shadowTaps > 0 ? shadowCentre_ : f.camPos);
+    if (lit_.pcssParams >= 0)
+        // x: sharp-map search radius (texels, parity only), y: moments-map search radius
+        // (moments texels), z: sun-radius scale, w: moments-ready gate (0 until captured).
+        glUniform4f(lit_.pcssParams, 6.f, 6.f, 0.35f, shadowRawReady_ ? 1.f : 0.f);
+    if (lit_.aoParams >= 0)
+        // x: strength (0 disables; also 0 in the soft lab, which skips the pass),
+        // yz: 1/sceneMax (AO uv scale, dyn-res correct).
+        glUniform4f(lit_.aoParams, quality_.gtao && aoTex_ && aoValid_ && !(f.debug & DBG_SOFT_ONLY) ? 0.85f : 0.f,
+                    1.f / std::max(sceneMaxW_, 1), 1.f / std::max(sceneMaxH_, 1), 0.f);
     if (lit_.snowRect >= 0)
         glUniform4f(lit_.snowRect, f.snowCenterX, f.snowCenterZ, 1.f / std::max(f.snowSpan, 0.1f), f.snowStrength);
 }
@@ -1714,8 +2125,24 @@ void Renderer::lighting(const Atmosphere& a) {
 
 // The first-person blade is a viewmodel: the world swing kept in the camera's yaw frame,
 // anchored low-right, pitched/rolled with the view. Shared by drawSword and the slash echo so
-// the trail hangs exactly where the blade sweeps.
-struct ViewModelSpan { Vec3 base, axis; float side, low, depth; };
+// the trail hangs exactly where the blade sweeps. A live swing adds sway: the hilt lags the
+// cut (counter-sway out of the chamber, overshoot through the follow-through) so the
+// viewmodel trails the hands instead of pivoting rigidly on them. `sway` is the same
+// field drawSword reads for the off-hand drop/fade; 0 outside a swing.
+struct ViewModelSpan { Vec3 base, axis; float side, low, depth, sway = 0.f; };
+static FrameParams::SwipeInfo swipeInfo(const FrameParams& f, const Capsule& blade) {
+    FrameParams::SwipeInfo info{0.f, 0.f, 0.f, false};
+    if (blade.radius <= 0.f) return info;
+    const Vec3 span = blade.tip - blade.base;
+    const float len = length(span);
+    if (len < 1e-4f) return info;
+    const Vec3 rel = blade.base - f.camPos;
+    info.lagX = clampf(dot(rel, f.camRight) * 1.6f, -.35f, .5f);
+    info.lagY = clampf(rel.y * 1.2f, -.4f, .3f);
+    info.drop = clampf(-rel.y * 1.4f, 0.f, 1.f);
+    info.active = length(rel) < 3.5f;
+    return info;
+}
 static ViewModelSpan viewModelMap(const FrameParams& f, const Capsule& blade) {
     const Vec3 span = blade.tip - blade.base;
     const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
@@ -1739,6 +2166,13 @@ static ViewModelSpan viewModelMap(const FrameParams& f, const Capsule& blade) {
     // Idle guard (rel .31,-.36) still lands low-right. Hitbox/enemy clip unaffected.
     vm.side = clampf(.18f + .95f * dot(rel, levelRight) + .08f * highCut, -.30f, .60f * vm.depth / f.proj.m[0]);
     vm.low = clampf(-.59f + .85f * (rel.y + .64f) + .08f * lowCut + .14f * highCut, -1.05f, .28f);
+    // Viewmodel sway (first person only; world hitbox untouched): lag the hilt behind
+    // the cut around the chamber and let it overshoot past the finish. The echo uses
+    // the same map, so its ribbon follows the lagging blade rather than the baked one.
+    const FrameParams::SwipeInfo sw = swipeInfo(f, blade);
+    vm.sway = sw.active ? sw.lagX : 0.f;
+    vm.side += sw.active ? -sw.lagX * .10f : 0.f;
+    vm.low += sw.active ? (sw.lagY * .06f - sw.drop * .05f) : 0.f;
     vm.base = f.camPos + f.camRight * vm.side + f.camUp * vm.low - back * vm.depth;
     return vm;
 }
@@ -1862,11 +2296,21 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
     if (held) {
         drawPart(swordHand_, swordHand_.count, model);
         drawPart(swordSleeve_, swordSleeve_.count, sleeveModel[0]);
-        if (settle > .45f) {
+        const bool offHand = settle > .45f;
+        if (offHand) {
+            // Off-hand drop: through the cut the left hand leaves the pommel, sinks
+            // and drifts out instead of staying welded to the grip through the whole
+            // follow-through. drop peaks at the low finish (swipeInfo). The sleeve
+            // follows the same sink so the arm trails the hand down.
+            const FrameParams::SwipeInfo sw = player ? swipeInfo(f, blade) : FrameParams::SwipeInfo{};
+            const float drop = clampf(sw.drop, 0.f, 1.f);
+            const float sink = drop * .30f;
+            const float slide = drop * .18f;
+            const Mat4 handDrop = Mat4::translation({-slide, -sink, 0.f});
             glFrontFace(GL_CW);  // the mirrored hand reverses triangle winding
-            drawPart(swordHand_, swordHand_.count, model * leftHand);
+            drawPart(swordHand_, swordHand_.count, model * leftHand * handDrop);
             glFrontFace(GL_CCW);
-            drawPart(swordSleeve_, swordSleeve_.count, sleeveModel[1]);
+            drawPart(swordSleeve_, swordSleeve_.count, sleeveModel[1] * handDrop);
         }
     }
 }
@@ -1898,21 +2342,29 @@ static void pushEcho(std::vector<LineVertex>& out, const FrameParams::SlashEcho&
         const uint8_t v = (uint8_t)clampf(a * 255.f, 0.f, 255.f);
         out.push_back({p.x, p.y, p.z, 255, 255, 255, v});
     };
-    // strips between consecutive spans; alpha eases with age (newest = age 10) and sweeps a
-    // taper from hot tip to fainter base, brightest just under the blade
+    // strips between consecutive spans; alpha eases with age (newest = age 10). Tapered
+    // ribbon: width (via the mid points) and alpha both fall to a point at the tip and
+    // at the base, widest and brightest just off the blade - the slash reads as a cut
+    // through the air, not a swept band of constant width.
     for (int k = 1; k < count; ++k) {
         const float young = clampf((echo.age[live[k]] + echo.age[live[k - 1]]) * .5f / 6.f, 0.f, 1.f);
         const float body = young * .34f, core = young * .55f;
         const Vec3* b0 = &base[k - 1]; const Vec3* t0 = &tip[k - 1];
         const Vec3* b1 = &base[k];   const Vec3* t1 = &tip[k];
-        const Vec3 m0{.5f * (b0->x + t0->x), .5f * (b0->y + t0->y), .5f * (b0->z + t0->z)};
-        const Vec3 m1{.5f * (b1->x + t1->x), .5f * (b1->y + t1->y), .5f * (b1->z + t1->z)};
+        // tapered mid points: 72% out along the span lifts the point off the blade
+        // towards the tip, so the core quad narrows to nothing AT the tip and at the base
+        const Vec3 m0 = lerp(*b0, *t0, .72f);
+        const Vec3 m1 = lerp(*b1, *t1, .72f);
+        // alpha taper along the span: tip/base fade to the wing level, mid-span is hot
+        const float tipA = body * .55f, baseA = 0.f, midA = core;
         // outer wing quad (0-width at base, full at tip)
-        vert(*b0, 0.f); vert(*t0, body); vert(*b1, 0.f);
-        vert(*b1, 0.f); vert(*t0, body); vert(*t1, body);
-        // hot core quad near the tip
-        vert(*t0, core); vert(m0, core); vert(*t1, core);
-        vert(*t1, core); vert(m1, core); vert(m0, core);
+        vert(*b0, baseA); vert(*t0, tipA); vert(*b1, baseA);
+        vert(*b1, baseA); vert(*t0, tipA); vert(*t1, tipA);
+        // hot core, two quads: base->mid (bright under the blade) and mid->tip
+        vert(*b0, baseA); vert(m0, midA); vert(*b1, baseA);
+        vert(*b1, baseA); vert(m1, midA); vert(m0, midA);
+        vert(m0, midA); vert(*t0, tipA); vert(m1, midA);
+        vert(m1, midA); vert(*t1, tipA); vert(*t0, tipA);
     }
 }
 
@@ -2101,6 +2553,14 @@ void Renderer::render(const FrameParams& f) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, kSnowMaskRes, kSnowMaskRes, GL_RGBA, GL_UNSIGNED_BYTE, f.snowMask);
         snowVersion_ = f.snowMaskVersion;
     }
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, procAlb_);
+    glActiveTexture(GL_TEXTURE5);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, procNrm_);
+    glActiveTexture(GL_TEXTURE6);
+    glBindTexture(GL_TEXTURE_2D, shadowRawPing_);  // blurred moments live here after each capture
+    glActiveTexture(GL_TEXTURE7);
+    glBindTexture(GL_TEXTURE_2D, aoTex_ && aoValid_ ? aoTex_ : aoWhiteTex_);  // white = no occlusion
     glActiveTexture(GL_TEXTURE0);
     frame_ = &f;
     ++frameNo_;
@@ -2166,6 +2626,138 @@ void Renderer::render(const FrameParams& f) {
             gpuQIssued_++;
         }
         return;
+    }
+
+    // ---- planar reflection: mirrored scene into reflTex_ (half res, every other frame) ----
+    // Renders opaque + terrain + sky from the mirrored camera so the water shader can
+    // sample real geometry reflections. Skipped when the flag is off, no target, no
+    // visible water this frame, or on alternate frames (the previous frame's texture
+    // is reused — reflections at 30 Hz are imperceptible under ripple distortion).
+    bool anyWater = false;
+    for (auto* c : order_) anyWater |= c->water.count > 0;
+    reflWanted_ = anyWater;
+    if (quality_.planarReflection && reflFbo_ && anyWater && !(f.debug & DBG_NO_WATER) &&
+        !(f.debug & DBG_SOFT_ONLY) && (frameNo_ & 1u) == 0) {
+        const int rw = std::max(1, sceneMaxW_ / 2), rh = std::max(1, sceneMaxH_ / 2);
+        // Mirrored camera about sea level (y = kSeaLevel = 0): reflect position and view dir.
+        Vec3 mc = f.camPos;
+        mc.y = 2.f * kSeaLevel - mc.y;
+        Vec3 mtarget = f.camPos + Vec3{-f.view.m[8], -f.view.m[9], -f.view.m[10]} * 10.f;
+        mtarget.y = 2.f * kSeaLevel - mtarget.y;
+        Mat4 mview = lookAt(mc, mtarget, Vec3{0, 1, 0});
+        // Save main-pass state, swap in the mirror, draw, restore. frameUniforms
+        // honours viewOverrideOn_, so every lit draw below uses the mirrored VP.
+        float savedFrustum[6][4];
+        std::memcpy(savedFrustum, frustum_, sizeof(frustum_));
+        auto setFrustum = [&](const Mat4& vp) {
+            const float* m = vp.m;
+            auto row = [&](int i, int k) { return m[k * 4 + i]; };
+            for (int p = 0; p < 6; ++p) {
+                int i = p / 2;
+                float s = (p % 2) ? -1.f : 1.f;
+                float n = 0;
+                for (int k = 0; k < 4; ++k) frustum_[p][k] = row(3, k) + s * row(i, k);
+                n = std::sqrt(frustum_[p][0] * frustum_[p][0] + frustum_[p][1] * frustum_[p][1] +
+                              frustum_[p][2] * frustum_[p][2]);
+                for (int k = 0; k < 4; ++k) frustum_[p][k] /= std::max(n, 1e-6f);
+            }
+        };
+        setFrustum(f.proj * mview);
+        glBindFramebuffer(GL_FRAMEBUFFER, reflFbo_);
+        glViewport(0, 0, rw, rh);
+        glClearColor(fogCol_.x, fogCol_.y, fogCol_.z, 1.f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+        viewOverride_ = mview;
+        viewOverrideOn_ = true;
+        litCur_ = -1;  // force frameUniforms (mirrored VP) on the next useLit
+        // useLit stamps programs per frame; the mirrored pass must re-run
+        // frameUniforms for modes the main pass already stamped (none yet — the
+        // reflection runs before the first lit draw — but clear regardless so a
+        // future reorder cannot leak the wrong VP either way).
+        for (unsigned& s : litStamp_) s = 0;
+        {
+            // Sky first (far plane, depth-less): gives the painted-sky reflection the
+            // water would otherwise lose to the flat fog clear. Mirrored view rotation
+            // only, like the main pass's sky dome.
+            {
+                const Sky fallback;
+                const Sky& skyA = atm.skyA >= 0 && atm.skyA < (int)skies_.size() ? skies_[atm.skyA] : fallback;
+                const Sky& skyB = atm.skyB >= 0 && atm.skyB < (int)skies_.size() ? skies_[atm.skyB] : skyA;
+                const float reflDrift = f.time * 0.0012f;
+                const float reflAz = (kSunAzimuth - atm.sunAzimuth) * (1.f / (2.f * PI));
+                Mat4 mrot = mview;
+                mrot.m[12] = mrot.m[13] = mrot.m[14] = 0;
+                Mat4 mvpr = f.proj * mrot;
+                glDepthFunc(GL_LEQUAL);
+                glDepthMask(GL_FALSE);
+                otherProgram(skyProg_);
+                glActiveTexture(GL_TEXTURE3);
+                glBindTexture(GL_TEXTURE_2D, skyB.tex);
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, skyA.tex);
+                glUniform1i(skyTex1_, 0);
+                glUniform1i(skyTex2_, 3);
+                glUniformMatrix4fv(skyVPR_, 1, GL_FALSE, mvpr.m);
+                glUniform1f(skyRot_, skyA.rotation + reflDrift + reflAz);
+                glUniform1f(skyLift_, atm.skyLiftA);
+                glUniform1f(skyScale_, atm.skyScaleA);
+                glUniform1f(skySat_, atm.skySat);
+                glUniform3f(skyPrm2_, skyB.rotation + reflDrift + reflAz, atm.skyLiftB, atm.skyScaleB);
+                glUniform1f(skyMix_, skyA.tex == skyB.tex && atm.skyLiftA == atm.skyLiftB && atm.skyScaleA == atm.skyScaleB
+                                        ? 0.f : clampf(atm.skyMix, 0.f, 1.f));
+                setVec3(skySun_, skySunDir_);
+                setVec3(skyDisc_, sunDisc_ * (1.f - clampf(f.overcast, 0.f, 1.f)));
+                setVec3(skyFog_, fogCol_);
+                setVec3(skyFogSun_, fogSunCol_);
+                glUniform1f(skyExposure_, atm.exposure);
+                setVec3(skyGrade_, atm.grade);
+                glUniform2fv(skyInvRes_, 1, invRes);
+                glUniform4f(skyOvercast_, storm_.x, storm_.y, storm_.z, clampf(f.overcast, 0.f, 1.f));
+                glUniform1f(skyFlash_, f.flash);
+                glBindVertexArray(skyDome_.vao);
+                if (!(f.debug & DBG_NO_SKY)) issueElements(GL_TRIANGLES, skyDome_.count, skyDome_.indexType, nullptr), draws_++;
+                glDepthFunc(GL_LESS);
+                glDepthMask(GL_TRUE);
+                // Restore unit 3 (snow mask for the lit passes) and unit 0's array binding
+                // (the sky binds 2D textures; array bindings are a separate target).
+                glActiveTexture(GL_TEXTURE3);
+                glBindTexture(GL_TEXTURE_2D, snowTex_);
+                glActiveTexture(GL_TEXTURE0);
+                litCur_ = -1;
+            }
+            for (auto* c : order_)
+                drawCells(c->opaque, c->w->opaqueCells, swappedMode(*c, 0), 0.f, false,
+                          &c->treeLods, &c->treeBlend, 0, c->swapAlpha);
+            if (!(f.debug & DBG_NO_TERRAIN))
+                for (auto* c : order_) {
+                    const World& w = *c->w;
+                    const int mode = swappedMode(*c, c->terrainMatte ? kTerrainMatteMode : 5);
+                    useLit(mode);
+                    glUniform4f(lit_.terrainL, (float)w.terrainLayers[0], (float)w.terrainLayers[1], (float)w.terrainLayers[2],
+                                (float)w.terrainLayers[3]);
+                    glUniform4f(lit_.terrainT, w.terrainTile[0], w.terrainTile[1], w.terrainTile[2], w.terrainTile[3]);
+                    glUniform4f(lit_.terrain, w.glowSlot >= 0 ? (float)w.glowSlot : -1.f, (float)w.glowLayer, w.glowStrength,
+                                snowLayer_ >= 0 ? (float)snowLayer_ : -1.f);
+                    setVec3(lit_.glowCol, w.glowColor);
+                    drawCells(c->terrain, w.terrainCells, mode, 0.f, false,
+                              nullptr, nullptr, 0, c->swapAlpha);
+                }
+        }
+        viewOverrideOn_ = false;
+        reflValid_ = true;
+        // Invalidate per-frame stamps so the main pass re-runs frameUniforms with the
+        // REAL view (the reflection pass stamped modes with the mirrored VP).
+        for (unsigned& s : litStamp_) s = 0;
+        std::memcpy(frustum_, savedFrustum, sizeof(frustum_));
+        litCur_ = -1;  // force frameUniforms (with the real VP) on the next useLit
+        glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget());
+        glViewport(0, 0, sceneW_, sceneH_);
     }
 
     // big occluders first (houses, rocks, trunks), then the ground, then everything that discards
@@ -2414,6 +3006,36 @@ void Renderer::render(const FrameParams& f) {
             glUniform2fv(wt_.invRes, 1, invRes);
             glUniform4f(wt_.haze, atm.hazeStart, atm.hazeEnd, 0.f, 0.f);
             setVec3(wt_.fogCol, fogCol_);
+            // Planar reflection + flow map: reflection texture on unit 4, flow on/off, and
+            // the mirror TEXTURE matrix (bias baked in; strength gates the sample).
+            glActiveTexture(GL_TEXTURE4);
+            if (reflTex_) glBindTexture(GL_TEXTURE_2D, reflTex_);
+            glUniform1i(wt_.reflTex, 4);
+            glUniform1f(wt_.flowMap, quality_.flowMap ? 1.f : 0.f);
+            {
+                const bool reflOn = quality_.planarReflection && reflTex_ && reflValid_ && reflWanted_;
+                glUniform1f(wt_.reflStrength, reflOn ? 1.f : 0.f);
+                Mat4 refl;
+                if (reflOn) {
+                    Mat4 mirror = Mat4::identity();
+                    mirror.m[5] = -1.f;
+                    mirror.m[13] = 2.f * kSeaLevel;
+                    // world -> mirrored [0,1] uvw: bias * proj * view(mirrored cam) * mirror.
+                    // The pass rendered the SAME mirrored view (viewOverride_), so the
+                    // sampled uv matches the rendered pixels by construction.
+                    Vec3 mc = f.camPos;
+                    mc.y = 2.f * kSeaLevel - mc.y;
+                    Vec3 target = f.camPos + Vec3{-f.view.m[8], -f.view.m[9], -f.view.m[10]} * 10.f;
+                    target.y = 2.f * kSeaLevel - target.y;
+                    Mat4 mview = lookAt(mc, target, Vec3{0, 1, 0});
+                    Mat4 bias = Mat4::translation({0.5f, 0.5f, 0.5f}) * Mat4::scale({0.5f, 0.5f, 0.5f});
+                    refl = bias * f.proj * mview * mirror;
+                } else {
+                    refl = Mat4{};
+                }
+                glUniformMatrix4fv(wt_.reflMat, 1, GL_FALSE, refl.m);
+            }
+            glActiveTexture(GL_TEXTURE0);
             // far to near, so overlapping shores blend in order
             for (auto it = order_.rbegin(); it != order_.rend(); ++it) {
                 const Batch& b = (*it)->water;
@@ -2527,7 +3149,62 @@ void Renderer::render(const FrameParams& f) {
     }
     glBindVertexArray(0);
 
-    // depth/stencil never need to leave the tile memory
+    // GTAO: horizon AO from the scene depth, into the half-res buffer the lit shader
+    // samples. Runs after the scene (depth is final) and before FXAA; skipped when
+    // the flag is off, the program/targets failed, or the debug lab view is up.
+    if (quality_.gtao && aoProg_ && aoTex_ && sceneDepthTex_ && !(f.debug & DBG_SOFT_ONLY)) {
+        // AO target is half the scene-max size; render only its drawn sub-rect (dynamic
+        // resolution shrinks the drawn part), matching the lit shader's uv*0.5 sample.
+        const int aw = std::max(1, sceneMaxW_ / 2), ah = std::max(1, sceneMaxH_ / 2);
+        const int dw = std::max(1, sceneW_ / 2), dh = std::max(1, sceneH_ / 2);
+        glBindFramebuffer(GL_FRAMEBUFFER, aoFbo_);
+        glViewport(0, 0, dw, dh);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_BLEND);
+        glDisable(GL_CULL_FACE);
+        otherProgram(aoProg_);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, sceneDepthTex_);
+        glUniform1i(aoTexLoc_, 0);
+        glUniformMatrix4fv(aoViewProj_, 1, GL_FALSE, (f.proj * f.view).m);
+        glUniformMatrix4fv(aoInvVP_, 1, GL_FALSE, [&] {
+            Mat4 vp = f.proj * f.view;
+            Mat4 inv;
+            // invert the 4x4 (affine-ish perspective): Gauss-Jordan on the columns
+            float a[4][4] = {}, b[4][4] = {};
+            for (int c = 0; c < 4; ++c) for (int rr = 0; rr < 4; ++rr) a[rr][c] = vp.m[c * 4 + rr];
+            for (int rr = 0; rr < 4; ++rr) b[rr][rr] = 1.f;
+            for (int col = 0; col < 4; ++col) {
+                int piv = col;
+                for (int r = col + 1; r < 4; ++r) if (std::fabs(a[r][col]) > std::fabs(a[piv][col])) piv = r;
+                if (std::fabs(a[piv][col]) < 1e-12f) continue;
+                for (int c = 0; c < 4; ++c) { std::swap(a[col][c], a[piv][c]); std::swap(b[col][c], b[piv][c]); }
+                float d = a[col][col];
+                for (int c = 0; c < 4; ++c) { a[col][c] /= d; b[col][c] /= d; }
+                for (int r = 0; r < 4; ++r) if (r != col) {
+                    float f2 = a[r][col];
+                    for (int c = 0; c < 4; ++c) { a[r][c] -= f2 * a[col][c]; b[r][c] -= f2 * b[col][c]; }
+                }
+            }
+            for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) inv.m[c * 4 + r] = b[r][c];
+            return inv;
+        }().m);
+        glUniform4f(aoParams_, 0.85f, 1.2f, 0.6f, 0.f);
+        glUniform2f(aoUvScale_, (float)sceneW_ / sceneMaxW_, (float)sceneH_ / sceneMaxH_);
+        setVec3(aoRight_, f.camRight);
+        setVec3(aoUp_, f.camUp);
+        glBindVertexArray(fxaaVao_);
+        issueArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        aoValid_ = true;  // lit sampling (next frame and below) may now trust aoTex_
+        glDepthMask(GL_TRUE);
+        glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget());
+        glViewport(0, 0, sceneW_, sceneH_);
+    }
+
+    // depth/stencil never need to leave the tile memory (kept when GTAO read them:
+    // the invalidate below then still applies to the scene FBO, which is fine)
     {
         const GLenum discard[1] = {GL_DEPTH_STENCIL_ATTACHMENT};
         glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, discard);
