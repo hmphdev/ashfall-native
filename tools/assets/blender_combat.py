@@ -697,47 +697,53 @@ def build_blender_scene(all_frames, blend_path):
     bpy.ops.object.select_all(action='SELECT')
     bpy.ops.object.delete()
 
-    # ---------------------------------------------------------------- armature
-    arm_data = bpy.data.armatures.new("combat_rig")
-    arm_obj = bpy.data.objects.new("combat_rig", arm_data)
-    bpy.context.collection.objects.link(arm_obj)
-    bpy.context.view_layer.objects.active = arm_obj
-    bpy.ops.object.mode_set(mode="EDIT")
-    bones = {}
-    for name in SLOTS:
-        b = arm_data.edit_bones.new(name)
-        head = to_bl(PIVOT[name])
-        b.head = head
-        b.tail = head + Vector((0, 0.12, 0))  # straight up: rest frame stays world-aligned
-        parent = PARENT[name]
-        if parent in bones:
-            b.parent = bones[parent]
-            b.use_connect = False
-        bones[name] = b
-    bpy.ops.object.mode_set(mode="OBJECT")
+    def _make_rig(suffix):
+        arm_data = bpy.data.armatures.new(f"combat_rig_{suffix}")
+        arm_obj = bpy.data.objects.new(f"combat_rig_{suffix}", arm_data)
+        bpy.context.collection.objects.link(arm_obj)
+        bpy.context.view_layer.objects.active = arm_obj
+        bpy.ops.object.mode_set(mode="EDIT")
+        bones = {}
+        for name in SLOTS:
+            b = arm_data.edit_bones.new(name)
+            head = to_bl(PIVOT[name])
+            b.head = head
+            b.tail = head + Vector((0, 0.12, 0))  # straight up: rest frame stays world-aligned
+            parent = PARENT[name]
+            if parent in bones:
+                b.parent = bones[parent]
+                b.use_connect = False
+            bones[name] = b
+        bpy.ops.object.mode_set(mode="OBJECT")
+        return arm_obj
 
-    # ---------------------------------------------------------------- blade
-    mesh = bpy.data.meshes.new("blade")
-    L, r = 1.06, .035
-    ring = [(math.cos(2 * math.pi * i / 8) * r, math.sin(2 * math.pi * i / 8) * r) for i in range(8)]
-    verts = [(-0.086, 0, 0)] + [(x, y, 0) for x, y in ring] + \
-            [(-0.086, L, 0)] + [(x, y, L) for x, y in ring]
-    faces = [[0, 1 + i, 1 + (i + 1) % 8] for i in range(8)]
-    faces += [[9, 10 + (i + 1) % 8, 10 + i] for i in range(8)]
-    faces += [[1 + i, 1 + (i + 1) % 8, 10 + (i + 1) % 8, 10 + i] for i in range(8)]
-    mesh.from_pydata([tuple(v) for v in verts], [], faces)
-    blade = bpy.data.objects.new("blade", mesh)
-    bpy.context.collection.objects.link(blade)
+    def _make_blade(suffix):
+        mesh = bpy.data.meshes.new(f"blade_{suffix}")
+        L, r = 1.06, .035
+        ring = [(math.cos(2 * math.pi * i / 8) * r, math.sin(2 * math.pi * i / 8) * r) for i in range(8)]
+        verts = [(-0.086, 0, 0)] + [(x, y, 0) for x, y in ring] + \
+                [(-0.086, L, 0)] + [(x, y, L) for x, y in ring]
+        faces = [[0, 1 + i, 1 + (i + 1) % 8] for i in range(8)]
+        faces += [[9, 10 + (i + 1) % 8, 10 + i] for i in range(8)]
+        faces += [[1 + i, 1 + (i + 1) % 8, 10 + (i + 1) % 8, 10 + i] for i in range(8)]
+        mesh.from_pydata([tuple(v) for v in verts], [], faces)
+        blade = bpy.data.objects.new(f"blade_{suffix}", mesh)
+        bpy.context.collection.objects.link(blade)
+        return blade
 
-    # ---------------------------------------------------------------- pose keys (one action per clip)
-    # Both clips live in the same .blend; each action keys every bone + the blade on shared
-    # timeline frames (light 1..37 at offset 0, heavy at offset 100 so scrubbing never
-    # overlaps). Switch with the Action editor / NLA strip in the GUI.
+    # ---------------------------------------------------------------- pose keys (one rig per clip)
+    # Each clip gets its OWN armature + blade (combat_rig_light / _heavy): sharing one
+    # object across two slotted actions lets keyframe_insert reuse the same slot and
+    # overwrite the first clip's keys. Light at timeline offset 0, heavy at offset 100;
+    # hide the unused rig in the outliner to scrub one swing at a time.
     scene = bpy.context.scene
     scene.render.fps = 60
     scene.frame_start, scene.frame_end = 1, 161
 
     for clip in ("light", "heavy"):
+        suffix = clip
+        arm_obj = _make_rig(suffix)
+        blade = _make_blade(suffix)
         frames = all_frames[clip]
         offset = 0 if clip == "light" else 100
         # one Action per object per clip (armature pose, armature root travel, blade):
