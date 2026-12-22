@@ -18,7 +18,8 @@ Outputs (run anywhere; no bpy needed):
   tools/assets/combat_clips.npz            per-frame FK for preview_combat.py / blender_combat.py
 
 Segments follow kAttacks (combat.cpp): light = windup 13, active 7, recovery 17 ticks at
-60 fps; full timeline frames 0..36, split at 13 (active) and 20 (recovery).
+60 fps; full timeline frames 0..36, split at 13 (active) and 20 (recovery). Heavy =
+windup 25, active 9, recovery 27; frames 0..60, split at 25/34.
 """
 import json
 import os
@@ -153,22 +154,24 @@ _REST_PALM = frame(_DOWN, [0, 0, 1])
 GRIP_LOCAL = _REST_PALM[:, 0] * _PALM_LEN
 DIR_LOCAL = -_REST_PALM[:, 2]
 
-# Right shoulder load -> cut down across the front -> low left finish. Character space
-# has the sword-side shoulder at -X. The guard travels with the body, not just the tip.
+# Kesa-giri (not overhead): the sword loads up at the sword-side shoulder, then cuts
+# diagonally down across the front to a low left finish. Character space has the
+# sword-side shoulder at -X. The guard travels with the body, not just the tip.
+HEAVY_WINDUP, HEAVY_ACTIVE, HEAVY_RECOVERY = 25, 9, 27
 GRIP_KEYS = [
-    (0, READY_GUARD), (3, [-.29, 1.28, .27]), (7, [-.33, 1.24, .23]),
-    (10, [-.35, 1.33, .20]), (12, [-.33, 1.36, .19]), (13, [-.33, 1.36, .19]),
-    (14, [-.31, 1.38, .24]), (15, [-.25, 1.37, .30]), (16, [-.04, 1.28, .44]),
-    (17, [.06, 1.17, .49]), (18, [.17, 1.06, .45]), (19, [.25, .99, .38]),
+    (0, READY_GUARD), (3, [-.30, 1.27, .26]), (6, [-.32, 1.30, .19]),
+    (9, [-.33, 1.36, .13]), (12, [-.33, 1.38, .10]), (13, [-.33, 1.38, .10]),
+    (14, [-.30, 1.39, .18]), (15, [-.18, 1.34, .36]), (16, [-.01, 1.27, .48]),
+    (17, [.09, 1.15, .50]), (18, [.19, 1.05, .45]), (19, [.25, .99, .38]),
     (20, [.25, .99, .38]), (22, [.25, 1.00, .36]),  # weight settles before the pickup
     (24, [.23, 1.16, .34]), (26, [.17, 1.28, .35]),  # hands lift while the tip still hangs
     (30, [-.05, 1.19, .40]), (33, [-.24, 1.08, .34]), (36, READY_GUARD),
 ]
 DIR_KEYS = [
-    (0, READY_DIR), (3, [-.37, .80, .47]), (7, [-.48, .83, .29]),
-    (10, [-.53, .84, .10]), (12, [-.55, .83, -.08]), (13, [-.55, .83, -.08]),
-    (14, [-.59, .78, .23]), (15, [-.43, .49, .76]), (16, [-.05, -.06, .997]),
-    (17, [.23, -.39, .89]), (18, [.46, -.63, .62]), (19, [.55, -.75, .36]),
+    (0, READY_DIR), (3, [-.36, .80, .49]), (6, [-.42, .87, .32]),
+    (9, [-.47, .89, .12]), (12, [-.50, .87, -.05]), (13, [-.50, .87, -.05]),
+    (14, [-.55, .78, .28]), (15, [-.30, .45, .78]), (16, [.28, -.20, .90]),
+    (17, [.55, -.65, .50]), (18, [.58, -.75, .36]), (19, [.55, -.75, .36]),
     (20, [.55, -.75, .36]), (22, [.55, -.75, .36]),
     (24, [.53, -.79, .30]), (26, [.38, -.72, .58]),
     (30, [.02, .12, .99]), (33, [-.24, .70, .60]), (36, READY_DIR),
@@ -200,6 +203,51 @@ BODY_KEYS = {
     "foot_L":  {"x": [(0, -5.5), (12, -8), (20, -9), (23, -9), (36, -5.5)]},
 }
 
+# Overhead chop: the whole sword rises overhead and holds, then chops down the centre
+# to a low finish. Same timing as the procedural Heavy DuelPose it replaces.
+GRIP_KEYS_HEAVY = [
+    (0, READY_GUARD), (6, [-.28, 1.30, .24]), (12, [-.24, 1.45, .17]),
+    (18, [-.20, 1.66, .12]), (22, [-.19, 1.70, .10]), (26, [-.19, 1.70, .10]),
+    (27, [-.18, 1.68, .16]), (28, [-.08, 1.38, .42]), (29, [-.16, 1.23, .54]),
+    (30, [-.12, 1.09, .51]), (31, [-.10, .99, .50]), (32, [-.09, 1.00, .48]),
+    (33, [-.08, .99, .48]), (34, [-.08, .99, .48]),  # low centre finish, held
+    (38, [-.06, 1.00, .46]), (44, [-.12, 1.16, .40]), (50, [-.20, 1.22, .34]),
+    (55, [-.27, 1.17, .31]), (60, READY_GUARD),
+]
+DIR_KEYS_HEAVY = [
+    (0, READY_DIR), (6, [-.40, .82, .44]), (12, [-.30, .94, .18]),
+    (18, [-.12, .98, -.08]), (22, [-.07, .98, -.20]), (26, [-.07, .98, -.20]),
+    (27, [-.07, .95, .00]), (28, [-.08, .50, .85]), (29, [-.11, .30, .95]),
+    (30, [-.02, -.17, .98]), (31, [.05, -.50, .86]), (32, [.10, -.70, .71]),
+    (33, [.11, -.77, .63]), (34, [.11, -.77, .63]),
+    (38, [.10, -.72, .65]), (44, [.02, -.30, .95]), (50, [-.18, .25, .95]),
+    (55, [-.28, .60, .74]), (60, READY_DIR),
+]
+ROOT_KEYS_HEAVY = [
+    (0, [0, 0, 0]), (12, [-.015, -.03, -.05]), (22, [-.03, -.05, -.07]),
+    (25, [-.03, -.05, -.07]), (29, [0, -.07, .05]), (33, [.02, -.13, .16]),
+    (36, [.02, -.14, .16]), (44, [.01, -.06, .09]), (52, [0, -.02, .03]),
+    (60, [0, 0, 0]),
+]
+BODY_KEYS_HEAVY = {
+    "hips":   {"y": [(0, 0), (14, 6), (22, 16), (26, 16), (29, -4), (34, -16), (40, -16), (52, -4), (60, 0)],
+               "x": [(0, 0), (22, 8), (26, 8), (34, 16), (44, 6), (60, 0)]},
+    "torso":  {"y": [(0, 0), (18, 10), (22, 22), (26, 22), (30, -6), (34, -18), (40, -18), (50, -6), (60, 0)],
+               "x": [(0, 0), (12, 10), (22, 18), (26, 18), (30, 26), (34, 30), (42, 14), (60, 0)],
+               "z": [(0, 0), (22, 8), (26, 8), (30, -6), (34, -10), (50, -3), (60, 0)]},
+    "head":   {"y": [(0, 0), (22, -10), (26, -10), (34, 10), (60, 0)],
+               "x": [(0, 0), (30, -6), (36, -10), (60, 0)]},
+    "upperarm_L": {"x": [(0, -26), (18, -45), (30, -38), (60, -26)],
+                   "z": [(0, 7), (18, 12), (60, 7)]},
+    "forearm_L":  {"x": [(0, -54), (18, -70), (30, -60), (60, -54)]},
+    "thigh_R": {"x": [(0, -18), (14, -24), (25, -14), (30, -6), (34, 8), (40, 8), (52, -6), (60, -18)]},
+    "thigh_L": {"x": [(0, -2), (18, -12), (25, -8), (30, -22), (34, -34), (40, -32), (52, -14), (60, -2)]},
+    "shin_R":  {"x": [(0, 15.5), (25, 22), (34, 26), (52, 17), (60, 15.5)]},
+    "shin_L":  {"x": [(0, 15.5), (25, 18), (30, 30), (34, 42), (40, 40), (52, 22), (60, 15.5)]},
+    "foot_R":  {"x": [(0, -5.5), (25, -6), (34, -11), (60, -5.5)]},
+    "foot_L":  {"x": [(0, -5.5), (25, -7), (34, -9), (60, -5.5)]},
+}
+
 # two-hand grip: seat of the left hand on the handle, elbow-lift poles per arm, and the
 # slide-on / release windows
 LEFT_GRIP_OFF = .16
@@ -208,6 +256,9 @@ POLE_L = (.4, -.55, .8)
 
 def grip_weight(f):
     return smooth((f - 2) / 6) * (1 - smooth((f - 31) / 5))
+
+def grip_weight_heavy(f):
+    return smooth((f - 3) / 8) * (1 - smooth((f - 50) / 8))
 
 def track_value(keys, f):
     """Monotone cubic: carry speed between keys without overshooting holds or reversals."""
@@ -234,8 +285,8 @@ def track_value(keys, f):
 def vec_track(keys, f):
     return np.array([track_value([(a, float(b[i])) for a, b in keys], f) for i in range(3)])
 
-def body_rotation(part, f):
-    axes = BODY_KEYS.get(part, {})
+def body_rotation(part, f, body_keys=None):
+    axes = (body_keys or BODY_KEYS).get(part, {})
     return rxyz([track_value(axes.get(k, [(0, 0)]), f) for k in "xyz"])
 
 # ---------------------------------------------------------------- right-arm IK (weapon_arm.h in numpy)
@@ -298,14 +349,24 @@ def parent_world_of(n, R_w, p_w):
         return np.eye(3), np.zeros(3)
     return R_w[p], p_w[p]
 
-def sample(f):
+CLIPS = {
+    "light": dict(windup=WINDUP, active=ACTIVE, recovery=RECOVERY,
+                  grip=GRIP_KEYS, dir=DIR_KEYS, root=ROOT_KEYS, body=BODY_KEYS,
+                  gripw=grip_weight),
+    "heavy": dict(windup=HEAVY_WINDUP, active=HEAVY_ACTIVE, recovery=HEAVY_RECOVERY,
+                  grip=GRIP_KEYS_HEAVY, dir=DIR_KEYS_HEAVY, root=ROOT_KEYS_HEAVY,
+                  body=BODY_KEYS_HEAVY, gripw=grip_weight_heavy),
+}
+
+def sample(f, clip="light"):
     """Full-timeline frame f -> (R_local per slot, root, blade base/tip char space, diagnostics)."""
+    spec = CLIPS[clip]
     # body joints (identity for the solved arm chains)
     R_local = {n: np.eye(3) for n in SLOTS}
-    authored = {n: body_rotation(n, f) for n in BODY_KEYS}
-    for n in BODY_KEYS:
+    authored = {n: body_rotation(n, f, spec["body"]) for n in spec["body"]}
+    for n in spec["body"]:
         R_local[n] = authored[n]
-    root = vec_track(ROOT_KEYS, f)
+    root = vec_track(spec["root"], f)
 
     # first pass FK for the torso chain (parent of both arms)
     R_w, p_w = fk(R_local, root)
@@ -318,8 +379,8 @@ def sample(f):
     # here when measuring reach: its forward hint is torso-forward, not world-forward.
     S, E, W = PIVOT["upperarm_R"], PIVOT["forearm_R"], PIVOT["hand_R"]
     shoulder_world = Rt @ S + t_t
-    dir_world = norm(vec_track(DIR_KEYS, f))
-    base_world = vec_track(GRIP_KEYS, f)
+    dir_world = norm(vec_track(spec["dir"], f))
+    base_world = vec_track(spec["grip"], f)
     grip_world = base_world - dir_world * GRIP_TO_BASE
     palm_R_world = norm(np.cross(norm(np.cross(dir_world, Rt[:, 2])), dir_world))
     wrist_R_world = grip_world - palm_R_world * _PALM_LEN
@@ -335,7 +396,7 @@ def sample(f):
     # left arm joins the handle for the cut: IK to the seat below the right grip, palm wrapped
     # from the far side (palm_sign -1), blended over the slide-on / release windows
     reach_deficit = 0.0
-    w = grip_weight(f)
+    w = spec["gripw"](f)
     if w > 0:
         SL, EL, WL = PIVOT["upperarm_L"], PIVOT["forearm_L"], PIVOT["hand_L"]
         seat_world = grip_world - dir_world * LEFT_GRIP_OFF
@@ -375,18 +436,23 @@ def quat_from_two(a, b):
     return q / np.linalg.norm(q)
 
 # ---------------------------------------------------------------- bake
-def bake():
+def bake(clip="light"):
+    spec = CLIPS[clip]
+    n = spec["windup"] + spec["active"] + spec["recovery"]
     frames = []
-    for f in range(FRAMES):
-        R_local, root, base, tip, diag = sample(f)
+    for f in range(n):
+        R_local, root, base, tip, diag = sample(f, clip)
         frames.append((R_local, root, base, tip, diag))
     return frames
+
+def bake_all():
+    return {name: bake(name) for name in CLIPS}
 
 def fighter(v):
     """character space -> fighter space (mirror x)"""
     return np.array([-v[0], v[1], v[2]])
 
-def write_header(frames, path):
+def write_header(all_frames, path):
     def rot9(R):
         # engine Mat4 is column-major (m[col*4+row]); loc[s] is a pure rotation
         return [float(R[r][c]) for c in range(3) for r in range(3)]
@@ -401,28 +467,36 @@ def write_header(frames, path):
         "struct CombatClipFrameData { float rot[15][9]; float root[3]; float blade[6]; };",
         "",
     ]
-    segs = [("Windup", 0, WINDUP), ("Active", ACTIVE_AT, RECOVERY_AT), ("Recovery", RECOVERY_AT, FRAMES)]
     decls = []
-    for name, a, b in segs:
-        n = b - a
-        lines.append(f"inline constexpr CombatClipFrameData kClipLight{name}[{n}] = {{")
-        for f in range(a, b):
-            R_local, root, base, tip, _ = frames[f]
-            vals = []
-            for i, part in enumerate(SLOTS):
-                vals.extend(rot9(R_local[part]))
-            vals += [root[0], root[1], root[2]]
-            fb, ft = fighter(base), fighter(tip)
-            vals += [fb[0], fb[1], fb[2], ft[0], ft[1], ft[2]]
-            rows = ", ".join(f"{v:.5f}f" for v in vals)
-            lines.append(f"    {{{rows}}},")
-        lines.append("};")
-        lines.append("")
-        decls.append(f"kClipLight{name}")
+    for clip in ("light", "heavy"):
+        spec = CLIPS[clip]
+        frames = all_frames[clip]
+        w, a, r = spec["windup"], spec["active"], spec["recovery"]
+        total = w + a + r
+        title = clip.capitalize()
+        segs = [("Windup", 0, w), ("Active", w, w + a), ("Recovery", w + a, total)]
+        for name, lo, hi in segs:
+            n = hi - lo
+            lines.append(f"inline constexpr CombatClipFrameData kClip{title}{name}[{n}] = {{")
+            for f in range(lo, hi):
+                R_local, root, base, tip, _ = frames[f]
+                vals = []
+                for i, part in enumerate(SLOTS):
+                    vals.extend(rot9(R_local[part]))
+                vals += [root[0], root[1], root[2]]
+                fb, ft = fighter(base), fighter(tip)
+                vals += [fb[0], fb[1], fb[2], ft[0], ft[1], ft[2]]
+                row = ", ".join(f"{v:.5f}f" for v in vals)
+                lines.append(f"    {{{row}}},")
+            lines.append("};")
+            lines.append("")
+            decls.append(f"kClip{title}{name}")
+        lines += [
+            f"// segment offsets into the timeline: windup {w}, active {w}, recovery {w + a}",
+            f"inline constexpr int kClip{title}Frames[3] = {{ {w}, {a}, {r} }};",
+            "",
+        ]
     lines += [
-        f"// segment offsets into the timeline: windup {WINDUP}, active {ACTIVE_AT}, recovery {RECOVERY_AT}",
-        "inline constexpr int kClipLightFrames[3] = {%d, %d, %d};" % (WINDUP, ACTIVE, RECOVERY),
-        "",
         "}  // namespace ash",
         "",
     ]
@@ -430,52 +504,78 @@ def write_header(frames, path):
         fh.write("\n".join(lines))
     print(f"wrote {path} ({os.path.getsize(path)} bytes)")
 
-def write_npz(frames, path):
-    R = np.stack([[frames[f][0][n] for n in SLOTS] for f in range(FRAMES)])     # F x 15 x 3 x 3
-    t = np.stack([frames[f][1] for f in range(FRAMES)])
-    base = np.stack([frames[f][2] for f in range(FRAMES)])
-    tip = np.stack([frames[f][3] for f in range(FRAMES)])
+def write_npz(all_frames, path):
+    # light stays the default R/root/base/tip for existing preview/Blender consumers;
+    # heavy gets its own prefixed arrays alongside.
+    frames = all_frames["light"]
+    R = np.stack([[frames[f][0][n] for n in SLOTS] for f in range(len(frames))])
+    t = np.stack([frames[f][1] for f in range(len(frames))])
+    base = np.stack([frames[f][2] for f in range(len(frames))])
+    tip = np.stack([frames[f][3] for f in range(len(frames))])
+    heavy = all_frames["heavy"]
+    Rh = np.stack([[heavy[f][0][n] for n in SLOTS] for f in range(len(heavy))])
+    th = np.stack([heavy[f][1] for f in range(len(heavy))])
+    bh = np.stack([heavy[f][2] for f in range(len(heavy))])
+    tph = np.stack([heavy[f][3] for f in range(len(heavy))])
     np.savez_compressed(path, R=R, root=t, base=base, tip=tip,
+                        R_heavy=Rh, root_heavy=th, base_heavy=bh, tip_heavy=tph,
                         slots=np.array(SLOTS), pivots=np.array([PIVOT[n] for n in SLOTS]),
-                        segments=np.array([WINDUP, ACTIVE_AT, RECOVERY_AT, FRAMES]))
+                        segments=np.array([WINDUP, ACTIVE_AT, RECOVERY_AT, FRAMES]),
+                        segments_heavy=np.array([HEAVY_WINDUP, HEAVY_WINDUP + HEAVY_ACTIVE,
+                                                 HEAVY_WINDUP + HEAVY_ACTIVE,
+                                                 HEAVY_WINDUP + HEAVY_ACTIVE + HEAVY_RECOVERY]))
     print(f"wrote {path}")
-    # plain-text twin for numpy-free consumers (Blender's bundled python has no numpy)
+    # plain-text twin for numpy-free consumers (Blender's bundled python has no numpy):
+    # light frames first, then a heavy block under its own header line.
     txt = os.path.splitext(path)[0] + ".txt"
     with open(txt, "w") as fh:
-        fh.write(f"N {FRAMES}\n")
-        for f in range(FRAMES):
-            R_local, root, base, tip, _ = frames[f]
+        fh.write(f"N {len(frames)}\n")
+        for f in range(len(frames)):
+            R_local, root, b, tp, _ = frames[f]
             fh.write(f"R {root[0]:.6f} {root[1]:.6f} {root[2]:.6f}\n")
             for n in SLOTS:
                 Rm = R_local[n]
                 fh.write("S " + n + " " + " ".join(f"{Rm[r][c]:.6f}" for r in range(3) for c in range(3)) + "\n")
-            fh.write("B " + " ".join(f"{v:.6f}" for v in (*base, *tip)) + "\n")
+            fh.write("B " + " ".join(f"{v:.6f}" for v in (*b, *tp)) + "\n")
+        fh.write(f"N_HEAVY {len(heavy)}\n")
+        for f in range(len(heavy)):
+            R_local, root, b, tp, _ = heavy[f]
+            fh.write(f"R {root[0]:.6f} {root[1]:.6f} {root[2]:.6f}\n")
+            for n in SLOTS:
+                Rm = R_local[n]
+                fh.write("S " + n + " " + " ".join(f"{Rm[r][c]:.6f}" for r in range(3) for c in range(3)) + "\n")
+            fh.write("B " + " ".join(f"{v:.6f}" for v in (*b, *tp)) + "\n")
     print(f"wrote {txt}")
 
-def report(frames):
-    print("\n-- blade diagnostics (character space) --")
+def report(frames, clip="light"):
+    spec = CLIPS[clip]
+    w, a, r = spec["windup"], spec["active"], spec["recovery"]
+    total = w + a + r
+    at, rt = w, w + a
+    print(f"\n-- blade diagnostics ({clip}, character space) --")
     print(" f  state     tip                       |tip|  tipY   speed  Rgap   Lgap   elbow_L")
     prev = prev_elbow = None
-    for f in range(FRAMES):
+    for f in range(total):
         R_local, root, base, tip, diag = frames[f]
         R_w, p_w = fk(R_local, root)
         eL = p_w["forearm_L"]
-        state = "windup" if f < ACTIVE_AT else ("active" if f < RECOVERY_AT else "recovery")
+        state = "windup" if f < at else ("active" if f < rt else "recovery")
         sp = np.linalg.norm(tip - prev) if prev is not None else 0
         sp_e = np.linalg.norm(eL - prev_elbow) if prev_elbow is not None else 0
         prev, prev_elbow = tip, eL
         print(f"{f:2d}  {state:8s} ({tip[0]:6.2f},{tip[1]:5.2f},{tip[2]:5.2f})  {np.linalg.norm(tip):5.2f}  {tip[1]:5.2f}  {sp:5.2f}  {diag['rightReach']:.3f}  {diag['leftReach']:.3f}   ({eL[0]:5.2f},{eL[1]:5.2f},{eL[2]:5.2f}) {sp_e:.2f}")
-    for a, b in ((ACTIVE_AT - 1, ACTIVE_AT), (RECOVERY_AT - 1, RECOVERY_AT)):
-        d = np.linalg.norm(frames[b][3] - frames[a][3])
-        print(f"boundary f{a}->f{b}: tip delta {d:.4f}")
+    for x, y in ((at - 1, at), (rt - 1, rt)):
+        d = np.linalg.norm(frames[y][3] - frames[x][3])
+        print(f"boundary f{x}->f{y}: tip delta {d:.4f}")
     # handoff checks: frame 0 and last frame vs ready{} blade (fighter space)
-    for f, label in ((0, "entry"), (FRAMES - 1, "exit")):
+    for f, label in ((0, "entry"), (total - 1, "exit")):
         _, _, base, tip, _ = frames[f]
         print(f"{label}: base_f {np.round(fighter(base), 3)} tip_f {np.round(fighter(tip), 3)}")
     print(f"ready guard_f {READY_GUARD}")
 
 if __name__ == "__main__":
-    frames = bake()
-    write_header(frames, os.path.join(ROOT, "app/src/main/cpp/engine/combat_clips.h"))
-    write_npz(frames, os.path.join(HERE, "combat_clips.npz"))
-    report(frames)
+    all_frames = bake_all()
+    write_header(all_frames, os.path.join(ROOT, "app/src/main/cpp/engine/combat_clips.h"))
+    write_npz(all_frames, os.path.join(HERE, "combat_clips.npz"))
+    for clip in ("light", "heavy"):
+        report(all_frames[clip], clip)

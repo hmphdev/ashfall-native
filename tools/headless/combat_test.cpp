@@ -484,18 +484,19 @@ void meleeFeintTiming() {
 // hand-off at both ends of the clip matches the procedural DuelPose capsule.
 void bakedClip() {
     CombatClipFrame frame;
-    CHECK(combatClipFrame(Strike::Heavy, 0, 0, frame) == false);  // only light is baked so far
+    CHECK(combatClipFrame(Strike::Perilous, 0, 0, frame) == false);  // perilous is not baked
     CHECK(combatClipFrame(Strike::Light, 0, 13, frame) == false);  // past the windup
     CHECK(combatClipFrame(Strike::Light, 3, 0, frame) == false);   // bad phase
 
-    CHECK(combatClipFrame(Strike::Light, 0, 0, frame));
+    for (Strike strike : {Strike::Light, Strike::Heavy}) {
+    CHECK(combatClipFrame(strike, 0, 0, frame));
     // every slot is a rotation (unit columns) with no NaNs, for every baked frame
     const int phases[3] = {0, 1, 2};
     for (int phase : phases) {
-        const auto& spec = attackFrames(Strike::Light);
+        const auto& spec = attackFrames(strike);
         const int frames = phase == 0 ? spec.windup : phase == 1 ? spec.active : spec.recovery;
         for (int f = 0; f < frames; ++f) {
-            CHECK(combatClipFrame(Strike::Light, phase, f, frame));
+            CHECK(combatClipFrame(strike, phase, f, frame));
             for (int s = 0; s < 15; ++s) {
                 for (int c = 0; c < 3; ++c) {
                     const float x = frame.loc[s].m[c * 4], y = frame.loc[s].m[c * 4 + 1], z = frame.loc[s].m[c * 4 + 2];
@@ -512,10 +513,10 @@ void bakedClip() {
     // clip hand-off: recovery's last frame reproduces the procedural ready{} blade
     Combatant f;
     setCombatPose(f, {2, 0, 3}, .7f);
-    f.strike = Strike::Light;
+    f.strike = strike;
     f.current_state = State::Recovery;
     f.finishedSwing = true;
-    f.frame = attackFrames(Strike::Light).recovery - 1;
+    f.frame = attackFrames(strike).recovery - 1;
     const Capsule out = swordPose(f);
     f.current_state = State::Idle;
     f.frame = 0;
@@ -529,7 +530,7 @@ void bakedClip() {
     f.current_state = State::Active;
     f.frame = 3;
     CombatClipFrame mid;
-    CHECK(combatClipFrame(Strike::Light, 1, 3, mid));
+    CHECK(combatClipFrame(strike, 1, 3, mid));
     const Capsule active = swordPose(f);
     // fighter space -> world with the facing basis swordPose uses
     const float a = combatFacing(f);
@@ -550,6 +551,23 @@ void bakedClip() {
     f.current_state = State::Idle;
     const Capsule fromIdle = swordPose(f);
     CHECK(std::abs(entry.base.x - fromIdle.base.x) < .0001f && std::abs(entry.tip.z - fromIdle.tip.z) < .0001f);
+    }  // for each baked strike
+}
+
+void heavySwingChopsOverhead() {
+    const auto& timing = attackFrames(Strike::Heavy);
+    CombatClipFrame chamber, contact, floor, settled;
+    CHECK(combatClipFrame(Strike::Heavy, 1, 0, chamber));
+    CHECK(combatClipFrame(Strike::Heavy, 1, timing.active / 2, contact));
+    CHECK(combatClipFrame(Strike::Heavy, 1, timing.active - 1, floor));
+    CHECK(combatClipFrame(Strike::Heavy, 2, 2, settled));
+    // Overhead chamber: blade near-vertical above the head, held at the shoulder line or above.
+    CHECK(chamber.bladeTip.y > 2.6f && chamber.bladeBase.y > 1.5f);
+    CHECK(std::abs(chamber.bladeTip.x) < chamber.bladeTip.y * .25f);
+    // Contact carries the tip forward and still high, then the finish lands low.
+    CHECK(contact.bladeTip.y > 1.f && contact.bladeTip.z > 1.4f);
+    CHECK(floor.bladeTip.y >= 0.f && floor.bladeTip.y < .15f && floor.bladeTip.z > 1.f);
+    CHECK(settled.bladeTip.y < .15f);
 }
 
 }  // namespace
@@ -572,5 +590,6 @@ int main() {
     panicDropsGuard();
     meleeFeintTiming();
     bakedClip();
+    heavySwingChopsOverhead();
     std::cout << "Combat tests passed\n";
 }

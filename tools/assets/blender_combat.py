@@ -40,7 +40,8 @@ def to_bl(v):
 
 
 def load_clips(path):
-    """-> frames: [{name: (R 3x3 rows, character space), root, base, tip}]"""
+    """-> frames: [{name: (R 3x3 rows, character space), root, base, tip}]
+    Reads the light clip only; an N_HEAVY block (if present) stops the read."""
     frames = []
     cur = {}
     with open(path) as fh:
@@ -48,6 +49,8 @@ def load_clips(path):
             t = line.split()
             if not t:
                 continue
+            if t[0] == "N_HEAVY":
+                break
             if t[0] == "N":
                 pass  # frame count implied by the B lines
             elif t[0] == "R":

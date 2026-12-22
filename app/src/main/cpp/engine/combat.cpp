@@ -142,12 +142,23 @@ bool bladeClash(const Capsule& ap, const Capsule& ac, const Capsule& bp, const C
 }  // namespace
 
 bool combatClipFrame(Strike strike, int phase, int frame, CombatClipFrame& out) {
-    if (strike != Strike::Light) return false;
     if (phase < 0 || phase > 2 || frame < 0) return false;
-    const CombatClipFrameData* data = phase == 0 ? kClipLightWindup
-                                    : phase == 1 ? kClipLightActive
-                                                 : kClipLightRecovery;
-    if (frame >= kClipLightFrames[phase]) return false;
+    const CombatClipFrameData* data;
+    const int* counts;
+    if (strike == Strike::Light) {
+        data = phase == 0 ? kClipLightWindup
+             : phase == 1 ? kClipLightActive
+                          : kClipLightRecovery;
+        counts = kClipLightFrames;
+    } else if (strike == Strike::Heavy) {
+        data = phase == 0 ? kClipHeavyWindup
+             : phase == 1 ? kClipHeavyActive
+                          : kClipHeavyRecovery;
+        counts = kClipHeavyFrames;
+    } else {
+        return false;
+    }
+    if (frame >= counts[phase]) return false;
     const CombatClipFrameData& d = data[frame];
     for (int s = 0; s < 15; ++s) {
         Mat4 m = Mat4::identity();
