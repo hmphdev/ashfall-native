@@ -1728,11 +1728,17 @@ static ViewModelSpan viewModelMap(const FrameParams& f, const Capsule& blade) {
     // Give the downward follow-through room on screen instead of letting the tip drop out
     // of the viewmodel just as it reaches floor height. Echoes use this same framing.
     const float lowCut = smoothstep(.42f, .95f, -vm.axis.y);
-    // Coefficients match the GIF's viewmodel exactly (verified 0.000 NDC at keyframes);
-    // later amplified travel diverged from that approved screen path. Hitbox unaffected.
-    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) + .42f * lowCut;
-    vm.side = std::min(.18f + .57f * dot(rel, levelRight), .56f * vm.depth / f.proj.m[0]);
-    vm.low = -.59f + .48f * (rel.y + .64f) + .08f * lowCut;
+    const float highCut = smoothstep(.75f, 1.15f, vm.axis.y);
+    // Blade thrust forward through the cut (axis.z < 0, pointing at the eye): pull the
+    // hilt back so the tip keeps screen length instead of collapsing into a stub.
+    const float fwdPull = smoothstep(.75f, 1.15f, std::max(-vm.axis.z, 0.f));
+    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) +
+               .42f * lowCut + .45f * fwdPull;
+    // Hilt rides the guard harder than the old 0.57/0.48 gains: it travels with the body
+    // through the cut (chamber high-right, finish low-left) instead of pivoting in place.
+    // Idle guard (rel .31,-.36) still lands low-right. Hitbox/enemy clip unaffected.
+    vm.side = clampf(.18f + .95f * dot(rel, levelRight) + .08f * highCut, -.30f, .60f * vm.depth / f.proj.m[0]);
+    vm.low = clampf(-.59f + .85f * (rel.y + .64f) + .08f * lowCut + .14f * highCut, -1.05f, .28f);
     vm.base = f.camPos + f.camRight * vm.side + f.camUp * vm.low - back * vm.depth;
     return vm;
 }
@@ -1799,8 +1805,32 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
         // Include the pommel behind the base and the swept guard on either side.
         const float r = std::max({.39f * len, .22f, blade.radius});
         if (!visible({std::min(base.x, blade.tip.x) - r, std::min(base.y, blade.tip.y) - r, std::min(base.z, blade.tip.z) - r},
-                     {std::max(base.x, blade.tip.x) + r, std::max(base.y, blade.tip.y) + r, std::max(base.z, blade.tip.z) + r})) return;
-        swordPose = Mat4::translation(base) * Mat4::alignY(span);
+                     {std::max(base.x, blade.tip.x) + r, std::max(base.y, blade.tip.y) + r, std::max(base.z, blade.tip.z) + r})) { haveEnemyFlat_ = false; return; }
+        // Rate-limited flat carry (see renderer.h): transport last frame's flat X into
+        // this blade's plane, then chase alignY's X by at most ~18deg/frame. The blade
+        // axis itself is untouched, so the hitbox/read stays exact; only the roll lags.
+        const Vec3 ax = normalize(span);
+        Mat4 pose = Mat4::alignY(span);
+        Vec3 x0 = pose.dir(Vec3{1, 0, 0});
+        if (haveEnemyFlat_) {
+            Vec3 ref = prevEnemyFlat_ - ax * dot(prevEnemyFlat_, ax);
+            const float m = length(ref);
+            if (m > 1e-4f) {
+                ref = ref * (1.f / m);
+                // Signed angle from the transported flat to alignY's flat, about the blade.
+                const float phi = std::atan2(dot(ax, cross(ref, x0)), clampf(dot(ref, x0), -1.f, 1.f));
+                // Chase it by at most ~18deg this frame; the rest stays in the reference
+                // (prevEnemyFlat_ below stores the placed X), so the flat catches up over
+                // the following frames instead of corkscrewing in four ticks.
+                const float maxStep = 18.f * PI / 180.f;
+                const float step = clampf(phi, -maxStep, maxStep);
+                pose = Mat4::alignY(span) * Mat4::rotY(step - phi);
+                x0 = pose.dir(Vec3{1, 0, 0});
+            }
+        }
+        prevEnemyFlat_ = normalize(x0);
+        haveEnemyFlat_ = true;
+        swordPose = Mat4::translation(base) * pose;
     }
     // Radius is a collision tolerance, not the thickness of the steel.
     const Mat4 model = swordPose * Mat4::scale({1, len, 1});

@@ -345,6 +345,12 @@ private:
         GLuint id = 0;
         GLint anchor, sizes, cue;
     } combatMark_{};
+    // Enemy-blade flat carry: alignY's minimal rotation spins the flat ~30deg/tick
+    // through the kesa cut. Carry the previous world X across frames (transported
+    // into the new blade plane) and rate-limit the remaining spin so the flat leads
+    // the cut instead of corkscrewing. Reset whenever the blade is hidden/re-aimed.
+    Vec3 prevEnemyFlat_{};
+    bool haveEnemyFlat_ = false;
     GLint lnVP_ = -1, skyOvercast_ = -1, skyFlash_ = -1;
     GLuint lineVao_ = 0, lineVbo_ = 0;
     size_t lineCap_ = 0;
