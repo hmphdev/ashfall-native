@@ -1728,13 +1728,16 @@ static ViewModelSpan viewModelMap(const FrameParams& f, const Capsule& blade) {
     // Give the downward follow-through room on screen instead of letting the tip drop out
     // of the viewmodel just as it reaches floor height. Echoes use this same framing.
     const float lowCut = smoothstep(.42f, .95f, -vm.axis.y);
-    // Raise the anchor when the blade is cocked back over the shoulder (tip behind the
-    // guard) or high overhead, so the windup visibly lifts the hands instead of only
-    // rotating the tip toward the camera (idle/finish untouched; hitbox unaffected).
+    // Screen path from the baked swing: guard pulls up to the sword-side shoulder when
+    // the blade cocks back/high, sweeps left through the cut; a forward-pointing blade
+    // sits deeper so idle reads short instead of looming. Hitbox/enemy untouched.
     const float liftCut = std::max(smoothstep(-.55f, .05f, vm.axis.z), smoothstep(.90f, 1.28f, vm.axis.y));
-    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) + .42f * lowCut + .20f * liftCut;
-    vm.side = std::min(.18f + .57f * dot(rel, levelRight), .56f * vm.depth / f.proj.m[0]);
-    vm.low = -.59f + .48f * (rel.y + .64f) + .08f * lowCut + .34f * liftCut;
+    const float fwdCut = 1.f - smoothstep(-1.0f, -.2f, vm.axis.z);
+    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) +
+               .42f * lowCut + .32f * liftCut + .45f * fwdCut;
+    // Guard travel amplified around ready (relSide .31, rel.y -.36 at eye 1.68).
+    vm.side = std::min(.025f + 1.07f * dot(rel, levelRight) + .22f * liftCut, .56f * vm.depth / f.proj.m[0]);
+    vm.low = .041f + 1.38f * rel.y + .08f * lowCut + .26f * liftCut;
     vm.base = f.camPos + f.camRight * vm.side + f.camUp * vm.low - back * vm.depth;
     return vm;
 }
