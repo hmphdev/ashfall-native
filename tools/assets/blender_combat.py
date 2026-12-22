@@ -747,6 +747,12 @@ def build_blender_scene(all_frames, blend_path):
             act = bpy.data.actions.new(name=name)
             obj.animation_data_create()
             obj.animation_data.action = act
+            # slotted actions (Blender >= 4.4): pin the slot explicitly or the
+            # assignment may leave the object non-animated
+            try:
+                obj.animation_data.action_slot = obj.animation_data.action_suitable_slots[0]
+            except Exception:
+                pass
             return act
 
         rig_action = _anim(arm_obj, f"{clip.capitalize()}SwingRig")
@@ -783,16 +789,18 @@ def build_blender_scene(all_frames, blend_path):
             bpy.context.view_layer.update()
 
         # linear interpolation: exact replay of the baked frames between keys.
-        # Blender 4.4+ slotted actions: fcurves live on channelbags, not the Action.
+        # Blender 4.4+ slotted actions: fcurves live on channelbags (per slot), not
+        # directly on the Action (legacy act.fcurves proxy removed in 5.0).
         for act in (rig_action, blade_action):
             fcurves = getattr(act, "fcurves", None)
-            if fcurves is None:  # slotted action (Blender >= 4.4)
+            if fcurves is None:
                 fcurves = []
                 for layer in act.layers:
                     for strip in layer.strips:
-                        cb = getattr(strip, "channelbag", None)
-                        if cb is not None:
-                            fcurves.extend(cb.fcurves)
+                        for slot in act.slots:
+                            cb = strip.channelbag(slot)
+                            if cb is not None:
+                                fcurves.extend(cb.fcurves)
             for fc in fcurves:
                 for kp in fc.keyframe_points:
                     kp.interpolation = 'LINEAR'
