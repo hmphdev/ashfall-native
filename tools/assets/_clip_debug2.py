@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from combat_anim import PIVOT, fk, sample, READY_GUARD, READY_TIP  # noqa
+from blender_combat import PIVOT, fk, sample, READY_GUARD, READY_TIP  # noqa: E402 (same solver, stdlib)
 import rig  # noqa
 
 data = np.load(os.path.join(HERE, "combat_clips.npz"), allow_pickle=False)

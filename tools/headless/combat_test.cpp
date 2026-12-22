@@ -480,7 +480,7 @@ void meleeFeintTiming() {
         }
     }
 }
-// Baked attack clips (tools/assets/combat_anim.py): the data is engine-ready, and the blade
+// Baked attack clips (tools/assets/blender_combat.py): the data is engine-ready, and the blade
 // hand-off at both ends of the clip matches the procedural DuelPose capsule.
 void bakedClip() {
     CombatClipFrame frame;

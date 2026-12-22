@@ -13,7 +13,7 @@ from matplotlib.patches import FancyArrow
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import rig
-from combat_anim import PIVOT, PARENT, SLOTS, fk, sample, READY_GUARD, READY_TIP
+from blender_combat import PIVOT, PARENT, SLOTS, fk, sample, READY_GUARD, READY_TIP  # noqa: E402 (same solver, stdlib)
 
 data = np.load(os.path.join(HERE, "combat_clips.npz"), allow_pickle=False)
 R, root, base, tip = data["R"], data["root"], data["base"], data["tip"]

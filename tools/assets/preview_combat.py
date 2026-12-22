@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Preview the baked attack clips (combat_clips.npz from combat_anim.py) on the real
+"""Preview the baked attack clips (combat_clips.npz from blender_combat.py) on the real
 rigid-part characters, with the sword drawn from the baked blade capsule.
 
     python3 tools/assets/preview_combat.py out.png [names...]   # default: mara tobin

@@ -3777,7 +3777,7 @@ FrameParams Engine::frameParams() {
                 h.z = lerpf(h.z, target, 1 - std::exp(-2.5f * pdt));
             }
             // a playing clip is authored in swing space: face the committed cut, not the drift yaw
-            // Baked attack clip (tools/assets/combat_anim.py): while a clipped strike plays, the
+            // Baked attack clip (tools/assets/blender_combat.py): while a clipped strike plays, the
             // rig locs, the root lunge and the blade all come from the bake; the procedural
             // DuelPose keeps running underneath for the blend in and out.
             CombatClipFrame clip;

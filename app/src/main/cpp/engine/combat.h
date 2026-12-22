@@ -70,7 +70,7 @@ struct CombatEvent {
     int hitstop = 0;
 };
 
-// Baked attack clip frame (tools/assets/combat_anim.py). loc[] follows assets.h RigSlot order
+// Baked attack clip frame (tools/assets/blender_combat.py). loc[] follows assets.h RigSlot order
 // (15 humanoid slots; slot 16/extra untouched), each a pure world rotation in character space
 // under evalRig's contract; root is the hips offset in character space (applied through the
 // body matrix); blade is the sword capsule in fighter space (x mirrored), ready for
