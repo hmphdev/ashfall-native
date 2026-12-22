@@ -25,6 +25,15 @@ void walk() {
     CHECK(budgetAt(18)==0 && budgetAt(20)==1 && budgetAt(17)==1 && budgetAt(15)==0);
     CHECK(budgetAt(35)==1 && budgetAt(37)==2 && budgetAt(32)==2 && budgetAt(30)==1);
     w.detail=World::CHUNK_MID; CHECK(at(0)==1); w.detail=World::CHUNK_FAR; CHECK(at(0)==2);
+    // Dither band covers the hysteresis edge in both directions; no band at the settled tiers.
+    World b; b.cx=-1; b.cz=-2; b.treeCount[0]=1;
+    const float bx=b.x0()+8, bz=b.z0()+8; World::TreeChoices bl; bl.fill(World::TREE_UNSET);
+    World::TreeBlend mix{}; auto band=[&](float d){ b.selectTreeLods(bx+d,bz,bl,mix); return mix[0]; };
+    CHECK(band(30)==0.f); CHECK(band(34)==0.f && bl[0]==0);
+    CHECK(band(37)>0.f && band(37)<1.f && bl[0]==0);
+    CHECK(band(39)==0.f && bl[0]==1);
+    { const float w=band(34); CHECK(w<0.f && w>-1.f && bl[0]==1); }  // negative: toward the finer tier
+    CHECK(band(31)==0.f && bl[0]==0);
 }
 void checkCells(const World& w, const MeshBuilder& mb, const std::vector<World::Cell>& cells, const World::TreeChoices& levels) {
     int selected[World::kTreeGroups]={}; size_t next=0;

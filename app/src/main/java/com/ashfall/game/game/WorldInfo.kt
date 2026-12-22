@@ -85,7 +85,7 @@ object Compass {
 }
 
 /** The story's spine: the traveller's situation, in this world's words. No counters, nothing to
- *  collect — the story is what the people say, not a progress bar. (The old ember quest is gone.) */
+ *  collect — the story is what the people say, not a progress bar. */
 object Spine {
     /** The objective line: the spine, else the premise, else a nudge to go meet the world. */
     fun objective(c: Campaign?): String {

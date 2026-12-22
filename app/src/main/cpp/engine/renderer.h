@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <memory>
 #include <vector>
 
 #include "assets.h"
@@ -179,7 +180,6 @@ public:
     // Uploads a built chunk; the World must stay alive (and unchanged) until removeChunk.
     // replacing: the same chunk at another detail level took the place of one just removed. Its shadow
     // casters are near enough the same, so that doesn't redraw the shadow map.
-    void addChunk(const World& w, bool replacing = false);
     void removeChunk(const World& w);
     void clearChunks();
     // Dense player-centred grass ring, drawn opaque with the blade batches (see buildGrassRing).
@@ -191,6 +191,16 @@ public:
     void setQuality(const Quality& q);
     void render(const FrameParams& f);
     bool msaa() const { return samples_ > 1; }
+    // `retiring` is the old World of a detail swap. The renderer owns it until the short
+    // dithered handover ends, so both the old and new chunk stay valid for those frames.
+    void addChunk(const World& w, bool replacing = false, std::unique_ptr<World> retiring = nullptr);
+    // Dithered LOD variants: opaque (base 0) and the four cutout stages used by foliage.
+    // Only these programs contain `discard`; the normal batches keep early-Z and FPK.
+    static constexpr int kLodMode = 13, kLodCutAMode = 14, kLodCutTestMode = 15, kLodDepthMode = 16,
+                         kLodCutPostMode = 17, kLodInkMode = 18, kLodBladeMode = 19,
+                         kLodCharMode = 20, kLodCharInkMode = 21, kLodTerrainMode = 22,
+                         kLodTerrainMatteMode = 23;
+    static constexpr int kLitModes = 24;
     void setTarget(GLuint fbo);
     // The shadow map follows the camera; call when nearby chunks change so it's redrawn.
     void invalidateShadows() { shadowDirty_ = true; }
@@ -207,17 +217,25 @@ private:
     };
     struct LitProgram {
         GLuint id = 0;
-        GLint viewProj, model, model2, nrmMat, nrmMat2, skin, breath, rig, rigOn, fade, push, shadowVP, time, cam, sunDir,
-            sunCol, hemiSky, hemiGround, plPos, plCol, fogCol, fogSunCol, skySunDir, shadowTexel, mode, fxAlpha,
-            exposure, grade, invRes, tex, nrm, shadow, debug, shadowTaps, normalMap, terrain, terrainL, terrainT, haze,
-            glowCol, toon, outline, weather, snowMask, snowRect;
+        GLint viewProj, model, model2, nrmMat, nrmMat2, skin, breath, rig, rigOn, fade, push, lodAlpha, shadowVP, time,
+            cam, sunDir, sunCol, hemiSky, hemiGround, plPos, plCol, fogCol, fogSunCol, skySunDir, shadowTexel, mode,
+            fxAlpha, exposure, grade, invRes, tex, nrm, shadow, debug, shadowTaps, normalMap, terrain, terrainL, terrainT,
+            haze, glowCol, toon, outline, weather, snowMask, snowRect;
     };
     struct ChunkGpu {
         const World* w = nullptr;
         Batch opaque, foliage, grass, blades, clutter, clutterCut, terrain, water, decals, characters, halos, pools, casters;
         World::TreeChoices treeLods;  // camera hysteresis; shared by colour, depth and shadow passes
+        World::TreeBlend treeBlend{}; // dithered handover to the adjacent tier, set with treeLods
         bool terrainMatte = false;  // all four ground layers are rough: the terrain can't reach specular
         float dist = 0;  // to the camera this frame (near-to-far order)
+        float swapStart = -1.f; // frame time of a detail swap; -1 = no swap handover
+        float swapAlpha = 1.f;  // signed chunk-level dither: outgoing > 0, incoming < 0
+    };
+    struct RetiredChunk {
+        ChunkGpu gpu;
+        std::unique_ptr<const World> world;  // keeps Batch::sourceIndices and cells alive
+        float start = 0;
     };
 
     Batch nearGrass_;                  // player-centred dense grass ring
@@ -234,7 +252,6 @@ private:
     // out. Specular is a branch, but registers are sized for it anyway (47 vs 31 on Mali-G52, which is
     // half vs full occupancy), and the ground covers most of the screen.
     static constexpr int kTerrainMatteMode = 12;
-    static constexpr int kLitModes = 13;
     bool buildLit(int debug);
     int litDebug_ = 0, litShadowTaps_ = -1;
     bool litNormalMaps_ = false;
@@ -247,7 +264,8 @@ private:
     unsigned frameNo_ = 0, litStamp_[kLitModes] = {};
     bool modelIsIdentity_[kLitModes] = {};
     const FrameParams* frame_ = nullptr;
-    float toonV_ = 1.f, outlineV_ = 0.f, fadeV_[2] = {0.f, 0.f}, fxAlphaV_ = 1.f, pushV_ = 0.f;
+    float toonV_ = 1.f, outlineV_ = 0.f, fadeV_[2] = {0.f, 0.f}, fxAlphaV_ = 1.f, pushV_ = 0.f,
+          lodAlphaV_ = 1.f;
     int skinV_ = 0;
     void useLit(int mode);
     void frameUniforms();
@@ -262,6 +280,9 @@ private:
     void setPush(float v) { pushV_ = v; if (litCur_ >= 0) glUniform1f(lit_.push, v); }
     void setSkin(int v) { skinV_ = v; if (litCur_ >= 0) glUniform1i(lit_.skin, v); }
     void setFxAlpha(float v) { fxAlphaV_ = v; if (litCur_ >= 0) glUniform1f(lit_.fxAlpha, v); }
+    // >= 0: keep that fraction of pixels; < 0: keep the complementary fraction (so the two
+    // tiers of a crossfade tile exactly). Only the dither variants bind this uniform.
+    void setLodAlpha(float v) { lodAlphaV_ = v; if (litCur_ >= 0 && lit_.lodAlpha >= 0) glUniform1f(lit_.lodAlpha, v); }
 
     Batch uploadMesh(const MeshBuilder& mb);
     Batch uploadGlow(const std::vector<GlowVertex>& v, const std::vector<uint16_t>& idx);
@@ -288,7 +309,8 @@ private:
     // Draws the cells of a static batch that intersect the view frustum (and, if maxDist > 0, lie
     // within maxDist of the camera); visible neighbours merge into one draw call.
     void drawCells(const Batch& b, const std::vector<World::Cell>& cells, int mode, float maxDist = 0,
-                   bool shadowed = true, const World::TreeChoices* trees = nullptr);
+                   bool shadowed = true, const World::TreeChoices* trees = nullptr,
+                   const World::TreeBlend* blend = nullptr, int lodPass = 0, float chunkAlpha = 1.f);
     bool visible(Vec3 lo, Vec3 hi) const;
     void lighting(const Atmosphere& a);
 public:
@@ -341,6 +363,7 @@ private:
     GLint ptVP_ = -1, ptScale_ = -1, ptFog_ = -1, ptTex_ = -1, ptMaxSize_ = -1, ptSoft_ = -1;
 
     std::vector<ChunkGpu> chunks_;
+    std::vector<RetiredChunk> retiring_;  // old detail levels during a swap handover
     std::vector<ChunkGpu*> order_;  // this frame's chunks, near to far
     // Cells are stored in world-grid order; the colour passes sort this per draw so early-Z sees
     // near surfaces first instead of shading every building behind them.
@@ -403,6 +426,7 @@ private:
     float gpuMs_ = 0.f, frameMs_ = 0.f, dynScale_ = 1.f;
     int dynCalm_ = 0;
     double lastFrameT_ = 0;
+    float frameTime_ = 0;  // f.time of the last render, for swap handovers
     void dynamicResolution();
 public:
     float gpuMs() const { return hasTimer_ ? gpuMs_ : -1.f; }

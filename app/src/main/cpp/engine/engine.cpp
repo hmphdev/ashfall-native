@@ -480,13 +480,16 @@ void Engine::stream(bool all) {
         if (std::max(std::abs(job.cx - pcx), std::abs(job.cz - pcz)) > kRing + 1) continue;
         auto it = chunks_.find(k);
         const bool replacing = it != chunks_.end() && it->second.uploaded;
-        if (replacing) renderer_.removeChunk(*it->second.w);
+        // Hand the old World to the renderer so its GPU chunk survives the short dithered
+        // detail handover instead of being freed on the spot.
+        std::unique_ptr<World> old;
+        if (replacing) old = std::move(it->second.w);
         Loaded l;
         l.w = std::move(w);
         reconcileChunkAgents(*l.w);
         reconcileChunkBeasts(*l.w);
         if (glReady_) {
-            renderer_.addChunk(*l.w, replacing);
+            renderer_.addChunk(*l.w, replacing, std::move(old));
             l.uploaded = true;
         }
         if (boxDist(job.cx, job.cz) < 60.f) nearChanged = true;

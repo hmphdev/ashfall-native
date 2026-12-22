@@ -757,13 +757,24 @@ static void buildCasterLod(const MeshBuilder& src,MeshBuilder& dst,float spacing
 
 // Tree LOD is visual, not a reason to rebuild a chunk, re-roll a tree, or change a collider.
 // The group's centre is at most 11.4 m from any root. Two bands of hysteresis keep a group
-// from flashing between shapes as the camera bobs or walks along a threshold.
+// from flashing between shapes as the camera bobs or walks along a threshold. On top of that,
+// a short band dither-discards between the two shapes so the swap is never one frame wide.
 void World::selectTreeLods(float x, float z, TreeChoices& choices, bool budgetBands) const {
+    selectTreeLods(x, z, choices, (TreeBlend*)nullptr, budgetBands);
+}
+
+void World::selectTreeLods(float x, float z, TreeChoices& choices, TreeBlend& blend, bool budgetBands) const {
+    selectTreeLods(x, z, choices, &blend, budgetBands);
+}
+
+void World::selectTreeLods(float x, float z, TreeChoices& choices, TreeBlend* blend, bool budgetBands) const {
+    constexpr float kBand = 3.f;  // metres of dithered handover at each hysteresis edge
     for (int i = 0; i < kTreeGroups; ++i) {
+        if (blend) (*blend)[i] = 0.f;
         if (!treeCount[i]) continue;
         const float dx = x0() + ((i % kTreeSide) + .5f) * kCell - x;
         const float dz = z0() + ((i / kTreeSide) + .5f) * kCell - z;
-        const float d2 = dx * dx + dz * dz;
+        const float d = std::sqrt(dx * dx + dz * dz);
         const int old = choices[i];
         // Budget trees already have matched whole-tree silhouettes. Use them across the
         // clearing, not full stacks of overlapping needle cards for trees across the trail.
@@ -771,8 +782,33 @@ void World::selectTreeLods(float x, float z, TreeChoices& choices, bool budgetBa
         const bool compact = budgetBands && balancedBudget && !keepTreeBands_[i];
         const float nearLimit = old == TREE_FULL ? (compact ? 19.f : 38.f) : (compact ? 16.f : 32.f);
         const float midLimit = old == TREE_FAR || old == TREE_UNSET ? (compact ? 31.f : 70.f) : (compact ? 36.f : 78.f);
-        const int tier = d2 < nearLimit * nearLimit ? TREE_FULL : (d2 < midLimit * midLimit ? TREE_MID : TREE_FAR);
-        choices[i] = (uint8_t)std::max(finestTreeTier(), tier);
+        const int finest = finestTreeTier();
+        const int tier = d < nearLimit ? TREE_FULL : (d < midLimit ? TREE_MID : TREE_FAR);
+        const int picked = std::max(finest, tier);
+        choices[i] = (uint8_t)picked;
+        if (!blend || picked != old) continue;  // on the switch frame the new tier is already fully in
+
+        // Outward uses the outer hysteresis edge, inward the inner one. The band sits on the
+        // edge the camera actually crosses, so coverage is continuous in both directions.
+        float w = 0.f, dir = 0.f;
+        if (old == TREE_FULL) {
+            w = smoothstep(nearLimit - kBand, nearLimit, d);  // FULL -> MID
+            dir = 1.f;
+        } else if (old == TREE_MID) {
+            if (d < nearLimit + kBand) {
+                w = 1.f - smoothstep(nearLimit, nearLimit + kBand, d);  // MID -> FULL
+                dir = -1.f;
+            } else if (d >= midLimit - kBand) {
+                w = smoothstep(midLimit - kBand, midLimit, d);  // MID -> FAR
+                dir = 1.f;
+            }
+        } else if (old == TREE_FAR) {
+            w = 1.f - smoothstep(midLimit, midLimit + kBand, d);  // FAR -> MID
+            dir = -1.f;
+        }
+        const int incoming = picked + int(dir);
+        if (w <= 0.f || incoming < finest || incoming > TREE_FAR) continue;
+        (*blend)[i] = w * dir;
     }
 }
 

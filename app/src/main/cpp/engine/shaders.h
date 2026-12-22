@@ -378,6 +378,12 @@ uniform vec4 uWeather;         // x: wetness 0..1, y: rain, z: lightning flash, 
 uniform sampler2D uSnowMask;   // footprints: r pressed depth, gb slope x/z, a rim
 uniform highp vec4 uSnowRect;  // xy centre xz, z 1/span, w strength (0 = off)
 uniform vec3 uGlowCol;
+// LOD crossfade. Only the dedicated dither variants declare it (uLodAlpha >= 0 keeps that
+// fraction of pixels; negative means keep the complementary fraction, so the two tiers tile
+// the screen exactly). Normal programs have no discard at all.
+#ifdef LOD_DITHER
+uniform float uLodAlpha;
+#endif
 
 out vec4 oColor;
 )";
@@ -445,6 +451,16 @@ vec3 perturb(vec3 N, vec2 nxy, highp vec2 uv) {
 }
 
 void main() {
+#ifdef LOD_DITHER
+    // The same screen-space hash as finalizeColor(): stable per pixel, so the prepass and the
+    // colour pass (and both LOD tiers) agree on the exact same coverage. Discard runs before
+    // any texture fetch or lighting; the branch folds away entirely when uLodAlpha is 1.
+    if (uLodAlpha != 1.0) {
+        float cut = uLodAlpha >= 0.0 ? uLodAlpha : 1.0 + uLodAlpha;
+        float n = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        if (uLodAlpha >= 0.0 ? n >= cut : n < cut) discard;
+    }
+#endif
     // Terrain blends its four layers below, so the single base fetch here was pure waste on the
     // largest surface in the frame. uMode is a compile-time define, so mode 5 drops it entirely.
     vec4 tex = vec4(1.0);

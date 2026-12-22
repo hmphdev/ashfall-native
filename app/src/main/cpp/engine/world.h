@@ -200,11 +200,17 @@ struct World {
     enum TreeTier : uint8_t { TREE_FULL, TREE_MID, TREE_FAR, TREE_UNSET };
     static constexpr int kTreeSide = 4, kTreeGroups = kTreeSide * kTreeSide;
     using TreeChoices = std::array<uint8_t,kTreeGroups>;
+    // Signed blend per group: positive = fading from `choices` to the next coarser tier,
+    // negative = fading to the next finer one. Zero means no dither pass is needed.
+    using TreeBlend = std::array<float,kTreeGroups>;
     std::array<unsigned,kTreeGroups> treeCount{};
     unsigned staticFarTrees = 0;
     int finestTreeTier() const { return detail == CHUNK_FULL ? TREE_FULL : detail == CHUNK_MID ? TREE_MID : TREE_FAR; }
     // Pass the current frame's forest-budget flag; the default keeps the original LOD bands.
     void selectTreeLods(float cameraX, float cameraZ, TreeChoices& choices, bool budgetBands = false) const;
+    // Same choices, plus a short dithered crossfade band around each hysteresis edge.
+    void selectTreeLods(float cameraX, float cameraZ, TreeChoices& choices, TreeBlend& blend,
+                        bool budgetBands = false) const;
     void build(const WorldGen& g, int cx, int cz, int detail, const TexturePak& tex, const MeshPak& meshes,
                bool balancedBudget = false);
     // Ground height. A chunk asks the generator; the engine's probe (enableHeightCache) answers from a
@@ -267,6 +273,8 @@ private:
     struct KitItem { std::array<const PakMesh*,3> lods; Mat4 xf; Vec3 tint; float wind; uint8_t fade; bool low,plant; };
     std::vector<KitItem> kitBuild_;
     void finishKit();
+    void selectTreeLods(float cameraX, float cameraZ, TreeChoices& choices, TreeBlend* blend,
+                        bool budgetBands) const;
     NavGrid nav_;
     size_t makeTerrain(BuildContext& c);  // index of the first surface vertex in terrain.verts
     // The dirt trails: seam-safe decal ribbons clipped to this chunk, junction discs and their

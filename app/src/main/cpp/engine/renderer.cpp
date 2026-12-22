@@ -29,6 +29,22 @@ extern const float kSunAzimuth = std::atan2(-0.88f, -0.46f);
 
 namespace {
 
+int ditherModeFor(int mode) {
+    switch (mode) {
+        case 1: return Renderer::kLodCutAMode;
+        case 2: return Renderer::kLodCutTestMode;
+        case 5: return Renderer::kLodTerrainMode;
+        case 6: return Renderer::kLodInkMode;
+        case 7: return Renderer::kLodDepthMode;
+        case 9: return Renderer::kLodBladeMode;
+        case 10: return Renderer::kLodCharMode;
+        case 11: return Renderer::kLodCharInkMode;
+        case 12: return Renderer::kLodTerrainMatteMode;
+        case 8: return Renderer::kLodCutPostMode;
+        default: return Renderer::kLodMode;
+    }
+}
+
 #ifndef GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC
 #define GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC 0x9279
 #endif
@@ -365,10 +381,15 @@ bool Renderer::buildLit(int debug) {
         if (lp.id) glDeleteProgram(lp.id), lp.id = 0;
     std::string fsHead = shaders::kLitFSHead;
     const size_t afterVersion = fsHead.find('\n') + 1;
+    static constexpr int kDitherBase[] = {0, 1, 2, 7, 8, 6, 0, 0, 6, 5, 5};
     for (int m = 0; m < kLitModes; ++m) {
         std::string fs = fsHead;
-        const bool blade = m == kBladeMode, skin = m == kCharMode || m == kCharInkMode;
-        const int base = blade || m == kCharMode ? 0 : m == kCharInkMode ? 6 : m == kTerrainMatteMode ? 5 : m;
+        const bool dither = m >= kLodMode;
+        const bool blade = m == kLodBladeMode || (!dither && m == kBladeMode);
+        const bool skin = m == kLodCharMode || m == kLodCharInkMode || (!dither && (m == kCharMode || m == kCharInkMode));
+        const int base = dither ? kDitherBase[m - kLodMode]
+                                : blade || m == kCharMode ? 0
+                                : m == kCharInkMode ? 6 : m == kTerrainMatteMode ? 5 : m;
         // shared by both stages
         std::string common = "#define FIXED_MODE " + std::to_string(base) + "\n";
         common += std::string("#define FIXED_PUSH ") + (blade ? "1.0" : "0.0") + "\n";
@@ -383,8 +404,9 @@ bool Renderer::buildLit(int debug) {
         defs += "#define FIXED_DEBUG " + std::to_string(debug) + "\n";
         defs += "#define Q_SHADOW_TAPS " + std::to_string(quality_.shadowTaps >= 2 ? 4 : quality_.shadowTaps >= 1 ? 1 : 0) + "\n";
         defs += std::string("#define Q_NORMAL_MAP ") + (quality_.normalMaps ? "1" : "0") + "\n";
+        if (dither) defs += "#define LOD_DITHER 1\n";
         if (litCel_) defs += "#define FIXED_TOON 1.0\n";
-        if (m == kTerrainMatteMode) defs += "#define FIXED_SPEC 0\n";
+        if (m == kTerrainMatteMode || m == kLodTerrainMatteMode) defs += "#define FIXED_SPEC 0\n";
         fs.insert(afterVersion, defs);
         LitProgram& lp = litVar_[m];
         // A probe can replace the last debug variant, but never the normal return-launch entry.
@@ -397,7 +419,7 @@ bool Renderer::buildLit(int debug) {
         lp.nrmMat = U("uNrmMat"); lp.nrmMat2 = U("uNrmMat2"); lp.skin = U("uSkin"); lp.breath = U("uBreath");
         lp.rig = U("uRig[0]"); if (lp.rig < 0) lp.rig = U("uRig");
         lp.rigOn = U("uRigOn");
-        lp.fade = U("uFade"); lp.push = U("uPush");
+        lp.fade = U("uFade"); lp.push = U("uPush"); lp.lodAlpha = U("uLodAlpha");
         lp.shadowVP = U("uShadowVP"); lp.time = U("uTime"); lp.cam = U("uCam");
         lp.sunDir = U("uSunDir"); lp.sunCol = U("uSunCol"); lp.hemiSky = U("uHemiSky");
         lp.hemiGround = U("uHemiGround"); lp.plPos = U("uPLPos"); lp.plCol = U("uPLCol");
@@ -724,9 +746,27 @@ void Renderer::setSkies(const std::vector<SkyData>& skies) {
     }
 }
 
-void Renderer::addChunk(const World& w, bool replacing) {
+void Renderer::addChunk(const World& w, bool replacing, std::unique_ptr<World> old) {
+    bool retired = false;
+    if (old) {
+        auto it = std::find_if(chunks_.begin(), chunks_.end(),
+                               [&](const ChunkGpu& c) { return c.w == old.get(); });
+        if (it != chunks_.end()) {
+            RetiredChunk r;
+            r.gpu = std::move(*it);
+            r.gpu.treeBlend.fill(0.f);  // group LODs stay fixed during the chunk handover
+            r.gpu.swapAlpha = 1.f;
+            r.world = std::move(old);
+            r.start = frameTime_;
+            retiring_.push_back(std::move(r));
+            chunks_.erase(it);
+            retired = true;
+        }
+    }
     ChunkGpu c;
     c.w = &w;
+    c.swapStart = retired ? frameTime_ : -1.f;
+    c.swapAlpha = retired ? 0.f : 1.f;
     c.treeLods.fill(World::TREE_UNSET);
     // Far chunks often have no water, people or clutter. A zero-count batch is
     // already skipped at draw time; don't allocate a VAO and two empty buffers.
@@ -770,6 +810,8 @@ void Renderer::removeChunk(const World& w) {
 void Renderer::clearChunks() {
     for (auto& c : chunks_) freeChunk(c);
     chunks_.clear();
+    for (auto& r : retiring_) freeChunk(r.gpu);
+    retiring_.clear();
     freeBatch(nearGrass_);
     nearCells_.clear();nearIndices_.clear();
     order_.clear();
@@ -998,11 +1040,12 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
     if (f.people.empty() && !(f.mount && mount_.count)) return;
     setToon(1.f);
     setOutline(outline ? inkWidth(1.3f, f) : 0.f);
-    // the character programs: mode 0 / 6 with the head-weight and breathing path compiled in
     const int mode = outline ? kCharInkMode : kCharMode;
-    useLit(mode);
-    // everyone is drawn "skinned": body matrix, head matrix (head weight) and local breathing
-    setSkin(1);
+    const int ditherMode = outline ? kLodCharInkMode : kLodCharMode;
+    auto ss = [](float lo, float hi, float v) {
+        const float t = clampf((v - lo) / (hi - lo), 0.f, 1.f);
+        return t * t * (3.f - 2.f * t);
+    };
     bool shState = true;
     const ChunkGpu* cur = nullptr;
     for (const auto& p : f.people) {
@@ -1016,51 +1059,75 @@ void Renderer::drawCharacters(const FrameParams& f, bool outline) {
         const auto& wp = cur->w->people[p.index];
         if (outline && p.dist > kCharacterInkDistance) continue;
         if (!visible(wp.pos - Vec3{1.f, 0.f, 1.f}, wp.pos + Vec3{1.f, 2.2f, 1.f})) continue;
-        if (!outline) {
-            const bool charSh = p.dist - 1.5f <= kShadowCull;
-            if (charSh != shState) {
-                glUniform1i(lit_.shadowTaps, charSh ? quality_.shadowTaps : 0);
-                shState = charSh;
+        const bool charSh = p.dist - 1.5f <= kShadowCull;
+
+        // Signed handover weight, same convention as the group LODs: positive toward the next
+        // coarser mesh, negative toward the finer one. 18 m uses a wider band: that mesh is
+        // already small on screen. A live tail has no lod2 equivalent, so it keeps the hard swap.
+        constexpr float kNearBand = 0.75f, kFarBand = 1.5f;
+        float w = 0.f;
+        if (p.level == 0 && p.dist > kCharacterLodDistance - kNearBand)
+            w = ss(kCharacterLodDistance - kNearBand, kCharacterLodDistance + kNearBand, p.dist);
+        else if (p.level == 1) {
+            if (p.dist < kCharacterLodDistance + kNearBand)
+                w = -(1.f - ss(kCharacterLodDistance - kNearBand, kCharacterLodDistance + kNearBand, p.dist));
+            else if (!p.tail && !p.soft && !p.cloth && p.dist > kCharacterLod2Distance - kFarBand)
+                w = ss(kCharacterLod2Distance - kFarBand, kCharacterLod2Distance + kFarBand, p.dist);
+        } else if (p.level == 2 && !p.tail && !p.soft && !p.cloth && p.dist < kCharacterLod2Distance + kFarBand)
+            w = -(1.f - ss(kCharacterLod2Distance - kFarBand, kCharacterLod2Distance + kFarBand, p.dist));
+
+        auto emitLevel = [&](int level, float alpha) {
+            const int m = alpha == 1.f ? mode : ditherMode;
+            useLit(m);
+            setSkin(1);
+            setLodAlpha(alpha);
+            if (!outline) glUniform1i(lit_.shadowTaps, charSh ? quality_.shadowTaps : 0);
+            float nm[9];
+            p.head.normalMatrix(nm);
+            glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, p.head.m);
+            glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
+            glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, p.breath.m);
+            if (lit_.rigOn >= 0) glUniform1i(lit_.rigOn, p.rigOn ? 1 : 0);
+            if (p.rigOn && lit_.rig >= 0) glUniformMatrix4fv(lit_.rig, 16, GL_FALSE, p.rig[0].m);
+            // The static ranges read body, soft, cloth, tail. Both tiers cut the same live
+            // regions, so the one streamed batch below is still drawn exactly once.
+            if (level == 2) {
+                drawLit(cur->characters, p.body, m, wp.lod2First, wp.lod2Count);
+                return;
             }
-        }
-        float nm[9];
-        p.head.normalMatrix(nm);
-        glUniformMatrix4fv(lit_.model2, 1, GL_FALSE, p.head.m);
-        glUniformMatrix3fv(lit_.nrmMat2, 1, GL_FALSE, nm);
-        glUniformMatrix4fv(lit_.breath, 1, GL_FALSE, p.breath.m);
-        if (lit_.rigOn >= 0) glUniform1i(lit_.rigOn, p.rigOn ? 1 : 0);
-        if (p.rigOn && lit_.rig >= 0) glUniformMatrix4fv(lit_.rig, 16, GL_FALSE, p.rig[0].m);
-        // lighter versions further out: there the full one is mostly sub-pixel triangles
-        // (engine picked the level, so a simulated tail or chest and the mesh it replaces always agree)
-        // a living tail, chest or garment is drawn below from the streamed batch: leave the static ones
-        // out. The range reads body, soft, cloth, tail - the gates in order (12 m, 14 m, 40 m) - and
-        // while they nest the live ranges are one contiguous suffix, so one cut took them all. The
-        // debug probes can switch a middle range off (DBG_NO_CLOTH at 5 m leaves the chest live), and
-        // then the static part is two pieces: emit the merged spans, one draw in the nested case.
-        if (p.level == 2) {
-            drawLit(cur->characters, p.body, mode, wp.lod2First, wp.lod2Count);
-            continue;
-        }
-        const bool far = p.level == 1;
-        const uint32_t sSize = far ? wp.lodSoftIdx : wp.softIdx;
-        const uint32_t cSize = far ? wp.lodClothIdx : wp.clothIdx;
-        const uint32_t tSize = far ? wp.lodTailIdx : wp.tailIdx;
-        const uint32_t first = far ? wp.lodFirst : wp.first;
-        const uint32_t body = (far ? wp.lodCount : wp.count) - sSize - cSize - tSize;
-        uint32_t span[4][2];
-        int nspan = 0;
-        auto push = [&](uint32_t at, uint32_t n) {
-            if (!n) return;
-            if (nspan && span[nspan - 1][0] + span[nspan - 1][1] == at) span[nspan - 1][1] += n;
-            else { span[nspan][0] = at, span[nspan][1] = n, ++nspan; }
+            const bool far = level == 1;
+            const uint32_t sSize = far ? wp.lodSoftIdx : wp.softIdx;
+            const uint32_t cSize = far ? wp.lodClothIdx : wp.clothIdx;
+            const uint32_t tSize = far ? wp.lodTailIdx : wp.tailIdx;
+            const uint32_t first = far ? wp.lodFirst : wp.first;
+            const uint32_t body = (far ? wp.lodCount : wp.count) - sSize - cSize - tSize;
+            uint32_t span[4][2];
+            int nspan = 0;
+            auto push = [&](uint32_t at, uint32_t n) {
+                if (!n) return;
+                if (nspan && span[nspan - 1][0] + span[nspan - 1][1] == at) span[nspan - 1][1] += n;
+                else { span[nspan][0] = at, span[nspan][1] = n, ++nspan; }
+            };
+            push(0, body);
+            push(body, p.soft ? 0 : sSize);
+            push(body + sSize, p.cloth ? 0 : cSize);
+            push(body + sSize + cSize, p.tail ? 0 : tSize);
+            for (int k = 0; k < nspan; ++k) drawLit(cur->characters, p.body, m, first + span[k][0], span[k][1]);
         };
-        push(0, body);
-        push(body, p.soft ? 0 : sSize);
-        push(body + sSize, p.cloth ? 0 : cSize);
-        push(body + sSize + cSize, p.tail ? 0 : tSize);
-        for (int k = 0; k < nspan; ++k) drawLit(cur->characters, p.body, mode, first + span[k][0], span[k][1]);
+        if (w == 0.f) {
+            emitLevel(p.level, 1.f);
+        } else {
+            const float a = std::abs(w);
+            emitLevel(p.level, 1.f - a);
+            emitLevel(p.level + (w > 0.f ? 1 : -1), -a);
+        }
+        setLodAlpha(1.f);
+        if (!outline) shState = charSh;
     }
     if (!shState) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
+    useLit(mode);
+    setSkin(1);
+    setLodAlpha(1.f);
     if (f.mount && mount_.count) {
         // the horse is drawn in character mode with its own articulated rig matrices
         const Mat4 id = Mat4::identity();
@@ -1099,7 +1166,8 @@ bool Renderer::visible(Vec3 lo, Vec3 hi) const {
 }
 
 void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, int mode, float maxDist,
-                         bool shadowed, const World::TreeChoices* trees) {
+                         bool shadowed, const World::TreeChoices* trees, const World::TreeBlend* blend,
+                         int lodPass, float chunkAlpha) {
     if (!b.count) return;
     const int before = tris_;
     struct Tally { Renderer& r; const Batch& b; int before; ~Tally() {
@@ -1123,12 +1191,69 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     // removes the overdraw, which is the expensive side on a tile GPU.
     cellOrder_.clear();
     cellOrder_.reserve(cells.size());
-    for (const auto& c : cells) {
-        if (c.treeGroup >= 0 && (!trees || (*trees)[c.treeGroup] != c.treeTier)) continue;
-        if (!c.showsKit(camPos_.x,camPos_.z)) continue;
+    auto ss = [](float lo, float hi, float v) {
+        const float t = clampf((v - lo) / (hi - lo), 0.f, 1.f);
+        return t * t * (3.f - 2.f * t);
+    };
+    // Signed handover weight: positive fades from this tier to the next coarser one,
+    // negative toward the finer one. Trees carry their weight from selectTreeLods; kit and
+    // cover groups derive it from the same camera distance their hard switch already uses.
+    auto cellBlend = [&](const World::Cell& c) {
+        if (chunkAlpha != 1.f) return 0.f;  // one dither at a time: chunk swap owns the band
+        if (c.treeGroup >= 0) return blend ? (*blend)[c.treeGroup] : 0.f;
+        if (c.kitTier >= 0) {
+            const float dx = c.coverX - camPos_.x, dz = c.coverZ - camPos_.z;
+            const float d = std::sqrt(dx * dx + dz * dz);
+            const float a = c.kitLow ? 8.f : 14.f, b = c.kitLow ? 17.f : 34.f;
+            const float band = c.kitLow ? 1.5f : 2.5f;
+            if (c.kitTier == 0) return ss(a - band, a + band, d);
+            if (c.kitTier == 1) {
+                if (d < a + band) return -(1.f - ss(a - band, a + band, d));
+                if (d > b - band) return ss(b - band, b + band, d);
+                return 0.f;
+            }
+            return -(1.f - ss(b - band, b + band, d));
+        }
         if (c.coverTier >= 0) {
-            const float cx=c.coverX-camPos_.x, cz=c.coverZ-camPos_.z;
-            if ((cx*cx+cz*cz >= 18.f*18.f) != (c.coverTier==1)) continue;
+            const float dx = c.coverX - camPos_.x, dz = c.coverZ - camPos_.z;
+            const float w = ss(16.f, 20.f, std::sqrt(dx * dx + dz * dz));
+            return c.coverTier == 0 ? w : -(1.f - w);
+        }
+        return 0.f;
+    };
+    auto ownTier = [](const World::Cell& c) {
+        if (c.treeGroup >= 0) return (int)c.treeTier;
+        if (c.kitTier >= 0) return (int)c.kitTier;
+        if (c.coverTier >= 0) return (int)c.coverTier;
+        return -1;
+    };
+    auto chosenTier = [&](const World::Cell& c) {
+        if (c.treeGroup >= 0) return trees ? (int)(*trees)[c.treeGroup] : -1;
+        return ownTier(c);
+    };
+    auto lodAlpha = [&](const World::Cell& c) {
+        const float w = std::abs(cellBlend(c));
+        return lodPass == 1 ? 1.f - w : -w;
+    };
+    for (const auto& c : cells) {
+        const int tier = chosenTier(c);
+        const float w = cellBlend(c);
+        if (tier < 0) {
+            if (lodPass != 0) continue;  // ordinary scenery is never drawn twice
+        } else if (lodPass == 0) {
+            // A group in a crossfade band is submitted by the two dither passes instead.
+            if (w != 0.f) continue;
+            if (c.kitTier >= 0 && !c.showsKit(camPos_.x, camPos_.z)) continue;
+            if (c.coverTier >= 0) {
+                const float cx = c.coverX - camPos_.x, cz = c.coverZ - camPos_.z;
+                if ((cx * cx + cz * cz >= 18.f * 18.f) != (c.coverTier == 1)) continue;
+            }
+            if (c.treeGroup >= 0 && tier != c.treeTier) continue;
+        } else {
+            if (w == 0.f) continue;
+            const int adjacent = tier + (w > 0.f ? 1 : -1);
+            const int needed = lodPass == 1 ? tier : adjacent;
+            if (needed != ownTier(c)) continue;
         }
         float dx = std::max({c.lo.x - camPos_.x, 0.f, camPos_.x - c.hi.x});
         float dz = std::max({c.lo.z - camPos_.z, 0.f, camPos_.z - c.hi.z});
@@ -1167,7 +1292,9 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     // selection keeps recurring, issue its disjoint spans from one index buffer.
     // While moving, draw the original spans immediately instead of uploading
     // a new buffer every frame. Cap both individual and per-frame uploads.
-    if (b.sourceIndices && cellOrder_.size() >= 4) {
+    // Dither passes need a different keep fraction per tree group, so they stay as exact cell
+    // ranges; the cached selection buffer only applies to the single-alpha normal pass.
+    if (b.sourceIndices && cellOrder_.size() >= 4 && lodPass == 0 && chunkAlpha == 1.f) {
         spanKey_.clear();
         int nearCount = 0, total = 0;
         for (const auto& e : cellOrder_) {
@@ -1200,12 +1327,22 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
         count = 0;
     };
     bool shState = shadowed;
+    float alphaState = chunkAlpha != 1.f ? chunkAlpha : 1.f;
+    if (chunkAlpha != 1.f) setLodAlpha(chunkAlpha);
     for (const auto& e : cellOrder_) {
         const bool cellSh = shadowed && e.first <= kShadowCull;
         if (cellSh != shState) {
             flush();
             glUniform1i(lit_.shadowTaps, cellSh ? quality_.shadowTaps : 0);
             shState = cellSh;
+        }
+        if (lodPass != 0) {
+            const float a = lodAlpha(*e.second);
+            if (a != alphaState) {
+                flush();
+                setLodAlpha(a);
+                alphaState = a;
+            }
         }
         // Adjacent ranges in the sorted sequence can share a draw without reordering
         // any geometry (important for coplanar surfaces and the cutout prepass).
@@ -1215,6 +1352,7 @@ void Renderer::drawCells(const Batch& b, const std::vector<World::Cell>& cells, 
     }
     flush();
     if (!shState) glUniform1i(lit_.shadowTaps, quality_.shadowTaps);
+    if (lodPass != 0 || chunkAlpha != 1.f) setLodAlpha(1.f);
 }
 
 // Submit the selected triangles from a single VBO. Common contiguous spans need
@@ -1494,6 +1632,7 @@ void Renderer::useLit(int mode) {
     glUniform1f(lit_.push, pushV_);
     glUniform1i(lit_.skin, skinV_);
     glUniform1f(lit_.fxAlpha, fxAlphaV_);
+    if (lit_.lodAlpha >= 0) glUniform1f(lit_.lodAlpha, lodAlphaV_);
 }
 
 // Uniforms that are the same for every draw in a frame (camera, sun, haze, lights, quality).
@@ -1589,9 +1728,12 @@ static ViewModelSpan viewModelMap(const FrameParams& f, const Capsule& blade) {
     // Give the downward follow-through room on screen instead of letting the tip drop out
     // of the viewmodel just as it reaches floor height. Echoes use this same framing.
     const float lowCut = smoothstep(.42f, .95f, -vm.axis.y);
-    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) + .42f * lowCut;
+    // Raise the anchor with the blade so the windup visibly lifts the hands instead of
+    // only rotating the tip toward the camera (idle stays untouched; hitbox unaffected).
+    const float liftCut = smoothstep(.90f, 1.28f, vm.axis.y);
+    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) + .42f * lowCut + .18f * liftCut;
     vm.side = std::min(.18f + .57f * dot(rel, levelRight), .56f * vm.depth / f.proj.m[0]);
-    vm.low = -.59f + .48f * (rel.y + .64f) + .08f * lowCut;
+    vm.low = -.59f + .48f * (rel.y + .64f) + .08f * lowCut + .26f * liftCut;
     vm.base = f.camPos + f.camRight * vm.side + f.camUp * vm.low - back * vm.depth;
     return vm;
 }
@@ -1783,6 +1925,7 @@ void Renderer::render(const FrameParams& f) {
     if(budgetFrame_!=f.forestBudget)shadowDirty_=true;
     budgetFrame_=f.forestBudget;
     apiCalls_=apiTris_=shadowCalls_=uploadBytes_=0;
+    frameTime_ = f.time;
     draws_ = 0;
     tris_ = 0;
     shadowTris_ = 0;
@@ -1813,6 +1956,25 @@ void Renderer::render(const FrameParams& f) {
         }
         camPos_ = f.camPos;
     }
+    // A detail swap is a time-based dithered handover, independent of how fast you walk.
+    {
+        constexpr float kSwapFade = 0.35f;
+        for (auto& c : chunks_) if (c.swapStart >= 0.f) {
+            const float p = clampf((f.time - c.swapStart) / kSwapFade, 0.f, 1.f);
+            c.swapAlpha = -p;  // incoming: keep the complementary screen pixels
+            if (p >= 1.f) { c.swapStart = -1.f; c.swapAlpha = 1.f; }
+        }
+        for (auto it = retiring_.begin(); it != retiring_.end();) {
+            const float p = clampf((f.time - it->start) / kSwapFade, 0.f, 1.f);
+            if (p >= 1.f) {
+                freeChunk(it->gpu);
+                it = retiring_.erase(it);
+            } else {
+                it->gpu.swapAlpha = 1.f - p;  // outgoing
+                ++it;
+            }
+        }
+    }
     {
         // weather: overcast dims the sun and turns the sky light flat and grey; lightning lifts it
         const float oc = clampf(f.overcast, 0.f, 1.f);
@@ -1835,11 +1997,19 @@ void Renderer::render(const FrameParams& f) {
         const auto& w = *c.w;
         counts[World::TREE_FAR] += w.staticFarTrees;
         if (w.lod) continue;
-        w.selectTreeLods(camPos_.x, camPos_.z, c.treeLods, budgetFrame_);
+        w.selectTreeLods(camPos_.x, camPos_.z, c.treeLods, c.treeBlend, budgetFrame_);
+        // selectTreeLods never names a tier below the resident one; zero the band on budget
+        // frames, where matched whole-tree silhouettes already hide the step.
+        if (budgetFrame_) c.treeBlend.fill(0.f);
         for (int i = 0; i < World::kTreeGroups; ++i)
             if (w.treeCount[i]) counts[c.treeLods[i]] += w.treeCount[i];
     }
     for (int i = 0; i < 3; ++i) forestModels[i].store(counts[i], std::memory_order_relaxed);
+    auto hasTreeBlend = [](const ChunkGpu& c) {
+        for (float w : c.treeBlend) if (w != 0.f) return true;
+        return false;
+    };
+    auto swappedMode = [](const ChunkGpu& c, int m) { return c.swapAlpha != 1.f ? ditherModeFor(m) : m; };
     // the moving shadow map: redraw when we've walked off its centre or the sun has turned
     if (quality_.shadowTaps > 0 && (shadowDirty_ || std::hypot(f.camPos.x - shadowCentre_.x, f.camPos.z - shadowCentre_.z) > shadowReach() * 0.3f ||
         length(sunDir_ - shadowSun_) > 0.015f))
@@ -1847,14 +2017,15 @@ void Renderer::render(const FrameParams& f) {
 
     // chunks near to far (early-Z rejects what's hidden behind nearer things), only the visible ones
     order_.clear();
-    for (auto& c : chunks_) {
+    auto place = [&](ChunkGpu& c) {
         const World& w = *c.w;
         float dx = std::max({w.x0() - camPos_.x, 0.f, camPos_.x - (w.x0() + kChunk)});
         float dz = std::max({w.z0() - camPos_.z, 0.f, camPos_.z - (w.z0() + kChunk)});
         c.dist = std::hypot(dx, dz);
-        if (c.dist > atm.hazeEnd + 10.f || !visible(w.lo, w.hi)) continue;
-        order_.push_back(&c);
-    }
+        if (c.dist <= atm.hazeEnd + 10.f && visible(w.lo, w.hi)) order_.push_back(&c);
+    };
+    for (auto& c : chunks_) place(c);
+    for (auto& r : retiring_) place(r.gpu);
     std::sort(order_.begin(), order_.end(), [](const ChunkGpu* a, const ChunkGpu* b) { return a->dist < b->dist; });
 
     glBindFramebuffer(GL_FRAMEBUFFER, sceneTarget());
@@ -1891,6 +2062,7 @@ void Renderer::render(const FrameParams& f) {
     setSkin(0);
     setFade(0.f, 0.f);
     setFxAlpha(1.f);
+    setLodAlpha(1.f);
 
     // ---- test lab (DBG_SOFT_ONLY): the dynamic batch alone, on a flat background ----
     // Debug view for the soft-chest anatomy film (tools/headless ASH_SOFT_LAB): skip the world, the
@@ -1951,11 +2123,24 @@ void Renderer::render(const FrameParams& f) {
     // big occluders first (houses, rocks, trunks), then the ground, then everything that discards
     const float lod = quality_.clutterScale;
     for (auto* c : order_)
-        drawCells(c->opaque, c->w->opaqueCells, 0, 0.f, c->dist <= kShadowCull, &c->treeLods);
+        drawCells(c->opaque, c->w->opaqueCells, swappedMode(*c, 0), 0.f, c->dist <= kShadowCull,
+                  &c->treeLods, &c->treeBlend, 0, c->swapAlpha);
+    // Only the 3 m band around each hysteresis edge pays for two copies and one discard test.
+    for (auto* c : order_) if (hasTreeBlend(*c)) {
+        drawCells(c->opaque, c->w->opaqueCells, kLodMode, 0.f, c->dist <= kShadowCull,
+                  &c->treeLods, &c->treeBlend, 1, c->swapAlpha);
+        drawCells(c->opaque, c->w->opaqueCells, kLodMode, 0.f, c->dist <= kShadowCull,
+                  &c->treeLods, &c->treeBlend, 2, c->swapAlpha);
+    }
     setFade(lod, 1.f);  // clutter LOD: per-instance cull distances (see kLitVS)
     for (auto* c : order_)
         if (c->dist < kClutterFar * lod)
-            drawCells(c->clutter, c->w->clutterCells, 0, kClutterFar * lod, c->dist <= kShadowCull);
+            drawCells(c->clutter, c->w->clutterCells, swappedMode(*c, 0), kClutterFar * lod, c->dist <= kShadowCull,
+                      nullptr, nullptr, 0, c->swapAlpha);
+    for (auto* c : order_) if (c->dist < kClutterFar * lod)
+        for (int pass = 1; pass <= 2; ++pass)
+            drawCells(c->clutter, c->w->clutterCells, kLodMode, kClutterFar * lod, c->dist <= kShadowCull,
+                      nullptr, nullptr, pass, c->swapAlpha);
     setFade(0.f, 0.f);
     if (!(f.debug & DBG_NO_CHARACTERS)) {
         drawCharacters(f, false);
@@ -1965,7 +2150,7 @@ void Renderer::render(const FrameParams& f) {
     if (!(f.debug & DBG_NO_TERRAIN))
         for (auto* c : order_) {
             const World& w = *c->w;
-            const int mode = c->terrainMatte ? kTerrainMatteMode : 5;
+            const int mode = swappedMode(*c, c->terrainMatte ? kTerrainMatteMode : 5);
             useLit(mode);
             glUniform4f(lit_.terrainL, (float)w.terrainLayers[0], (float)w.terrainLayers[1], (float)w.terrainLayers[2],
                         (float)w.terrainLayers[3]);
@@ -1973,7 +2158,8 @@ void Renderer::render(const FrameParams& f) {
             glUniform4f(lit_.terrain, w.glowSlot >= 0 ? (float)w.glowSlot : -1.f, (float)w.glowLayer, w.glowStrength,
                         snowLayer_ >= 0 ? (float)snowLayer_ : -1.f);
             setVec3(lit_.glowCol, w.glowColor);
-            drawCells(c->terrain, w.terrainCells, mode, 0.f, c->dist <= kShadowCull);
+            drawCells(c->terrain, w.terrainCells, mode, 0.f, c->dist <= kShadowCull,
+                      nullptr, nullptr, 0, c->swapAlpha);
         }
     if (!(f.debug & DBG_NO_FLAMES))
         for (const auto& fx : f.fires) drawLit(ember_, fx.ember, 0);
@@ -1985,7 +2171,15 @@ void Renderer::render(const FrameParams& f) {
     if (ink && quality_.outlines) {
         setOutline(0.0008f);
         for (auto* c : order_)
-            if (c->dist < 60.f) drawCells(c->opaque, c->w->opaqueCells, 6, 70.f, true, &c->treeLods);
+            if (c->dist < 60.f)
+                drawCells(c->opaque, c->w->opaqueCells, swappedMode(*c, 6), 70.f, true,
+                          &c->treeLods, &c->treeBlend, 0, c->swapAlpha);
+        for (auto* c : order_) if (c->dist < 60.f && hasTreeBlend(*c)) {
+            drawCells(c->opaque, c->w->opaqueCells, kLodInkMode, 70.f, true,
+                      &c->treeLods, &c->treeBlend, 1, c->swapAlpha);
+            drawCells(c->opaque, c->w->opaqueCells, kLodInkMode, 70.f, true,
+                      &c->treeLods, &c->treeBlend, 2, c->swapAlpha);
+        }
         setOutline(0.f);
     }
     glCullFace(GL_BACK);
@@ -2002,19 +2196,42 @@ void Renderer::render(const FrameParams& f) {
         const float grassFar = quality_.grassFar * lod;
         for (auto* c : order_)
             if (c->dist < grassFar)
-                drawCells(c->blades, c->w->bladeCells, kBladeMode, grassFar, c->dist <= kShadowCull);
+                drawCells(c->blades, c->w->bladeCells, swappedMode(*c, kBladeMode), grassFar, c->dist <= kShadowCull,
+                          nullptr, nullptr, 0, c->swapAlpha);
+        for (auto* c : order_) if (c->dist < grassFar)
+            for (int pass = 1; pass <= 2; ++pass)
+                drawCells(c->blades, c->w->bladeCells, kLodBladeMode, grassFar, c->dist <= kShadowCull,
+                          nullptr, nullptr, pass, c->swapAlpha);
         glUniform1i(lit_.normalMap, quality_.normalMaps ? 1 : 0);
         setPush(0.f);
         setFade(0.f, 0.f);
     }
     auto cutouts = [&](int mode) {
-        for (auto* c : order_) drawCells(c->foliage, c->w->foliageCells, mode, 0.f, c->dist <= kShadowCull, &c->treeLods);
+        for (auto* c : order_)
+            drawCells(c->foliage, c->w->foliageCells, swappedMode(*c, mode), 0.f, c->dist <= kShadowCull,
+                      &c->treeLods, &c->treeBlend, 0, c->swapAlpha);
         setFade(lod, 1.f);
         for (auto* c : order_) {
             if (c->dist < kClutterFar * lod)
-                drawCells(c->clutterCut, c->w->clutterCutCells, mode, kClutterFar * lod, c->dist <= kShadowCull);
+                drawCells(c->clutterCut, c->w->clutterCutCells, swappedMode(*c, mode), kClutterFar * lod,
+                          c->dist <= kShadowCull, nullptr, nullptr, 0, c->swapAlpha);
             if (c->dist < quality_.grassFar * lod)
-                drawCells(c->grass, c->w->grassCells, mode, quality_.grassFar * lod, c->dist <= kShadowCull);
+                drawCells(c->grass, c->w->grassCells, swappedMode(*c, mode), quality_.grassFar * lod,
+                          c->dist <= kShadowCull, nullptr, nullptr, 0, c->swapAlpha);
+        }
+        // Same dithered handover for tree, kit and cover cells that the normal pass skipped.
+        const int dm = ditherModeFor(mode);
+        for (auto* c : order_) {
+            for (int pass = 1; pass <= 2; ++pass) {
+                drawCells(c->foliage, c->w->foliageCells, dm, 0.f, c->dist <= kShadowCull,
+                          &c->treeLods, &c->treeBlend, pass, c->swapAlpha);
+                if (c->dist < kClutterFar * lod)
+                    drawCells(c->clutterCut, c->w->clutterCutCells, dm, kClutterFar * lod, c->dist <= kShadowCull,
+                              nullptr, nullptr, pass, c->swapAlpha);
+                if (c->dist < quality_.grassFar * lod)
+                    drawCells(c->grass, c->w->grassCells, dm, quality_.grassFar * lod, c->dist <= kShadowCull,
+                              nullptr, nullptr, pass, c->swapAlpha);
+            }
         }
         setFade(0.f, 0.f);
     };

@@ -178,7 +178,7 @@ fun Chip(label: String, modifier: Modifier = Modifier, accent: Boolean = false,
 
 /**
  * The one filled action on a screen. [note] is the quiet line under the label that says what it will
- * do ("3 of 7 embers · Ashfall"). [loading] swaps the label for a spinner.
+ * do. [loading] swaps the label for a spinner.
  */
 @Composable
 fun PrimaryButton(title: String, note: String?, modifier: Modifier = Modifier,

@@ -73,6 +73,12 @@ for _side in ("L", "R"):
         f"BackLowLeg.{_side}": f"shinB{_side}", f"BackLowerLeg.{_side}": f"shinB{_side}",
         f"Foot.{_side}": f"footB{_side}", f"FrontFoot.{_side}": f"footF{_side}",
         f"BackFoot.{_side}": f"footB{_side}",
+        # Quaternius' IK-rigged quadrupeds (wolf, deer, horse) skin the hooves to these foot IK
+        # helpers rather than to a Foot bone. Without an explicit rule joint_parts() gives them
+        # the tail's part (the last real joint before the helpers), so the hooves ride the tail
+        # and swing off the ends of the legs whenever the tail is posed.
+        f"IKFrontLeg.{_side}": f"footF{_side}", f"FF.{_side}": f"footF{_side}",
+        f"IKBackLeg.{_side}": f"footB{_side}", f"FFB.{_side}": f"footB{_side}",
     })
 def joint_parts(joints, table=None):
     """The source's joint list -> an engine part index per joint (by name, then by hierarchy).
