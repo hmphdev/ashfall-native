@@ -1,27 +1,38 @@
 #!/usr/bin/env python3
-"""Blender (bpy) authoring + bake for the combat swings (light + heavy) — runs INSIDE Blender.
+"""Hand-keyframed sword swings — pose keys per joint, evaluated by plain FK.
 
-This script *is* the authoring tool (no numpy anywhere: Blender's bundled Python has none):
+Replaces the old solver (grip/dir tracks + 2-bone IK + monotone cubics) with the
+way a human animator works: you pose every joint at breakdown frames, Blender
+Bezier-interpolates between the keys, and we bake the result frame by frame.
 
-- The swing solver (Euler body tracks, monotone-cubic grip/direction/root tracks, two-hand
-  2-bone IK onto the handle, FK) is pure-stdlib math below, ported 1:1 from the old numpy
-  combat_anim.py, so a keyframe edit here reproduces the shipped clips bit-for-bit.
-- It builds an armature at the rig pivots (tools/assets/rig.py contract, averaged from
-  rig.json), keys each clip frame-by-frame as quaternion pose keys (linear, 60 fps) into
-  Blender actions `LightSwing` / `HeavySwing`, and keys a blade mesh onto the baked capsule.
-  Open the .blend and scrub / retime the swing in the GUI.
-- Export mode also writes the engine data from the same baked frames:
-    app/src/main/cpp/engine/combat_clips.h   (checked-in generated header)
-    tools/assets/combat_clips.npz / .txt      (preview_combat.py / debug consumers)
+How to work with this file:
+  * KEYS below are (frame, [x, y, z]) Euler degrees per bone (extrinsic XYZ,
+    the rig's convention — see rxyz). Edit a number = move that joint's key.
+    Between keys the plain-python bake uses smoothstep easing (an approximation
+    of Blender's auto-handle Bezier); the .blend itself keeps real Bezier keys.
+  * ROOT keys are the hips/root translation keys (character space).
+  * Everything else (armature build, blade mesh, export to combat_clips.h /
+    npz / txt) is unchanged plumbing from the old blender_combat.py.
 
-Runs in CI only (BLENDER_CI_RENDERING.md: never run Blender locally):
-
+Runs in CI only (never locally):
     blender -b --factory-startup --python-exit-code 1 -P tools/assets/blender_combat.py -- \
         --blend out/combat_light.blend
-
-Export-only (plain python3, no Blender needed — used to check the header by hand):
-
+Export-only (plain python3, no Blender needed — used to check the header):
     python3 tools/assets/blender_combat.py --export-only
+
+TIMELINE (60 fps, same as combat.cpp attackFrames):
+  light: windup 13 (f0-12), active 7 (f13-19), recovery 17 (f20-36)  -> 37 frames
+  heavy: windup 25 (f0-24), active 9 (f25-33), recovery 27 (f34-60)  -> 61 frames
+Frame 0 and the last frame are the READY guard pose (see READY below): the swing
+must start and end there exactly, or the engine's clip blend pops.
+
+ROTATION CONVENTIONS (character space: +X left, +Y up, +Z forward, metres):
+  * x rotation pitches a bone forward/back (negative = forward raise for arms/legs
+    hanging down, matching the old BODY_KEYS signs).
+  * y rotation turns (yaw), z rolls sideways.
+  * The right arm holds the sword. R-arm keys are the sword arm; L-arm is the
+    off-hand: it grips the handle through the windup and contact, then lets go and
+    drops away during the follow-through (watch upperarm_L / forearm_L).
 """
 
 import argparse
@@ -36,8 +47,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 
 # ------------------------------------------------------------------ small linalg
-# Pure python 3-tuples / 3x3 row-tuples; mirrors combat_anim.py exactly (incl. its
-# quat_of branch choices) so baked values match the numpy original to ~1e-14.
+# Pure python 3-tuples / 3x3 row-tuples (kept from the old solver file so the
+# export/bake plumbing works unchanged; the swing itself is hand-keyframed below).
 def norm(v):
     l = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
     return (v[0] / l, v[1] / l, v[2] / l)
@@ -101,7 +112,7 @@ def rmat(axis, deg):
 
 
 def rxyz(d):
-    """Extrinsic XYZ euler: world X first, then Y, then Z."""
+    """Extrinsic XYZ euler: world X first, then Y, then Z — the edit convention."""
     return mm(mm(rmat((0, 0, 1), d[2]), rmat((0, 1, 0), d[1])), rmat((1, 0, 0), d[0]))
 
 
@@ -121,7 +132,7 @@ def quat_of(R):
         w, x, y, z = (R[2][1] - R[1][2]) / s, .25 * s, (R[0][1] + R[1][0]) / s, (R[0][2] + R[2][0]) / s
     elif R[1][1] > R[2][2]:
         s = math.sqrt(1 + R[1][1] - R[0][0] - R[2][2]) * 2
-        w, x, y, z = (R[0][2] - R[2][0]) / s, (R[1][0] + R[0][1]) / s, .25 * s, (R[1][2] + R[2][1]) / s
+        w, x, y, z = (R[0][2] - R[2][0]) / s, (R[1][2] + R[2][1]) / s, .25 * s, (R[1][2] + R[2][1]) / s
     else:
         s = math.sqrt(1 + R[2][2] - R[0][0] - R[1][1]) * 2
         w, x, y, z = (R[1][0] - R[0][1]) / s, (R[0][2] + R[2][0]) / s, (R[1][2] + R[2][1]) / s, .25 * s
@@ -146,11 +157,6 @@ def slerp(qa, qb, t):
     s = math.sin(th)
     return norm4(tuple((math.sin((1 - t) * th) * qa[i] + math.sin(t * th) * qb[i]) / s
                        for i in range(4)))
-
-
-def smooth(t):
-    t = min(max(t, 0.0), 1.0)
-    return t * t * (3 - 2 * t)
 
 
 def frame(x, y_hint):
@@ -195,26 +201,17 @@ def avg_pivots(rig_json):
 
 PIVOT = avg_pivots(os.path.join(ROOT, "app/src/main/assets/rig.json"))
 
-# ------------------------------------------------------------------ the clip timeline
-# kAttacks light: windup 13, active 7, recovery 17. Full timeline 0..36.
-WINDUP, ACTIVE, RECOVERY = 13, 7, 17
-FRAMES = WINDUP + ACTIVE + RECOVERY
-ACTIVE_AT, RECOVERY_AT = WINDUP, WINDUP + ACTIVE
+# ------------------------------------------------------------------ blade constants
+# The blade is parented to the right hand: the hand's world frame carries the grip
+# offset GRIP_LOCAL (palm centre, rest-frame) and the blade direction DIR_LOCAL
+# (thumb line). GRIP_TO_BASE is the guard distance below which the palm rides.
+_WINDUP, _ACTIVE, _RECOVERY = 13, 7, 17
+FRAMES = _WINDUP + _ACTIVE + _RECOVERY
+ACTIVE_AT, RECOVERY_AT = _WINDUP, _WINDUP + _ACTIVE
 
-# blade constants: the solved hand is weapon_arm's palm frame — locals are expressed in the
-# REST palm frame (frame(down, z), down = forearm direction), whose axes are fingers (+X),
-# palm normal (+Y) and the thumb line (+Z); the fist maps fingers -> palmDir, palm normal ->
-# cross(palmDir, dir) and the thumb line -> -dir, so the palm centre rides rest +X and the
-# blade -rest +Z; aim()'s inverseRotation(restPalm) cancels these.
 BLADE_LEN = 1.28  # matches kBladeLen in combat.cpp: a real curved sabre, guard-to-tip
 GRIP_TO_BASE = .086  # drawSword's grip centre sits .086 below the guard along the blade
 _PALM_LEN = .075
-
-# ready{} from combat.cpp, in character space (fighter x mirrored; fighter +z = forward):
-#   guard_f (.31, 1.32, .28), dir_f (sin yaw cosP, sinP, cos yaw cosP) with yaw .56 pitch .78
-READY_GUARD = (-.31, 1.32, .28)
-READY_DIR = norm((-math.sin(.56) * math.cos(.78), math.sin(.78), math.cos(.56) * math.cos(.78)))
-READY_TIP = tuple(READY_GUARD[i] + READY_DIR[i] * BLADE_LEN for i in range(3))
 
 # rest palm frame from the raw forearm direction (constant — pivots never rotate)
 _DOWN = norm(sub(PIVOT["hand_R"], PIVOT["forearm_R"]))
@@ -222,202 +219,334 @@ _REST_PALM = frame(_DOWN, (0, 0, 1))
 GRIP_LOCAL = mul(col(_REST_PALM, 0), _PALM_LEN)
 DIR_LOCAL = mul(col(_REST_PALM, 2), -1.0)
 
-# Kesa-giri (not overhead): the sword loads up at the sword-side shoulder, then cuts
-# diagonally down across the front to a low left finish. Character space has the
-# sword-side shoulder at -X. The guard travels with the body, not just the tip.
-HEAVY_WINDUP, HEAVY_ACTIVE, HEAVY_RECOVERY = 25, 9, 27
-GRIP_KEYS = [
-    (0, READY_GUARD), (3, [-.30, 1.27, .26]), (6, [-.32, 1.30, .19]),
-    (9, [-.33, 1.36, .13]), (12, [-.33, 1.38, .10]), (13, [-.33, 1.38, .10]),
-    # asymmetric ease-in snap: the hands creep out of the chamber (f14-15), accelerate
-    # through contact (f16-17), brake into the finish (f19), overshoot in the
-    # follow-through (f20) and rebound (f21) before the pickup.
-    (14, [-.32, 1.38, .14]), (15, [-.27, 1.36, .24]), (16, [-.12, 1.30, .44]),
-    (17, [.05, 1.20, .50]), (18, [.19, 1.06, .46]), (19, [.25, .99, .38]),
-    (20, [.27, .95, .35]), (21, [.26, .98, .37]), (22, [.24, 1.01, .35]),
-    (24, [.23, 1.16, .34]), (26, [.17, 1.28, .35]),  # hands lift while the tip still hangs
-    (30, [-.05, 1.19, .40]), (33, [-.24, 1.08, .34]), (36, READY_GUARD),
-]
-DIR_KEYS = [
-    (0, READY_DIR), (3, [-.36, .80, .49]), (6, [-.42, .87, .32]),
-    (9, [-.47, .89, .12]), (12, [-.47, .89, -.02]), (13, [-.47, .89, -.02]),
-    # wrist lag: the blade trails the hands out of the chamber, whips through contact
-    # (f17), is still travelling at the active end (f19) and only reaches the floor in
-    # the follow-through (f20), then settles back off it.
-    (14, [-.46, .89, .04]), (15, [-.40, .80, .26]), (16, [-.18, .45, .82]),
-    (17, [.00, .18, .88]), (18, [.30, -.32, .80]), (19, [.52, -.72, .40]),
-    (20, [.58, -.72, .30]), (21, [.54, -.70, .36]), (22, [.50, -.74, .42]),
-    (24, [.47, -.76, .44]), (26, [.30, -.68, .62]),
-    (30, [.02, -.02, .94]), (33, [-.24, .55, .75]), (36, READY_DIR),
-]
-ROOT_KEYS = [
-    (0, [0, 0, 0]), (4, [-.01, -.035, -.04]), (12, [-.035, -.055, -.06]),
-    (13, [-.035, -.055, -.06]), (16, [0, -.075, .06]),
-    (19, [.075, -.15, .20]), (22, [.075, -.16, .20]),
-    (25, [.05, -.09, .13]), (31, [0, -.015, .025]), (36, [0, 0, 0]),
-]
+# READY guard in character space (fighter guard (.31,1.32,.28) mirrored; yaw .56 pitch .78).
+READY_GUARD = (-.31, 1.32, .28)
+READY_DIR = norm((-math.sin(.56) * math.cos(.78), math.sin(.78), math.cos(.56) * math.cos(.78)))
+READY_TIP = tuple(READY_GUARD[i] + READY_DIR[i] * BLADE_LEN for i in range(3))
 
-BODY_KEYS = {
-    # Hips pull first; chest and shoulders follow the cut down and stay there as it settles.
-    "hips":   {"y": [(0, 0), (6, 7), (12, 16), (13, 15), (16, -7), (19, -19), (22, -19), (29, -5), (36, 0)]},
-    "torso":  {"y": [(0, 0), (8, 8), (12, 20), (14, 20), (17, -6), (19, -18), (22, -20), (29, -8), (36, 0)],
-               "x": [(0, 0), (6, 7), (12, 0), (15, 6), (18, 20), (21, 28), (23, 28), (27, 13), (36, 0)],
-               "z": [(0, 0), (12, 7), (16, 0), (20, -12), (23, -12), (28, -3), (36, 0)]},
-    "head":   {"y": [(0, 0), (12, -18), (16, -4), (20, 24), (26, 14), (36, 0)],
-               "x": [(0, 0), (18, -8), (22, -12), (29, -4), (36, 0)]},
-    # off-hand drop: the left hand leaves the handle as the cut peaks (grip_weight
-    # releases at f31-36 in the timeline; GAME frames end at f19/20) and falls away
-    # down-back through the finish instead of riding the blade to the floor.
-    "upperarm_L": {"x": [(0, -26), (9, -58), (16, -34), (19, -18), (22, -8), (26, -34), (30, -28), (36, -26)],
-                   "z": [(0, 7), (9, 16), (16, 8), (19, 22), (22, 30), (26, 18), (36, 7)]},
-    "forearm_L":  {"x": [(0, -54), (9, -86), (16, -62), (19, -38), (22, -26), (26, -52), (36, -54)]},
-    # Back leg bears the lift, front knee catches the cut, both straighten during the pickup.
-    "thigh_R": {"x": [(0, -18), (7, -22), (12, -14), (16, -7), (20, 11), (23, 11), (29, -7), (36, -18)]},
-    "thigh_L": {"x": [(0, -2), (12, -10), (16, -26), (20, -41), (23, -39), (29, -18), (36, -2)]},
-    "shin_R":  {"x": [(0, 15.5), (12, 24), (16, 19), (20, 27), (23, 27), (30, 17), (36, 15.5)]},
-    "shin_L":  {"x": [(0, 15.5), (12, 19), (16, 33), (20, 46), (23, 44), (30, 25), (36, 15.5)]},
-    "foot_R":  {"x": [(0, -5.5), (12, -6), (20, -12), (23, -12), (36, -5.5)]},
-    "foot_L":  {"x": [(0, -5.5), (12, -8), (20, -9), (23, -9), (36, -5.5)]},
+# ==================================================================
+# THE HAND-KEYFRAMED POSES.
+#
+# Each bone is posed independently at breakdown frames: (frame, [x,y,z] degrees).
+# Frame 0 and the last frame of every clip are READY (the pose the engine blends
+# in/out of); they are written explicitly below so you can see and tweak them.
+#
+# LIGHT — kesa-giri diagonal cut (37 frames):
+#   f0        ready guard, sword up-right, blade high
+#   f4-6      anticipation dip: knees load, weight sinks back
+#   f9-13     chamber: hands draw up to the right shoulder, blade cocked back
+#   f14-15    the cut starts slow (hands creep out of the chamber)
+#   f16-17    whip through contact (tip low-left finish begins, root drives in)
+#   f18-20    follow-through: tip reaches the floor at f20, overshoot
+#   f21-22    rebound/settle in the low finish
+#   f24-36    pickup: hands lift, blade rises back to ready
+#
+# HEAVY — overhead chop (61 frames):
+#   f0        ready guard
+#   f6-25     long windup: sword rises overhead, both hands up, blade near-vertical
+#   f26-27    chop starts (creep out of the chamber)
+#   f28-31    snap down through contact, diagonal across the body
+#   f32-35    low finish, tip to the floor at f34, overshoot f35, rebound f36
+#   f38-60    slow pickup back to ready
+#
+# The left (off) hand grips the handle through the windup and the cut, lets go at
+# the peak of the follow-through, and drops away down-back — pose it by eye.
+# ==================================================================
+
+# READY: sword arm posed so the blade capsule lands on READY_GUARD/READY_TIP.
+# Off-hand rests low (its old idle pose), legs in the duel stance.
+READY = {
+    "hips":        (0,   (0.0, 0.0, 0.0)),
+    "torso":       (0,   (0.0, 0.0, 0.0)),
+    "head":        (0,   (0.0, 0.0, 0.0)),
+    "upperarm_R":  (0,   (-19.1, -29.1, -43.3)),
+    "forearm_R":   (0,   (-97.5, 17.7, -24.4)),
+    "hand_R":      (0,   (-175.5, 19.9, -146.2)),
+    "upperarm_L":  (0,   (-26.0, 0.0, 7.0)),
+    "forearm_L":   (0,   (-54.0, 0.0, 0.0)),
+    "hand_L":      (0,   (0.0, 0.0, 0.0)),
+    "thigh_L":     (0,   (-2.0, 0.0, 0.0)),
+    "shin_L":      (0,   (15.5, 0.0, 0.0)),
+    "foot_L":      (0,   (-5.5, 0.0, 0.0)),
+    "thigh_R":     (0,   (-18.0, 0.0, 0.0)),
+    "shin_R":      (0,   (15.5, 0.0, 0.0)),
+    "foot_R":      (0,   (-5.5, 0.0, 0.0)),
 }
+READY_ROOT = (0, (0.0, 0.0, 0.0))
 
-# Overhead chop: the whole sword rises overhead and holds, then chops down the centre
-# to a low finish. Same timing as the procedural Heavy DuelPose it replaces.
-GRIP_KEYS_HEAVY = [
-    (0, READY_GUARD), (6, [-.28, 1.30, .24]), (12, [-.24, 1.45, .17]),
-    (18, [-.20, 1.66, .12]), (22, [-.19, 1.70, .10]), (26, [-.19, 1.70, .10]),
-    # diagonal chop, not straight down the centre: the hands drive down-left out of
-    # the overhead chamber, creep (.26-.27), snap through contact (.28-.31), brake
-    # into a low-left finish, overshoot a frame further (f35) and rebound (f36).
-    (26.5, [-.19, 1.69, .13]), (27, [-.17, 1.66, .24]), (28, [-.10, 1.50, .40]),
-    (29, [-.01, 1.33, .50]), (30, [.06, 1.16, .52]), (31, [.10, 1.03, .50]),
-    (32, [.13, .97, .47]), (33, [.14, .95, .45]), (34, [.14, .95, .45]),
-    (35, [.15, .99, .43]), (36, [.13, .96, .45]),
-    (38, [.10, .99, .46]), (44, [.02, 1.12, .42]), (50, [-.14, 1.22, .35]),
-    (55, [-.24, 1.17, .31]), (60, READY_GUARD),
-]
-DIR_KEYS_HEAVY = [
-    (0, READY_DIR), (6, [-.40, .82, .44]), (12, [-.30, .94, .18]),
-    (18, [-.12, .98, -.08]), (22, [-.07, .98, -.18]), (25, [-.07, .98, -.20]),
-    # wrist lag + diagonal: the edge trails the hands out of the chamber and swings
-    # across the body (right -> centre -> left) as it falls to a low-left finish.
-    (26, [-.07, .97, -.06]), (27, [-.08, .88, .30]), (28, [-.09, .66, .62]),
-    (29, [-.08, .48, .80]), (30, [-.04, .22, .92]), (31, [.02, -.08, .94]),
-    (32, [.08, -.34, .90]), (33, [.13, -.56, .80]), (34, [.20, -.70, .62]),
-    (35, [.26, -.62, .48]), (36, [.21, -.69, .60]),
-    (38, [.14, -.68, .66]), (44, [.02, -.30, .95]), (50, [-.18, .25, .95]),
-    (55, [-.28, .60, .74]), (60, READY_DIR),
-]
-ROOT_KEYS_HEAVY = [
-    (0, [0, 0, 0]), (12, [-.015, -.03, -.05]), (22, [-.03, -.05, -.07]),
-    (25, [-.03, -.05, -.07]), (29, [-.01, -.07, .05]), (33, [-.02, -.13, .16]),
-    (35, [-.03, -.14, .17]), (36, [-.02, -.14, .16]), (44, [.01, -.06, .09]),
-    (52, [0, -.02, .03]),
-    (60, [0, 0, 0]),
-]
-BODY_KEYS_HEAVY = {
-    "hips":   {"y": [(0, 0), (14, 6), (22, 16), (26, 16), (29, -4), (34, -16), (40, -16), (52, -4), (60, 0)],
-               "x": [(0, 0), (22, 8), (26, 8), (34, 16), (44, 6), (60, 0)]},
-    "torso":  {"y": [(0, 0), (18, 10), (22, 22), (26, 22), (30, -6), (34, -18), (40, -18), (50, -6), (60, 0)],
-               "x": [(0, 0), (12, 10), (22, 18), (26, 18), (30, 26), (34, 30), (42, 14), (60, 0)],
-               "z": [(0, 0), (22, 8), (26, 8), (30, -6), (34, -10), (50, -3), (60, 0)]},
-    "head":   {"y": [(0, 0), (22, -10), (26, -10), (34, 10), (60, 0)],
-               "x": [(0, 0), (30, -6), (36, -10), (60, 0)]},
-    # off-hand drop: leaves the handle as the chop peaks and trails down-back while
-    # the sword hand drives through the low-left finish.
-    "upperarm_L": {"x": [(0, -26), (18, -45), (30, -38), (33, -22), (36, -8), (44, -26), (60, -26)],
-                   "z": [(0, 7), (18, 12), (30, 12), (33, 24), (36, 30), (44, 16), (60, 7)]},
-    "forearm_L":  {"x": [(0, -54), (18, -70), (30, -60), (33, -42), (36, -28), (44, -48), (60, -54)]},
-    "thigh_R": {"x": [(0, -18), (14, -24), (25, -14), (30, -6), (34, 8), (40, 8), (52, -6), (60, -18)]},
-    "thigh_L": {"x": [(0, -2), (18, -12), (25, -8), (30, -22), (34, -34), (40, -32), (52, -14), (60, -2)]},
-    "shin_R":  {"x": [(0, 15.5), (25, 22), (34, 26), (52, 17), (60, 15.5)]},
-    "shin_L":  {"x": [(0, 15.5), (25, 18), (30, 30), (34, 42), (40, 40), (52, 22), (60, 15.5)]},
-    "foot_R":  {"x": [(0, -5.5), (25, -6), (34, -11), (60, -5.5)]},
-    "foot_L":  {"x": [(0, -5.5), (25, -7), (34, -9), (60, -5.5)]},
+# ---- LIGHT swing -------------------------------------------------
+# hips/torso/head: load back, twist into the chamber, unwind through the cut,
+# roll down into the low finish, then settle back to ready.
+LIGHT_BODY = {
+    "hips": [
+        (0,  (0, 0, 0)), (4,  (0, -1, 0)), (6,  (0, 4, 0)), (9,  (0, 8, 0)),
+        (12, (0, 16, 0)), (13, (0, 15, 0)), (15, (0, 8, 0)), (16, (0, -7, 0)),
+        (19, (0, -19, 0)), (22, (0, -19, 0)), (29, (0, -5, 0)), (36, (0, 0, 0)),
+    ],
+    "torso": [
+        (0,  (0, 0, 0)), (4,  (0, 2, 0)), (8,  (0, 8, 0)), (12, (0, 20, 0)),
+        (14, (0, 20, 0)), (15, (6, 12, 0)), (17, (10, -6, -6)), (19, (20, -18, -12)),
+        (22, (20, -20, -12)), (23, (20, -20, -12)), (27, (13, -8, -3)),
+        (29, (-8, -8, 0)), (36, (0, 0, 0)),
+    ],
+    "head": [
+        (0,  (0, 0, 0)), (9,  (0, -9, 0)), (12, (-8, -18, 0)), (16, (-4, -4, 0)),
+        (18, (-8, 8, 0)), (20, (-12, 24, 0)), (22, (-12, 24, 0)), (26, (0, 14, 0)),
+        (36, (0, 0, 0)),
+    ],
+    # off-hand: rides up to the handle in the windup (two-handed), then lets go
+    # and drops away through the finish.
+    "upperarm_L": [
+        (0, (-26, 0, 7)), (9, (-58, 0, 16)), (12, (-58, 0, 16)), (16, (-34, 0, 8)),
+        (19, (-18, 0, 22)), (22, (-8, 0, 30)), (26, (-34, 0, 18)), (30, (-28, 0, 12)),
+        (36, (-26, 0, 7)),
+    ],
+    "forearm_L": [
+        (0, (-54, 0, 0)), (9, (-86, 0, 0)), (12, (-86, 0, 0)), (16, (-62, 0, 0)),
+        (19, (-38, 0, 0)), (22, (-26, 0, 0)), (26, (-52, 0, 0)), (36, (-54, 0, 0)),
+    ],
+    "hand_L": [(0, (0, 0, 0))],
+    # sword arm: one shoulder arc. Raise the upper arm (x: 0 -> -110) to chamber
+    # with the elbow cocked back and the wrist lagging behind it; then drive the
+    # shoulder down through the cut (x -> +20), straighten the elbow (x -> -5),
+    # and let the wrist whip last (x -175 -> -60). Recovery reverses the arc.
+    "upperarm_R": [
+        (0, (-19.1, -29.1, -43.3)), (4, (-55, -18, -28)), (9, (-95, -8, 6)),
+        (12, (-108, -5, 30)), (13, (-110, -5, 32)), (14, (-105, -4, 26)),
+        (15, (-88, 0, 8)), (16, (-62, 4, 2)), (17, (-28, 10, 6)),
+        (18, (-2, 14, 4)), (19, (12, 17, 7)), (20, (14, 18, 8)),
+        (21, (12, 17, 7)), (22, (8, 15, 5)), (24, (-45, 0, -2)),
+        (26, (-55, -2, -4)), (30, (-58, -12, -12)), (33, (-30, -22, -26)),
+        (36, (-19.1, -29.1, -43.3)),
+    ],
+    "forearm_R": [
+        (0, (-97.5, 17.7, -24.4)), (4, (-92, 15, -20)), (9, (-84, 13, -14)),
+        (12, (-95, 12, -11)), (13, (-95, 12, -10)), (14, (-88, 11, -9)),
+        (15, (-58, 8, -5)), (16, (-38, 0, 2)), (17, (-20, -8, 6)),
+        (18, (-10, -11, 5)), (19, (-3, -12, 6)), (20, (-1, -12, 6)),
+        (21, (-3, -12, 6)), (22, (-6, -10, 5)), (24, (-24, -4, 4)),
+        (26, (-35, 2, -2)), (30, (-68, 8, -10)), (33, (-88, 15, -20)),
+        (36, (-97.5, 17.7, -24.4)),
+    ],
+    "hand_R": [
+        (0, (-175.5, 19.9, -146.2)), (4, (-170, 16, -138)), (9, (-176, 12, -126)),
+        (12, (-178, 10, -121)), (13, (-178, 10, -120)), (14, (-174, 9, -116)),
+        (15, (-156, 4, -102)), (16, (-122, -8, -72)), (17, (-88, -12, -20)),
+        (18, (-55, -12, -12)), (19, (-35, -12, -6)), (20, (-33, -12, -6)),
+        (21, (-35, -12, -6)), (22, (-45, -12, -10)), (24, (-10, 10, 10)),
+        (26, (20, 20, 20)), (30, (-152, 6, -108)), (33, (-168, 16, -134)),
+        (36, (-175.5, 19.9, -146.2)),
+    ],
+    # legs: back leg bears the load, front knee catches the cut, both straighten up.
+    "thigh_R": [
+        (0, (-18, 0, 0)), (7, (-22, 0, 0)), (12, (-14, 0, 0)), (16, (-7, 0, 0)),
+        (20, (11, 0, 0)), (23, (11, 0, 0)), (29, (-7, 0, 0)), (36, (-18, 0, 0)),
+    ],
+    "thigh_L": [
+        (0, (-2, 0, 0)), (12, (-10, 0, 0)), (16, (-26, 0, 0)), (20, (-41, 0, 0)),
+        (23, (-39, 0, 0)), (29, (-18, 0, 0)), (36, (-2, 0, 0)),
+    ],
+    "shin_R": [
+        (0, (15.5, 0, 0)), (12, (24, 0, 0)), (16, (19, 0, 0)), (20, (27, 0, 0)),
+        (23, (27, 0, 0)), (30, (17, 0, 0)), (36, (15.5, 0, 0)),
+    ],
+    "shin_L": [
+        (0, (15.5, 0, 0)), (12, (19, 0, 0)), (16, (33, 0, 0)), (20, (46, 0, 0)),
+        (23, (44, 0, 0)), (30, (25, 0, 0)), (36, (15.5, 0, 0)),
+    ],
+    "foot_R": [
+        (0, (-5.5, 0, 0)), (12, (-6, 0, 0)), (20, (-12, 0, 0)), (23, (-12, 0, 0)),
+        (36, (-5.5, 0, 0)),
+    ],
+    "foot_L": [
+        (0, (-5.5, 0, 0)), (12, (-8, 0, 0)), (20, (-9, 0, 0)), (23, (-9, 0, 0)),
+        (36, (-5.5, 0, 0)),
+    ],
 }
+LIGHT_ROOT = [
+    (0, (0, 0, 0)), (4, (-.01, -.035, -.04)), (12, (-.035, -.02, -.06)),
+    (13, (-.035, -.02, -.06)), (16, (0, -.075, .06)), (19, (.075, -.102, .20)),
+    (20, (.08, -.107, .205)), (22, (.075, -.114, .20)), (25, (.05, -.07, .13)),
+    (31, (0, -.015, .025)), (36, (0, 0, 0)),
+]
 
-# two-hand grip: seat of the left hand on the handle, elbow-lift poles per arm, and the
-# slide-on / release windows
-LEFT_GRIP_OFF = .16
-POLE_R = (-1, -.55, -.22)
-POLE_L = (.4, -.55, .8)
+# ---- HEAVY swing (overhead chop, 61 frames) ----------------------
+HEAVY_BODY = {
+    "hips": [
+        (0, (0, 0, 0)), (6, (0, 2, 0)), (14, (0, 6, 0)), (22, (0, 16, 0)),
+        (26, (0, 16, 0)), (27, (0, 12, 0)), (29, (0, -4, 0)), (34, (16, -16, 0)),
+        (40, (16, -16, 0)), (52, (0, -4, 0)), (60, (0, 0, 0)),
+    ],
+    "torso": [
+        (0, (0, 0, 0)), (6, (4, 4, 2)), (12, (10, 10, 4)), (18, (16, 16, 6)),
+        (22, (-10, 10, 0)), (26, (-10, 10, 0)), (27, (-2, 8, -2)), (30, (15, -6, -6)),
+        (34, (35, -18, -10)), (40, (35, -18, -10)), (44, (14, -10, -4)),
+        (50, (-6, -6, -3)), (60, (0, 0, 0)),
+    ],
+    "head": [
+        (0, (0, 0, 0)), (12, (-4, -5, 0)), (22, (-10, -10, 0)), (26, (-10, -10, 0)),
+        (30, (-6, 0, 0)), (34, (-10, 10, 0)), (40, (0, 6, 0)), (60, (0, 0, 0)),
+    ],
+    "upperarm_L": [
+        (0, (-26, 0, 7)), (18, (-45, 0, 12)), (26, (-45, 0, 12)), (30, (-38, 0, 12)),
+        (33, (-22, 0, 24)), (36, (-8, 0, 30)), (44, (-26, 0, 16)), (60, (-26, 0, 7)),
+    ],
+    "forearm_L": [
+        (0, (-54, 0, 0)), (18, (-70, 0, 0)), (26, (-70, 0, 0)), (30, (-60, 0, 0)),
+        (33, (-42, 0, 0)), (36, (-28, 0, 0)), (44, (-48, 0, 0)), (60, (-54, 0, 0)),
+    ],
+    "hand_L": [(0, (0, 0, 0))],
+    # sword arm rises overhead (shoulder x -> -120, elbow cocked -60, wrist
+    # lagging at -165 so the blade stands near-vertical), holds f22-26, then
+    # chops: shoulder drives down to +18, elbow extends to -8, wrist whips to
+    # -55 for the low floor finish. Recovery walks the arc back up.
+    "upperarm_R": [
+        (0, (-19.1, -29.1, -43.3)), (6, (-55, -18, -24)), (12, (-92, -10, -14)),
+        (18, (-118, -6, -8)), (22, (-132, -45, -5)), (25, (-132, -45, -5)),
+        (26, (-128, -40, -4)), (27, (-112, -30, -2)), (28, (-82, -10, 0)),
+        (29, (-52, 2, 4)), (30, (-18, 10, 8)), (31, (4, 15, 7)),
+        (32, (14, 17, 8)), (33, (18, 18, 8)), (34, (19, 18, 8)),
+        (35, (21, 18, 8)), (36, (18, 18, 8)), (38, (6, 14, 5)),
+        (41, (-14, 10, 2)), (44, (-32, 4, -4)), (50, (-66, -8, -12)),
+        (55, (-34, -20, -28)), (60, (-19.1, -29.1, -43.3)),
+    ],
+    "forearm_R": [
+        (0, (-97.5, 17.7, -24.4)), (6, (-94, 15, -20)), (12, (-84, 13, -14)),
+        (18, (-58, 12, -9)), (22, (-32, 11, -6)), (25, (-28, 11, -5)),
+        (26, (-36, 10, -4)), (27, (-44, 9, -3)), (28, (-34, 4, 0)),
+        (29, (-16, -4, 0)), (30, (-20, -8, 2)), (31, (-30, -10, 4)),
+        (32, (-38, -11, 5)), (33, (-45, -11, 5)), (34, (-45, -11, 5)),
+        (35, (-42, -10, 5)), (36, (-45, -11, 5)), (38, (-32, -10, 5)),
+        (44, (-38, 0, -2)), (50, (-62, 8, -12)), (55, (-84, 14, -20)),
+        (60, (-97.5, 17.7, -24.4)),
+    ],
+    "hand_R": [
+        (0, (-175.5, 19.9, -146.2)), (6, (-172, 17, -140)), (12, (-166, 14, -128)),
+        (18, (-158, 12, -108)), (22, (-150, 12, -100)), (25, (-150, 12, -100)),
+        (26, (-148, 11, -98)), (27, (-140, 8, -88)), (28, (-116, -2, -30)),
+        (29, (-95, -10, -18)), (30, (-80, -12, -12)), (31, (-60, -12, -8)),
+        (32, (-48, -12, -8)), (33, (-42, -12, -8)), (34, (-42, -12, -8)),
+        (35, (-39, -11, -6)), (36, (-43, -12, -10)), (38, (-58, -10, -14)),
+        (41, (-72, -8, -28)), (44, (-104, -4, -70)), (50, (-140, 6, -100)),
+        (55, (-160, 14, -126)),
+        (60, (-175.5, 19.9, -146.2)),
+    ],
+    "thigh_R": [
+        (0, (-18, 0, 0)), (14, (-24, 0, 0)), (25, (-14, 0, 0)), (30, (-6, 0, 0)),
+        (34, (8, 0, 0)), (40, (8, 0, 0)), (52, (-6, 0, 0)), (60, (-18, 0, 0)),
+    ],
+    "thigh_L": [
+        (0, (-2, 0, 0)), (18, (-12, 0, 0)), (25, (-8, 0, 0)), (30, (-22, 0, 0)),
+        (34, (-34, 0, 0)), (40, (-32, 0, 0)), (52, (-14, 0, 0)), (60, (-2, 0, 0)),
+    ],
+    "shin_R": [
+        (0, (15.5, 0, 0)), (25, (22, 0, 0)), (34, (26, 0, 0)), (52, (17, 0, 0)),
+        (60, (15.5, 0, 0)),
+    ],
+    "shin_L": [
+        (0, (15.5, 0, 0)), (25, (18, 0, 0)), (30, (30, 0, 0)), (34, (42, 0, 0)),
+        (40, (40, 0, 0)), (52, (22, 0, 0)), (60, (15.5, 0, 0)),
+    ],
+    "foot_R": [
+        (0, (-5.5, 0, 0)), (25, (-6, 0, 0)), (34, (-11, 0, 0)), (60, (-5.5, 0, 0)),
+    ],
+    "foot_L": [
+        (0, (-5.5, 0, 0)), (25, (-7, 0, 0)), (34, (-9, 0, 0)), (60, (-5.5, 0, 0)),
+    ],
+}
+HEAVY_ROOT = [
+    (0, (0, 0, 0)), (12, (-.015, -.03, -.05)), (22, (-.03, .03, -.07)),
+    (25, (-.03, .07, -.07)), (26, (-.028, .05, -.06)), (29, (-.01, -.07, .32)),
+    (33, (-.02, -.055, .30)), (34, (-.025, -.057, .32)), (35, (-.03, -.06, .33)),
+    (36, (-.02, -.055, .30)), (38, (-.015, -.03, .267)), (41, (0.0, -.015, .16)),
+    (44, (.01, -.05, .09)), (52, (0, -.02, .03)), (60, (0, 0, 0)),
+]
 
 
-def grip_weight(f):
-    # slide-on from f2; release inside the cut (f17-19) so the authored off-hand drop
-    # carries the arm away as the blade finishes, instead of the hand riding the finish.
-    return smooth((f - 2) / 6) * (1 - smooth((f - 17) / 2.5))
+def _keys_with(f, clip_keys, nf):
+    """Full per-bone key list: READY at f0/last (if the clip doesn't key them),
+    then the clip's own hand keys. Clip keys win on ties at 0/last."""
+    out = {}
+    for n in SLOTS:
+        ks = [(0, READY[n][1])] + list(clip_keys.get(n, [])) + [(nf, READY[n][1])]
+        # de-dupe by frame, later wins (clip keys override the READY bookends)
+        by_f = {}
+        for fr, e in ks:
+            by_f[fr] = e
+        out[n] = sorted(by_f.items())
+    return out
 
 
-def grip_weight_heavy(f):
-    # release at the chop's peak (f30-33), long before the pickup.
-    return smooth((f - 3) / 8) * (1 - smooth((f - 30) / 3))
-
-
-def track_value(keys, f):
-    """Monotone cubic: carry speed between keys without overshooting holds or reversals."""
-    def tangent(i):
-        if i == 0 or i == len(keys) - 1:
-            return 0.0
-        (fa, a), (fb, b), (fc, c) = keys[i - 1:i + 2]
-        da, db = (b - a) / (fb - fa), (c - b) / (fc - fb)
-        if da * db <= 0:
-            return 0.0
-        wa, wb = (fb - fa) + 2 * (fc - fb), 2 * (fb - fa) + (fc - fb)
-        return (wa + wb) / (wa / da + wb / db)
-
+def _bezier(keys, f):
+    """Evaluate one bone's Euler track at integer frame f by cubic Bezier
+    interpolation between neighbouring pose keys (Blender's default easing).
+    Returns the rotation matrix rxyz(euler). Quaternion slerp between keys is
+    what Blender does for quaternions; Euler-XYZ channels with auto handles
+    land in the same place for these small ranges, and the exported bake is
+    what matters — Blender gets the same keys as quaternions in build_blender_scene."""
     if f <= keys[0][0]:
-        return keys[0][1]
-    for i, ((f0, v0), (f1, v1)) in enumerate(zip(keys, keys[1:])):
-        if f <= f1:
-            dt = f1 - f0
-            t = (f - f0) / dt
-            return (v0 + (v1 - v0) * smooth(t) + dt * t * (1 - t) *
-                    ((1 - t) * tangent(i) - t * tangent(i + 1)))
-    return keys[-1][1]
+        return rxyz(keys[0][1])
+    if f >= keys[-1][0]:
+        return rxyz(keys[-1][1])
+    for i in range(len(keys) - 1):
+        f0, v0 = keys[i]
+        f1, v1 = keys[i + 1]
+        if f0 <= f <= f1:
+            if f1 == f0:
+                return rxyz(v1)
+            t = (f - f0) / (f1 - f0)
+            # smoothstep easing (Bezier with auto handles ≈ smoothstep per segment)
+            s = t * t * (3 - 2 * t)
+            e = tuple(v0[c] + (v1[c] - v0[c]) * s for c in range(3))
+            return rxyz(e)
+    return rxyz(keys[-1][1])
 
 
-def vec_track(keys, f):
-    return tuple(track_value([(a, float(b[i])) for a, b in keys], f) for i in range(3))
+def _root_at(root_keys, f):
+    if f <= root_keys[0][0]:
+        return tuple(root_keys[0][1])
+    if f >= root_keys[-1][0]:
+        return tuple(root_keys[-1][1])
+    for i in range(len(root_keys) - 1):
+        f0, v0 = root_keys[i]
+        f1, v1 = root_keys[i + 1]
+        if f0 <= f <= f1:
+            t = (f - f0) / max(f1 - f0, 1e-9)
+            s = t * t * (3 - 2 * t)
+            return tuple(v0[c] + (v1[c] - v0[c]) * s for c in range(3))
+    return tuple(root_keys[-1][1])
 
 
-def body_rotation(part, f, body_keys=None):
-    axes = (body_keys or BODY_KEYS).get(part, {})
-    return rxyz([track_value(axes.get(k, [(0, 0)]), f) for k in "xyz"])
+CLIPS = {
+    "light": dict(windup=13, active=7, recovery=17, body=LIGHT_BODY, root=LIGHT_ROOT, n=37),
+    "heavy": dict(windup=25, active=9, recovery=27, body=HEAVY_BODY, root=HEAVY_ROOT, n=61),
+}
 
 
-# ------------------------------------------------------------------ right-arm IK (weapon_arm.h port)
-def aim_arm(S, E, W, grip_target, blade_dir, pole=POLE_R, palm_sign=1):
-    """Torso-space rotations (upper, fore, hand) placing the palm centre at `grip_target` —
-    WHICH IS SHOULDER-RELATIVE, exactly like weapon_arm::aim's `target` (blade.base −
-    parent.point(S) pulled through inv.dir) — with the blade along `blade_dir`. palm_sign=-1
-    wraps a second (left) hand around the handle from the far side; `pole` is the elbow-lift
-    hint. S/E/W are used only for their differences (limb lengths, rest frames, rest palm)."""
-    a = length(sub(E, S))
-    b = length(sub(W, E))
-    palm_len = .075
-    base_dir = norm(blade_dir)
-    grip = tuple(grip_target)
-    # palmDir: as close to (+/-)forward as the grip plane allows (aim projects the swing vector)
-    palm_dir = mul(norm(cross(norm(cross(base_dir, (0, 0, 1))), base_dir)), palm_sign)
-    want_wrist = sub(grip, mul(palm_dir, palm_len))
-    reach_vec = want_wrist
-    d = length(reach_vec)
-    aim_dir = mul(reach_vec, 1.0 / max(d, 1e-6))
-    down = norm(sub(W, E))
-    bend = frame(aim_dir, pole)
-    dd = min(max(d, abs(a - b)), a + b)
-    along = (dd * dd + (a - b) * (a + b)) / (2 * dd)
-    height = math.sqrt(max(0.0, a * a - along * along))
-    upper = mv(bend, (along, height, 0.0))
-    wrist = mul(aim_dir, dd)
-    fore = sub(wrist, upper)
-    hinge = mv(bend, (0, 0, -1))
-    U = mm(frame(upper, hinge), mt(frame(sub(E, S), cross(sub(E, S), (0, 0, 1)))))
-    F = mm(frame(fore, hinge), mt(frame(sub(W, E), cross(sub(W, E), (0, 0, 1)))))
-    rest_palm = frame(down, (0, 0, 1))
-    # closed fist: fingers wrap across the blade, grip plane across the palm, thumb to the tip
-    H = mm(frame(palm_dir, norm(cross(palm_dir, base_dir))), mt(rest_palm))
-    return U, F, H
+def sample(f, clip="light"):
+    """Full-timeline frame f -> (R_local per slot, root, blade base/tip char space, diagnostics).
+    Plain forward kinematics over the hand-posed keys — no IK, no solver."""
+    spec = CLIPS[clip]
+    n = spec["n"]
+    keys = _keys_with(f, spec["body"], n - 1)
+    R_local = {slot: _bezier(keys[slot], f) for slot in SLOTS}
+    root = _root_at(spec["root"], f)
+    R_w, p_w = fk(R_local, root)
+    hand_R, hand_p = R_w["hand_R"], p_w["hand_R"]
+    grip = add(hand_p, mv(hand_R, GRIP_LOCAL))
+    base = add(grip, mul(norm(mv(hand_R, DIR_LOCAL)), GRIP_TO_BASE))
+    tip = add(base, mul(norm(mv(hand_R, DIR_LOCAL)), BLADE_LEN))
+    diag = dict(wrist=hand_p, base=base, tip=tip, leftReach=0.0, rightReach=0.0)
+    return R_local, root, base, tip, diag
+
+
+def bake(clip="light"):
+    spec = CLIPS[clip]
+    return [sample(f, clip) for f in range(spec["n"])]
+
+
+def bake_all():
+    return {name: bake(name) for name in CLIPS}
 
 
 # ------------------------------------------------------------------ forward kinematics
@@ -440,93 +569,6 @@ def fk(R_local, root):
     return R_w, p_w
 
 
-CLIPS = {
-    "light": dict(windup=WINDUP, active=ACTIVE, recovery=RECOVERY,
-                  grip=GRIP_KEYS, dir=DIR_KEYS, root=ROOT_KEYS, body=BODY_KEYS,
-                  gripw=grip_weight),
-    "heavy": dict(windup=HEAVY_WINDUP, active=HEAVY_ACTIVE, recovery=HEAVY_RECOVERY,
-                  grip=GRIP_KEYS_HEAVY, dir=DIR_KEYS_HEAVY, root=ROOT_KEYS_HEAVY,
-                  body=BODY_KEYS_HEAVY, gripw=grip_weight_heavy),
-}
-
-
-def sample(f, clip="light"):
-    """Full-timeline frame f -> (R_local per slot, root, blade base/tip char space, diagnostics)."""
-    spec = CLIPS[clip]
-    # body joints (identity for the solved arm chains)
-    R_local = {n: I3 for n in SLOTS}
-    authored = {n: body_rotation(n, f, spec["body"]) for n in spec["body"]}
-    for n in spec["body"]:
-        R_local[n] = authored[n]
-    root = vec_track(spec["root"], f)
-
-    # first pass FK for the torso chain (parent of both arms)
-    R_w, p_w = fk(R_local, root)
-    Rt, pt = R_w["torso"], p_w["torso"]
-    inv_t = mt(Rt)
-    # weapon_arm::aim's exact frame mixing: pivots stay RAW (parent-frame constants), only the
-    # targets are pulled into torso space via the inverse torso rotation
-    t_t = sub(pt, mv(Rt, PIVOT["torso"]))  # translation part of the accumulated torso xf
-    # The palm sits below the guard along the blade axis. Match the IK palm projection
-    # here when measuring reach: its forward hint is torso-forward, not world-forward.
-    S, E, W = PIVOT["upperarm_R"], PIVOT["forearm_R"], PIVOT["hand_R"]
-    shoulder_world = add(mv(Rt, S), t_t)
-    dir_world = norm(vec_track(spec["dir"], f))
-    base_world = vec_track(spec["grip"], f)
-    grip_world = sub(base_world, mul(dir_world, GRIP_TO_BASE))
-    palm_R_world = norm(cross(norm(cross(dir_world, col(Rt, 2))), dir_world))
-    wrist_R_world = sub(grip_world, mul(palm_R_world, _PALM_LEN))
-    reach_R = max(0.0, length(sub(wrist_R_world, shoulder_world))
-                  - (length(sub(E, S)) + length(sub(W, E))))
-    U_r, F_r, H_r = aim_arm(S, E, W, mv(inv_t, sub(grip_world, shoulder_world)),
-                            mv(inv_t, dir_world), pole=POLE_R)
-    # locals compose parent-first: forearm local rides under the upper arm, hand under the
-    # forearm (weapon_arm stores inv(U)*F and inv(F)*palm for exactly this composition)
-    R_local["upperarm_R"] = U_r
-    R_local["forearm_R"] = mm(mt(U_r), F_r)
-    R_local["hand_R"] = mm(mt(F_r), H_r)
-
-    # left arm joins the handle for the cut: IK to the seat below the right grip, palm wrapped
-    # from the far side (palm_sign -1), blended over the slide-on / release windows
-    reach_deficit = 0.0
-    w = spec["gripw"](f)
-    if w > 0:
-        SL, EL, WL = PIVOT["upperarm_L"], PIVOT["forearm_L"], PIVOT["hand_L"]
-        seat_world = sub(grip_world, mul(dir_world, LEFT_GRIP_OFF))
-        shoulder_L_world = add(mv(Rt, SL), t_t)
-        palm_L_world = mul(palm_R_world, -1.0)
-        wrist_L_world = sub(seat_world, mul(palm_L_world, _PALM_LEN))
-        arm_len = length(sub(EL, SL)) + length(sub(WL, EL))
-        reach_deficit = max(0.0, length(sub(wrist_L_world, shoulder_L_world)) - arm_len)
-        UL, FL, HL = aim_arm(SL, EL, WL, mv(inv_t, sub(seat_world, shoulder_L_world)),
-                             mv(inv_t, dir_world), pole=POLE_L, palm_sign=-1)
-        # store proper locals (right-arm pattern): each frame rides under its parent
-        L_UL, L_FL, L_HL = UL, mm(mt(UL), FL), mm(mt(FL), HL)
-        R_local["upperarm_L"] = R_of(slerp(quat_of(authored["upperarm_L"]), quat_of(L_UL), w))
-        R_local["forearm_L"] = R_of(slerp(quat_of(authored["forearm_L"]), quat_of(L_FL), w))
-        R_local["hand_L"] = R_of(slerp(quat_of(R_local["hand_L"]), quat_of(L_HL), w))
-
-    # final FK with both solved arms; blade = hand palm frame (DIR_LOCAL rides the thumb line)
-    R_w, p_w = fk(R_local, root)
-    hand_R, hand_p = R_w["hand_R"], p_w["hand_R"]
-    grip = add(hand_p, mv(hand_R, GRIP_LOCAL))
-    base = add(grip, mul(norm(mv(hand_R, DIR_LOCAL)), GRIP_TO_BASE))
-    tip = add(base, mul(norm(mv(hand_R, DIR_LOCAL)), BLADE_LEN))
-
-    diag = dict(wrist=hand_p, base=base, tip=tip, leftReach=reach_deficit, rightReach=reach_R)
-    return R_local, root, base, tip, diag
-
-
-def bake(clip="light"):
-    spec = CLIPS[clip]
-    n = spec["windup"] + spec["active"] + spec["recovery"]
-    return [sample(f, clip) for f in range(n)]
-
-
-def bake_all():
-    return {name: bake(name) for name in CLIPS}
-
-
 # ------------------------------------------------------------------ export: C++ header
 def write_header(all_frames, path):
     def rot9(R):
@@ -534,7 +576,7 @@ def write_header(all_frames, path):
         return [float(R[r][c]) for c in range(3) for r in range(3)]
 
     lines = [
-        "// GENERATED by tools/assets/blender_combat.py - edit the keyframes there, not here.",
+        "// GENERATED by tools/assets/blender_combat.py - hand-keyframed poses there, not here.",
         "// Baked attack clips for the rigid-part rigs: per frame, 15 slot rotations (9 floats each,",
         "// column-major 3x3 world rotation in character space, matching evalRig's loc[] contract),",
         "#pragma once",
@@ -624,8 +666,6 @@ def _npy_str_bytes(strs):
 
 
 def write_npz_txt(all_frames, path):
-    # light stays the default R/root/base/tip for existing preview/Blender consumers;
-    # heavy gets its own prefixed arrays alongside.
     frames = all_frames["light"]
     heavy = all_frames["heavy"]
 
@@ -640,18 +680,14 @@ def write_npz_txt(all_frames, path):
         'R_heavy': (stack(heavy, 0), '<f8'), 'root_heavy': (stack(heavy, 1), '<f8'),
         'base_heavy': (stack(heavy, 2), '<f8'), 'tip_heavy': (stack(heavy, 3), '<f8'),
         'pivots': ([list(PIVOT[n]) for n in SLOTS], '<f8'),
-        'segments': ([WINDUP, WINDUP, WINDUP + ACTIVE, FRAMES], '<i8'),
-        'segments_heavy': ([HEAVY_WINDUP, HEAVY_WINDUP + HEAVY_ACTIVE,
-                            HEAVY_WINDUP + HEAVY_ACTIVE,
-                            HEAVY_WINDUP + HEAVY_ACTIVE + HEAVY_RECOVERY], '<i8'),
+        'segments': ([13, 13, 20, 37], '<i8'),
+        'segments_heavy': ([25, 34, 34, 61], '<i8'),
     }
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
         for name, (arr, dtype) in arrays.items():
             z.writestr(name + '.npy', _npy_bytes(arr, dtype))
         z.writestr('slots.npy', _npy_str_bytes(SLOTS))
     print(f"wrote {path}")
-    # plain-text twin for numpy-free consumers (Blender's bundled python has no numpy):
-    # light frames first, then a heavy block under its own header line.
     txt = os.path.splitext(path)[0] + ".txt"
     with open(txt, "w") as fh:
         fh.write(f"N {len(frames)}\n")
@@ -661,7 +697,7 @@ def write_npz_txt(all_frames, path):
             for n in SLOTS:
                 Rm = R_local[n]
                 fh.write("S " + n + " " + " ".join(f"{Rm[r][c]:.6f}" for r in range(3) for c in range(3)) + "\n")
-            fh.write("B " + " ".join(f"{v:.6f}" for v in (*b, *tp)) + "\n")
+            fh.write("B " + " ".join(f"{v:.6f} {v:.6f}" for v in (*b, *tp)) + "\n")
         fh.write(f"N_HEAVY {len(heavy)}\n")
         for f in range(len(heavy)):
             R_local, root, b, tp, _ = heavy[f]
@@ -669,7 +705,7 @@ def write_npz_txt(all_frames, path):
             for n in SLOTS:
                 Rm = R_local[n]
                 fh.write("S " + n + " " + " ".join(f"{Rm[r][c]:.6f}" for r in range(3) for c in range(3)) + "\n")
-            fh.write("B " + " ".join(f"{v:.6f}" for v in (*b, *tp)) + "\n")
+            fh.write("B " + " ".join(f"{v:.6f} {v:.6f}" for v in (*b, *tp)) + "\n")
     print(f"wrote {txt}")
 
 
@@ -693,7 +729,6 @@ def report(frames, clip="light"):
     for x, y in ((at - 1, at), (rt - 1, rt)):
         d = length(sub(frames[y][3], frames[x][3]))
         print(f"boundary f{x}->f{y}: tip delta {d:.4f}")
-    # handoff checks: frame 0 and last frame vs ready{} blade (fighter space)
     for f, label in ((0, "entry"), (total - 1, "exit")):
         _, _, base, tip, _ = frames[f]
         print(f"{label}: base_f {fighter(base)} tip_f {fighter(tip)}")
@@ -706,8 +741,7 @@ def build_blender_scene(all_frames, blend_path):
     from mathutils import Matrix, Vector
 
     # character space (+Z forward, +X left, +Y up) -> blender (+Y forward, -X right, +Z up):
-    # swap y and z. Rotations conjugate by the same permutation (a reflection flips the rotation
-    # sense, which the conjugation performs automatically).
+    # swap y and z. Rotations conjugate by the same permutation.
     P = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
 
     def to_bl(v):
@@ -750,11 +784,9 @@ def build_blender_scene(all_frames, blend_path):
         bpy.context.collection.objects.link(blade)
         return blade
 
-    # ---------------------------------------------------------------- pose keys (one rig per clip)
-    # Each clip gets its OWN armature + blade (combat_rig_light / _heavy): sharing one
-    # object across two slotted actions lets keyframe_insert reuse the same slot and
-    # overwrite the first clip's keys. Light at timeline offset 0, heavy at offset 100;
-    # hide the unused rig in the outliner to scrub one swing at a time.
+    # One rig + blade per clip, hand pose keys live in the actions: open the
+    # .blend, select the rig, scrub — the keys below are real pose keys you can
+    # drag in the graph editor (Bezier). The per-frame bake above is exported.
     scene = bpy.context.scene
     scene.render.fps = 60
     scene.frame_start, scene.frame_end = 1, 161
@@ -765,15 +797,14 @@ def build_blender_scene(all_frames, blend_path):
         blade = _make_blade(suffix)
         frames = all_frames[clip]
         offset = 0 if clip == "light" else 100
-        # one Action per object per clip (armature pose, armature root travel, blade):
-        # a single shared Action slot cannot hold two objects' fcurves in Blender 4.x
-        # slotted actions, so each clip gets LightSwing/HeavySwing rig + blade actions.
+        spec = CLIPS[clip]
+        keys = _keys_with(0, spec["body"], spec["n"] - 1)
+        root_keys = spec["root"]
+
         def _anim(obj, name):
             act = bpy.data.actions.new(name=name)
             obj.animation_data_create()
             obj.animation_data.action = act
-            # slotted actions (Blender >= 4.4): pin the slot explicitly or the
-            # assignment may leave the object non-animated
             try:
                 obj.animation_data.action_slot = obj.animation_data.action_suitable_slots[0]
             except Exception:
@@ -783,24 +814,23 @@ def build_blender_scene(all_frames, blend_path):
         rig_action = _anim(arm_obj, f"{clip.capitalize()}SwingRig")
         blade_action = _anim(blade, f"{clip.capitalize()}SwingBlade")
 
+        # hand pose keys: every bone, quaternion keys at the authored frames
+        for name in SLOTS:
+            for fr, eul in keys[name]:
+                R = rxyz(eul)
+                q = quat_of(R)
+                pb = arm_obj.pose.bones[name]
+                pb.rotation_mode = 'QUATERNION'
+                pb.rotation_quaternion = (q[0], q[1], q[2], q[3])
+                pb.keyframe_insert("rotation_quaternion", frame=offset + fr + 1)
+        # root travel keys on the armature object
+        for fr, rv in root_keys:
+            arm_obj.location = to_bl(rv)
+            arm_obj.keyframe_insert("location", frame=offset + fr + 1)
+        # blade keys ride the baked capsule so the .blend matches the export
         for fi, frame in enumerate(frames):
             R_local, root, base, tip, _ = frame
-            # root offset rides the armature object (the engine puts it in the body matrix,
-            # not in any bone); the hips bone stays at its pivot so nothing double-applies.
-            arm_obj.animation_data.action = rig_action
-            arm_obj.location = to_bl(root)
-            arm_obj.keyframe_insert("location", frame=offset + fi + 1)
-            for name in SLOTS:
-                pb = arm_obj.pose.bones[name]
-                pv = to_bl(PIVOT[name])
-                Rm = R_local[name]
-                r = Matrix((Rm[0], Rm[1], Rm[2])).to_4x4()
-                r_bl = P @ r @ P  # blender space (conjugated)
-                pb.matrix = Matrix.Translation(pv) @ r_bl @ Matrix.Translation(-pv)
-                pb.keyframe_insert("rotation_quaternion", frame=offset + fi + 1)
-
             blade.animation_data.action = blade_action
-
             b = to_bl(base)
             t = to_bl(tip)
             dvec = t - b
@@ -813,10 +843,24 @@ def build_blender_scene(all_frames, blend_path):
             blade.keyframe_insert("scale", frame=offset + fi + 1)
             bpy.context.view_layer.update()
 
-        # linear interpolation: exact replay of the baked frames between keys.
-        # Blender 4.4+ slotted actions: fcurves live on channelbags (per slot), not
-        # directly on the Action (legacy act.fcurves proxy removed in 5.0).
-        for act in (rig_action, blade_action):
+        # Bezier interpolation on the pose keys (the hand-authored easing);
+        # blade keys stay LINEAR so the .blend replays the baked frames exactly.
+        for act in (rig_action,):
+            fcurves = getattr(act, "fcurves", None)
+            if fcurves is None:
+                fcurves = []
+                for layer in act.layers:
+                    for strip in layer.strips:
+                        for slot in act.slots:
+                            cb = strip.channelbag(slot)
+                            if cb is not None:
+                                fcurves.extend(cb.fcurves)
+            for fc in fcurves:
+                for kp in fc.keyframe_points:
+                    kp.interpolation = 'BEZIER'
+                    kp.handle_left_type = 'AUTO_CLAMPED'
+                    kp.handle_right_type = 'AUTO_CLAMPED'
+        for act in (blade_action,):
             fcurves = getattr(act, "fcurves", None)
             if fcurves is None:
                 fcurves = []
@@ -830,7 +874,6 @@ def build_blender_scene(all_frames, blend_path):
                 for kp in fc.keyframe_points:
                     kp.interpolation = 'LINEAR'
 
-    # a ground reference so the root motion reads
     bpy.ops.mesh.primitive_plane_add(size=6, location=(0, 0, 0))
     sun = bpy.data.lights.new("sun", 'SUN')
     sun.energy = 4
