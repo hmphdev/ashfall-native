@@ -398,7 +398,9 @@ void World::buildHouse(BuildContext& c, float x, float z, float rot, bool lit, b
             if (side == 1 && wx > 0) continue;
             const float wy = y0 + 1.72f;
             auto at = [&](Vec3 p) { return G * S * Mat4::translation(p); };
-            opaque.add(geoRoundedBox(0.88f, 0.92f, 0.06f, 0.02f), at({wx, wy, faceZ + 0.03f}), lit ? winLit : winDark);
+            // Glass front sits 3 cm proud of the timber front (wall face + 0.06): a brace or post
+            // crossing the pane must stay behind it, never coplanar with it (z-fighting).
+            opaque.add(geoRoundedBox(0.88f, 0.92f, 0.09f, 0.02f), at({wx, wy, faceZ + 0.045f}), lit ? winLit : winDark);
             const float bars[6][4] = {{wx, wy + 0.5f, 1.04f, 0.09f}, {wx, wy - 0.5f, 1.04f, 0.09f},
                                       {wx - 0.5f, wy, 0.09f, 1.04f}, {wx + 0.5f, wy, 0.09f, 1.04f},
                                       {wx, wy, 0.06f, 0.92f},        {wx, wy, 0.92f, 0.06f}};

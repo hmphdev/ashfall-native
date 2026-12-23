@@ -1335,7 +1335,9 @@ void houseWindow(World& w, BuildContext& c, const Mat4& A, float wx, float wy, f
     const Material beam = mat(c.L.beam, 0x9c8a78), door = mat(c.L.planks, 0xd8c8b4), stone = mat(c.L.stone);
     const Material winLit = mat(c.L.flat, 0xffb466, 0.3f, 0, 1.15f, 0.f), winDark = mat(c.L.flat, 0x171b1e, 0.18f, 0.25f, 0.f, 0.f);
     auto at = [&](Vec3 p) { return A * Mat4::translation(p); };
-    w.opaque.add(geoRoundedBox(0.88f, 0.92f, 0.06f, 0.02f), at({wx, wy, faceZ + 0.03f}), lit ? winLit : winDark);
+    // Glass front sits 3 cm proud of the timber front (wall face + 0.06): a brace or post
+    // crossing the pane must stay behind it, never coplanar with it (z-fighting).
+    w.opaque.add(geoRoundedBox(0.88f, 0.92f, 0.09f, 0.02f), at({wx, wy, faceZ + 0.045f}), lit ? winLit : winDark);
     const float bars[6][4] = {{wx, wy + 0.5f, 1.04f, 0.09f}, {wx, wy - 0.5f, 1.04f, 0.09f}, {wx - 0.5f, wy, 0.09f, 1.04f},
                               {wx + 0.5f, wy, 0.09f, 1.04f},  {wx, wy, 0.06f, 0.92f},        {wx, wy, 0.92f, 0.06f}};
     for (auto& b : bars) {
