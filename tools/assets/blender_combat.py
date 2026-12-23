@@ -298,19 +298,25 @@ LIGHT_BODY = {
     # and drops away through the finish.
     "upperarm_L": [
         (0, (-26, 0, 7)), (6, (-70, -25, 55)), (9, (-100, -45, 90)),
-        (12, (-120, -65, 90)), (13, (-120, -65, 90)), (14, (-80, -70, 30)),
-        (15, (-30, -70, -30)), (16, (0, -70, -60)), (17, (-25, -45, -20)),
+        (12, (-135, -65, 90)), (13, (-140, -65, 90)), (14, (-80, -70, 30)),
+        (15, (-30, -70, -30)), (16, (0, -80, -50)), (17, (-25, -45, -20)),
         (19, (-18, 0, 22)),
         (22, (-8, 0, 30)), (26, (-34, 0, 18)), (30, (-28, 0, 12)),
         (36, (-26, 0, 7)),
     ],
     "forearm_L": [
         (0, (-54, 0, 0)), (6, (-85, 0, 0)), (9, (-100, 0, 0)),
-        (12, (-90, -5, 0)), (13, (-90, -5, 0)), (14, (-70, -2, 0)),
-        (16, (-40, 0, 0)), (17, (-45, 0, 0)), (19, (-38, 0, 0)),
+        (12, (-75, -5, 0)), (13, (-70, -5, 0)), (14, (-60, -2, 0)),
+        (16, (-50, 0, 0)), (17, (-45, 0, 0)), (19, (-38, 0, 0)),
         (22, (-26, 0, 0)), (26, (-52, 0, 0)), (36, (-54, 0, 0)),
     ],
-    "hand_L": [(0, (0, 0, 0))],
+    # wrist wrap: thumb line along the blade, fingers across it (palm opposed
+    # to the right hand). Keyed at f13/f16; unwinds on release f17-19.
+    "hand_L": [
+        (0, (0, 0, 0)), (9, (-135, -165, 135)), (13, (-50, -160, 120)),
+        (14, (-100, -150, 150)), (16, (-150, -140, 180)), (17, (-75, -70, 90)),
+        (19, (0, 0, 0)), (36, (0, 0, 0)),
+    ],
     # sword arm: one shoulder arc. Raise the upper arm (x: 0 -> -110) to chamber
     # with the elbow cocked back and the wrist lagging behind it; then drive the
     # shoulder down through the cut (x -> +20), straighten the elbow (x -> -5),
@@ -405,7 +411,14 @@ HEAVY_BODY = {
         (27, (-75, 0, 0)), (28, (0, 0, 0)), (29, (10, -5, 0)), (30, (-25, 0, 0)),
         (33, (-42, 0, 0)), (36, (-28, 0, 0)), (44, (-48, 0, 0)), (60, (-54, 0, 0)),
     ],
-    "hand_L": [(0, (0, 0, 0))],
+    # wrist wrap: thumb along the blade through the chamber/contact (f18/f25
+    # solved), unwinds as the hand lets go f28-33.
+    "hand_L": [
+        (0, (0, 0, 0)), (12, (90, -80, 85)), (18, (180, -160, 170)),
+        (22, (165, 150, 165)), (25, (130, 130, 140)), (26, (148, 140, 152)),
+        (28, (90, -80, 90)), (29, (45, -40, 45)), (33, (0, 0, 0)),
+        (60, (0, 0, 0)),
+    ],
     # sword arm rises overhead (shoulder x -> -120, elbow cocked -60, wrist
     # lagging at -165 so the blade stands near-vertical), holds f22-26, then
     # chops: shoulder drives down to +18, elbow extends to -8, wrist whips to
