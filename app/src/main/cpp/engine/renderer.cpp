@@ -11,6 +11,7 @@
 #include "program_cache.h"
 #include "shaders.h"
 #include "sword_model.h"
+#include "sword_grip.h"
 
 namespace {
 constexpr GLenum kTimeElapsed = 0x88BF;  // GL_TIME_ELAPSED_EXT
@@ -209,8 +210,6 @@ void main() {
 // Y=0 guard .. Y=1 tip, X/Z in metres; drawSword scales Y to the capsule length).
 
 // Sword-local: +Y points to the tip, +Z faces the wielder in the upright pose.
-constexpr Vec3 kWrist{.038f, -.115f, .064f};
-
 void addSwordHand(MeshBuilder& mesh) {
     Material hide, iron, edge, brass;
     hide.color = 0x563c39;
@@ -223,7 +222,7 @@ void addSwordHand(MeshBuilder& mesh) {
     // Palm to the right of the grip; the back plate runs from knuckles to wrist.
     plate({.036f, -.094f, .012f}, {.047f, .106f, .104f}, {-.13f, 0, 0}, hide);
     plate({.056f, -.092f, .013f}, {.019f, .095f, .087f}, {-.13f, 0, 0}, iron);
-    mesh.add(geoSphere(1.f, 8, 6), Mat4::trs(kWrist, {}, {.039f, .042f, .045f}), hide);
+    mesh.add(geoSphere(1.f, 8, 6), Mat4::trs(sword_grip::wrist, {}, {.039f, .042f, .045f}), hide);
 
     auto digit = [&](Vec3 a, Vec3 b, float radius, const Material& m) {
         const Vec3 d = b - a;
@@ -246,8 +245,8 @@ void addSwordHand(MeshBuilder& mesh) {
     digit(lerp(joint, pad, .09f), lerp(joint, pad, .75f), .018f, brass);
 }
 
-// Wrist at 0, elbow at 1. The flared plates overlap the sleeve but leave dark hinge lines.
-MeshBuilder makeSwordSleeve() {
+// Segmented arm meshes. Each bone spans local Y from zero to one.
+MeshBuilder makeSwordSleeve(bool upper) {
     MeshBuilder mesh;
     Material cloth, plate, binding;
     cloth.color = 0x52444b;
@@ -256,13 +255,20 @@ MeshBuilder makeSwordSleeve() {
     auto band = [&](float a, float b, float ra, float rb, const Material& m) {
         mesh.add(geoCylinder(rb, ra, b - a, 8), Mat4::trs({0, (a + b) * .5f, 0}, {}, {1, 1, .88f}), m);
     };
-    band(.0f, 1.f, .040f, .101f, cloth);
-    band(.016f, .10f, .048f, .055f, plate);
-    band(.034f, .052f, .051f, .052f, binding);
-    band(.12f, .22f, .056f, .065f, plate);
-    band(.24f, .49f, .064f, .082f, plate);
-    band(.45f, .48f, .082f, .084f, binding);
-    band(.55f, .65f, .084f, .079f, cloth);
+    if (upper) {
+        band(0.f, 1.f, .083f, .112f, cloth);
+        band(.08f, .14f, .091f, .094f, binding);
+        band(.65f, .92f, .115f, .126f, plate);
+        // Rounded elbow covers the seam over the entire bend.
+        mesh.add(geoSphere(1.f, 12, 8), Mat4::scale({.09f,.1125f,.09f}), cloth);
+        return mesh;
+    }
+    band(0.f, 1.f, .039f, .083f, cloth);
+    band(.012f, .09f, .048f, .055f, plate);
+    band(.03f, .045f, .051f, .052f, binding);
+    band(.11f, .24f, .056f, .065f, plate);
+    band(.26f, .62f, .064f, .082f, plate);
+    band(.58f, .61f, .082f, .084f, binding);
     return mesh;
 }
 
@@ -735,7 +741,8 @@ bool Renderer::init(const TexturePak& tex, const Quality& q) {
     MeshBuilder hand;
     addSwordHand(hand);
     swordHand_ = uploadMesh(hand);
-    swordSleeve_ = uploadMesh(makeSwordSleeve());
+    swordBracer_ = uploadMesh(makeSwordSleeve(false));
+    swordSleeve_ = uploadMesh(makeSwordSleeve(true));
     scabbard_ = uploadMesh(makeDuelScabbard());
 
     {
@@ -2127,9 +2134,8 @@ void Renderer::lighting(const Atmosphere& a) {
 // anchored low-right, pitched/rolled with the view. Shared by drawSword and the slash echo so
 // the trail hangs exactly where the blade sweeps. A live swing adds sway: the hilt lags the
 // cut (counter-sway out of the chamber, overshoot through the follow-through) so the
-// viewmodel trails the hands instead of pivoting rigidly on them. `sway` is the same
-// field drawSword reads for the off-hand drop/fade; 0 outside a swing.
-struct ViewModelSpan { Vec3 base, axis; float side, low, depth, sway = 0.f; };
+// viewmodel trails the hands instead of pivoting rigidly on them.
+struct ViewModelSpan { Vec3 base, axis; float side, low, depth; };
 static FrameParams::SwipeInfo swipeInfo(const FrameParams& f, const Capsule& blade) {
     FrameParams::SwipeInfo info{0.f, 0.f, 0.f, false};
     if (blade.radius <= 0.f) return info;
@@ -2170,7 +2176,6 @@ static ViewModelSpan viewModelMap(const FrameParams& f, const Capsule& blade) {
     // the cut around the chamber and let it overshoot past the finish. The echo uses
     // the same map, so its ribbon follows the lagging blade rather than the baked one.
     const FrameParams::SwipeInfo sw = swipeInfo(f, blade);
-    vm.sway = sw.active ? sw.lagX : 0.f;
     vm.side += sw.active ? -sw.lagX * .10f : 0.f;
     vm.low += sw.active ? (sw.lagY * .06f - sw.drop * .05f) : 0.f;
     vm.base = f.camPos + f.camRight * vm.side + f.camUp * vm.low - back * vm.depth;
@@ -2202,10 +2207,10 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
     const float len = length(span);
     if (len < 1e-4f) return;
     const Vec3 base = blade.base;
-    Mat4 swordPose, sleeveModel[2], scabbardModel;
+    Mat4 swordPose, scabbardModel;
+    sword_grip::Rig rig;
     const bool held = player && f.playerDraw > 0.f;
     const float settle = smoothstep(.60f, 1.f, f.playerDraw);
-    const Mat4 leftHand = Mat4::translation({0, -.13f, 0}) * Mat4::scale({-1, 1, 1});
     if (player) {
         const ViewModelSpan vm = viewModelMap(f, blade);
         const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
@@ -2217,24 +2222,22 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
         // Sheathing plays the same path backwards, never turning the blade inside the case.
         const Vec3 mouth{-.63f / f.proj.m[0], -.63f / f.proj.m[5], -.95f};
         const Vec3 sheathAxis = normalize(Vec3{-.65f, -.69f, -.31f});
-        scabbardModel = toWorld * Mat4::translation(mouth) * Mat4::alignY(sheathAxis) * Mat4::scale({1, len, 1});
         const Vec3 extracted = mouth - sheathAxis * ((len + .05f) * smoothstep(0.f, .60f, f.playerDraw));
         const Vec3 guard{vm.side, vm.low, -vm.depth};
         Vec3 swordBase = lerp(extracted, guard, settle);
         // While turning, stay out in front of the camera even if the hilt has been pulled close.
         swordBase.z -= .40f * 4.f * settle * (1.f - settle);
         const Mat4 grip = bladeFrame(lerp(sheathAxis, normalize(vm.axis), settle), settle);
-        swordPose = toWorld * Mat4::translation(swordBase) * grip;
-        for (int i = 0; held && i < 2; ++i) {
-            Vec3 socket = i == 0 ? kWrist : leftHand.point(kWrist);
-            socket.y *= len;
-            const Vec3 wrist = swordBase + grip.dir(socket);
-            const float depth = std::max(.35f, -.68f * swordBase.z);
-            const Vec3 elbow{(i == 0 ? 1.f : -1.f) * std::min(.85f, .90f * depth / f.proj.m[0]),
-                             -1.28f * depth / f.proj.m[5], -depth};
-            const Vec3 arm = elbow - wrist;
-            sleeveModel[i] = toWorld * Mat4::translation(wrist) * Mat4::alignY(arm) * Mat4::scale({1, length(arm), 1});
-        }
+        const Mat4 localSword = Mat4::translation(swordBase) * grip;
+        rig = sword_grip::solve(localSword * Mat4::scale({1, len, 1}), f.playerDraw,
+                                f.proj.m[0], f.proj.m[5]);
+        const float s = rig.scale;
+        const Mat4 equipment = toWorld * Mat4::scale({s,s,s});
+        swordPose = equipment * localSword;
+        scabbardModel = equipment * Mat4::translation(mouth) * Mat4::alignY(sheathAxis) *
+                        Mat4::scale({1, len, 1});
+        for (auto& arm : rig.arms)
+            arm = {toWorld * arm.hand, toWorld * arm.forearm, toWorld * arm.upper};
     } else {
         // Include the pommel behind the base and the swept guard on either side.
         const float r = std::max({.39f * len, .22f, blade.radius});
@@ -2293,25 +2296,13 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
     };
     if (player) drawPart(scabbard_, scabbard_.count, scabbardModel);
     drawPart(sword_, sword_.count, model);
-    if (held) {
-        drawPart(swordHand_, swordHand_.count, model);
-        drawPart(swordSleeve_, swordSleeve_.count, sleeveModel[0]);
-        const bool offHand = settle > .45f;
-        if (offHand) {
-            // Off-hand drop: through the cut the left hand leaves the pommel, sinks
-            // and drifts out instead of staying welded to the grip through the whole
-            // follow-through. drop peaks at the low finish (swipeInfo). The sleeve
-            // follows the same sink so the arm trails the hand down.
-            const FrameParams::SwipeInfo sw = player ? swipeInfo(f, blade) : FrameParams::SwipeInfo{};
-            const float drop = clampf(sw.drop, 0.f, 1.f);
-            const float sink = drop * .30f;
-            const float slide = drop * .18f;
-            const Mat4 handDrop = Mat4::translation({-slide, -sink, 0.f});
-            glFrontFace(GL_CW);  // the mirrored hand reverses triangle winding
-            drawPart(swordHand_, swordHand_.count, model * leftHand * handDrop);
-            glFrontFace(GL_CCW);
-            drawPart(swordSleeve_, swordSleeve_.count, sleeveModel[1] * handDrop);
-        }
+    for (int i = 0; held && i < 2; ++i) {
+        if (i == 1 && f.playerDraw <= .60f) break;
+        if (i == 1) glFrontFace(GL_CW);
+        drawPart(swordHand_, swordHand_.count, rig.arms[i].hand);
+        if (i == 1) glFrontFace(GL_CCW);
+        drawPart(swordBracer_, swordBracer_.count, rig.arms[i].forearm);
+        drawPart(swordSleeve_, swordSleeve_.count, rig.arms[i].upper);
     }
 }
 

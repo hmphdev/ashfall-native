@@ -150,8 +150,7 @@ struct FrameParams {
     Capsule playerBlade{}, enemyBlade{};
     float playerDraw = -1.f;  // -1 hides the equipment, 0 seated in the scabbard, 1 ready
     // First-person swing feel, derived per frame from the live blade (see swipeInfo in
-    // renderer.cpp): lagX/lagY sway the viewmodel hilt behind the cut, drop drives the
-    // off-hand's sink + fade through the follow-through. Zero outside a swing.
+    // renderer.cpp). The vertical drop contributes to hilt sway.
     struct SwipeInfo { float lagX = 0, lagY = 0, drop = 0; bool active = false; };
     // slash echoes: the recent blade spans of a live swing, newest first (world space; the
     // player's are pulled through the first-person viewmodel mapping when drawn). Age counts
@@ -394,7 +393,7 @@ private:
     // Cells are stored in world-grid order; the colour passes sort this per draw so early-Z sees
     // near surfaces first instead of shading every building behind them.
     std::vector<std::pair<float, const World::Cell*>> cellOrder_;
-    Batch ember_, flames_[3], skyDome_, sword_, swordHand_, swordSleeve_, scabbard_;
+    Batch ember_, flames_[3], skyDome_, sword_, swordHand_, swordBracer_, swordSleeve_, scabbard_;
     Batch tails_;  // streamed every frame
     size_t tailVCap_ = 0, tailICap_ = 0;
     void streamTails(const FrameParams& f);
