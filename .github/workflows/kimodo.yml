@@ -41,7 +41,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build g++ python3 python3-pip git
-          python3 -m pip install --quiet huggingface_hub numpy
+          python3 -m pip install --quiet huggingface_hub numpy pybvh matplotlib
 
       - name: Source and pinned GGML
         run: |
@@ -77,6 +77,7 @@ jobs:
           KIMODO_BACKEND: cpu
           KIMODO_TEXT_LAYER_CHUNK: "4"
           KIMODO_TEXT_RESIDENT_LIMIT_MIB: "2048"
+          MPLBACKEND: Agg
         run: |
           mkdir -p out
           MOTION="$HOME/kimodo-data/models/kimodo-soma-rp-v1.1-f32.gguf"
@@ -87,10 +88,11 @@ jobs:
             "$RUNNER_TEMP/kimodo/build/kmd-generate" "$MOTION" "$TEXT" "$RUNNER_TEMP/prompt.txt" \
               "${{ inputs.frames }}" "${{ inputs.steps }}" "$seed" "$DIR"
             python3 "$RUNNER_TEMP/kimodo/scripts/export_bvh.py" --motion-dir "$DIR" --output "out/kimodo-$seed.bvh"
+            python3 -c "import pybvh, matplotlib.pyplot as plt; b=pybvh.read_bvh_file('out/kimodo-$seed.bvh'); b.plot_sequence(n_poses=8); plt.savefig('out/kimodo-$seed.png', dpi=100, bbox_inches='tight')"
           done
-          ls -lh out/*.bvh
+          ls -lh out/*.bvh out/*.png
 
-      - name: Publish BVH takes to the rolling release
+      - name: Publish BVH takes and previews to the rolling release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -98,4 +100,4 @@ jobs:
           gh release view "$tag" >/dev/null 2>&1 ||
             gh release create "$tag" --title "CI ${GITHUB_REF_NAME}" \
               --notes "Automatic build of ${GITHUB_SHA}."
-          gh release upload "$tag" out/*.bvh --clobber
+          gh release upload "$tag" out/*.bvh out/*.png --clobber
