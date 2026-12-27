@@ -2130,77 +2130,6 @@ void Renderer::lighting(const Atmosphere& a) {
     skyLum_ = hz.x * 0.2126f + hz.y * 0.7152f + hz.z * 0.0722f;
 }
 
-// The first-person blade is a viewmodel: the world swing kept in the camera's yaw frame,
-// anchored low-right, pitched/rolled with the view. Shared by drawSword and the slash echo so
-// the trail hangs exactly where the blade sweeps. A live swing adds sway: the hilt lags the
-// cut (counter-sway out of the chamber, overshoot through the follow-through) so the
-// viewmodel trails the hands instead of pivoting rigidly on them.
-struct ViewModelSpan { Vec3 base, axis; float side, low, depth; };
-static FrameParams::SwipeInfo swipeInfo(const FrameParams& f, const Capsule& blade) {
-    FrameParams::SwipeInfo info{0.f, 0.f, 0.f, false};
-    if (blade.radius <= 0.f) return info;
-    const Vec3 span = blade.tip - blade.base;
-    const float len = length(span);
-    if (len < 1e-4f) return info;
-    const Vec3 rel = blade.base - f.camPos;
-    info.lagX = clampf(dot(rel, f.camRight) * 1.6f, -.35f, .5f);
-    info.lagY = clampf(rel.y * 1.2f, -.4f, .3f);
-    info.drop = clampf(-rel.y * 1.4f, 0.f, 1.f);
-    info.active = length(rel) < 3.5f;
-    return info;
-}
-static ViewModelSpan viewModelMap(const FrameParams& f, const Capsule& blade) {
-    const Vec3 span = blade.tip - blade.base;
-    const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
-    const Vec3 levelBack = normalize(Vec3{back.x, 0, back.z});
-    const Vec3 levelRight{levelBack.z, 0, -levelBack.x};
-    const Vec3 rel = blade.base - f.camPos;
-    ViewModelSpan vm;
-    vm.axis = Vec3{dot(span, levelRight), span.y, dot(span, levelBack)};
-    // Both ends stay away from the near plane even if turning mid-swing.
-    // Give the downward follow-through room on screen instead of letting the tip drop out
-    // of the viewmodel just as it reaches floor height. Echoes use this same framing.
-    const float lowCut = smoothstep(.42f, .95f, -vm.axis.y);
-    const float highCut = smoothstep(.75f, 1.15f, vm.axis.y);
-    // Blade thrust forward through the cut (axis.z < 0, pointing at the eye): pull the
-    // hilt back so the tip keeps screen length instead of collapsing into a stub.
-    const float fwdPull = smoothstep(.75f, 1.15f, std::max(-vm.axis.z, 0.f));
-    vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) +
-               .42f * lowCut + .45f * fwdPull;
-    // Hilt rides the guard harder than the old 0.57/0.48 gains: it travels with the body
-    // through the cut (chamber high-right, finish low-left) instead of pivoting in place.
-    // Idle guard (rel .31,-.36) still lands low-right. Hitbox/enemy clip unaffected.
-    vm.side = clampf(.18f + .95f * dot(rel, levelRight) + .08f * highCut, -.30f, .60f * vm.depth / f.proj.m[0]);
-    vm.low = clampf(-.59f + .85f * (rel.y + .64f) + .08f * lowCut + .14f * highCut, -1.05f, .28f);
-    // Viewmodel sway (first person only; world hitbox untouched): lag the hilt behind
-    // the cut around the chamber and let it overshoot past the finish. The echo uses
-    // the same map, so its ribbon follows the lagging blade rather than the baked one.
-    const FrameParams::SwipeInfo sw = swipeInfo(f, blade);
-    vm.side += sw.active ? -sw.lagX * .10f : 0.f;
-    vm.low += sw.active ? (sw.lagY * .06f - sw.drop * .05f) : 0.f;
-    vm.base = f.camPos + f.camRight * vm.side + f.camUp * vm.low - back * vm.depth;
-    return vm;
-}
-
-// Blade frame: Y along the blade, X across the flat, Z the flat normal (mesh: width along
-// local X, flat faces +Z). alignY's minimal rotation whips the flat ~63°/tick mid-cut, so
-// settle rolls it onto the view-pinned frame: X (near-)perpendicular to the blade on screen,
-// flat facing the camera — the flat leads the cut, no whip. At low settle the blade is aligned
-// with the scabbard axis; the roll happens as it leaves the sheath. `axis` is camera-space
-// (right/up/back), so the pinned reference is +Z (back).
-static Mat4 bladeFrame(Vec3 axis, float settle) {
-    const Vec3 ax = normalize(axis);
-    const Mat4 base = Mat4::alignY(ax);
-    if (settle <= 0.f) return base;
-    Vec3 across = cross(ax, Vec3{0, 0, 1});
-    const float m = length(across);
-    if (m < .06f) return base;  // blade aimed at the eye: width undefined, keep minimal roll
-    across *= 1.f / m;
-    const Vec3 x0 = base.dir(Vec3{1, 0, 0});
-    const float phi = std::atan2(dot(ax, cross(x0, across)), std::max(dot(x0, across), -1.f));
-    return base * Mat4::rotY(phi * settle);
-}
-
 void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsule& blade, bool player) {
     if (blade.radius <= 0.f) return;
     const Vec3 span = blade.tip - blade.base;
@@ -2212,7 +2141,8 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
     const bool held = player && f.playerDraw > 0.f;
     const float settle = smoothstep(.60f, 1.f, f.playerDraw);
     if (player) {
-        const ViewModelSpan vm = viewModelMap(f, blade);
+        const viewmodel_map::ViewModelSpan vm = viewmodel_map::viewModelMap(
+            f.camPos, f.camRight, f.camUp, Vec3{f.view.m[2], f.view.m[6], f.view.m[10]}, f.proj.m[0], blade);
         const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
         Mat4 toWorld = Mat4::translation(f.camPos);
         toWorld.m[0] = f.camRight.x; toWorld.m[1] = f.camRight.y; toWorld.m[2] = f.camRight.z;
@@ -2227,7 +2157,7 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
         Vec3 swordBase = lerp(extracted, guard, settle);
         // While turning, stay out in front of the camera even if the hilt has been pulled close.
         swordBase.z -= .40f * 4.f * settle * (1.f - settle);
-        const Mat4 grip = bladeFrame(lerp(sheathAxis, normalize(vm.axis), settle), settle);
+        const Mat4 grip = viewmodel_map::bladeFrame(lerp(sheathAxis, normalize(vm.axis), settle), settle);
         const Mat4 localSword = Mat4::translation(swordBase) * grip;
         rig = sword_grip::solve(localSword * Mat4::scale({1, len, 1}), f.playerDraw,
                                 f.proj.m[0], f.proj.m[5]);
@@ -2320,7 +2250,8 @@ static void pushEcho(std::vector<LineVertex>& out, const FrameParams::SlashEcho&
         if (player) {
             // the viewmodel blade runs base + toWorld*axis (|axis| is the span length), exactly
             // like drawSword's model matrix: alignY(axis) is the rotation, len the scale
-            const ViewModelSpan vm = viewModelMap(f, echo.span[i]);
+            const viewmodel_map::ViewModelSpan vm = viewmodel_map::viewModelMap(
+                f.camPos, f.camRight, f.camUp, Vec3{f.view.m[2], f.view.m[6], f.view.m[10]}, f.proj.m[0], echo.span[i]);
             const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
             b = vm.base;
             t = b + f.camRight * vm.axis.x + f.camUp * vm.axis.y + back * vm.axis.z;

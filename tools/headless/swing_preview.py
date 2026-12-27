@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""CPU-only 2D preview of the engine's real swing capsules (no Blender, no GPU).
+"""CPU-only preview of the actual first-person in-game swing (viewmodel_map + sword_grip).
+No Blender, no GPU, no GL context — compiles the shared engine headers and draws with Pillow.
 
     python3 tools/headless/swing_preview.py out/swing.gif
 """
@@ -11,33 +12,70 @@ from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
+W, H = 300, 640
+ASPECT, FOVY = W / H, 84.0
+PROJ_X = (1.0 / __import__("math").tan(FOVY * __import__("math").pi / 360.0)) / ASPECT
+PROJ_Y = 1.0 / __import__("math").tan(FOVY * __import__("math").pi / 360.0)
 
 
 def frames(binary):
-    out = subprocess.check_output([binary], text=True)
-    for line in out.splitlines():
+    for line in subprocess.check_output([binary], text=True).splitlines():
         p = line.split()
-        yield (p[0], p[1], int(p[2]), [float(x) for x in p[3:6]], [float(x) for x in p[6:9]])
+        v = [float(x) for x in p[4:]]
+        yield dict(clip=p[0], state=p[1], frame=int(p[2]), hits=int(p[3]),
+                   side=v[0], low=v[1], depth=v[2], axis=v[3:6], world_base=v[6:8],
+                   arms=[list(v[8 + 9 * a: 17 + 9 * a]) for a in range(2)])
 
 
-def draw(f, trail, size=(420, 300)):
-    clip, state, frame, base, tip = f
-    im = Image.new("RGB", size, (22, 24, 30))
+def project(p):
+    """Camera-space point -> screen (camera looks -Z, +X right, +Y up)."""
+    z = -p[2]
+    if z < 0.05:
+        z = 0.05
+    return (W * 0.5 + p[0] * PROJ_X * W * 0.5 / z,
+            H * 0.5 - p[1] * PROJ_Y * H * 0.5 / z)
+
+
+def draw(f, trail):
+    im = Image.new("RGB", (W, H), (34, 40, 52))
     d = ImageDraw.Draw(im)
-    # Two views: side (Z right, Y up) on the left, front (X right, Y up) on the right.
-    for vx, ox, title in ((2, 105, "side"), (0, 315, "front")):
-        sc, ground = 95.0, 250
-        d.line((ox - 95, ground, ox + 95, ground), fill=(70, 75, 90), width=1)
-        d.line((ox, 30, ox, ground), fill=(45, 50, 62), width=1)
-        def pt(v, y):
-            return (ox + v * sc, ground - y * sc)
-        for b0, t0 in trail:
-            d.line((pt(b0[vx], b0[1]), pt(t0[vx], t0[1])), fill=(120, 60, 60), width=1)
-        b, t = pt(base[vx], base[1]), pt(tip[vx], tip[1])
-        d.line((b, t), fill=(225, 80, 80), width=4)
-        d.ellipse((b[0] - 4, b[1] - 4, b[0] + 4, b[1] + 4), fill=(250, 220, 140))
-        d.text((ox - 90, 8), title, fill=(180, 185, 200))
-    d.text((8, size[1] - 18), f"{clip} {state} f{frame}", fill=(230, 230, 230))
+    # simple horizon / ground so the swing reads against the world
+    d.rectangle((0, 0, W, H // 2), fill=(58, 70, 88))
+    d.rectangle((0, H // 2, W, H), fill=(66, 62, 54))
+    d.line((0, H // 2, W, H // 2), fill=(92, 96, 104), width=2)
+
+    side, low, depth = f["side"], f["low"], f["depth"]
+    base = (side, low, -depth)
+    tip = tuple(base[i] + f["axis"][i] for i in range(3))
+
+    # slash echo trail: last few camera-space blades
+    for b0, t0 in trail:
+        d.line((project(b0), project(t0)), fill=(180, 120, 120), width=2)
+
+    # both arms: shoulder -> elbow -> wrist, drawn thick with ink outline
+    for a, col in enumerate(((226, 184, 158), (210, 168, 142))):
+        sh, el, wr = (project(f["arms"][a][i * 3:i * 3 + 3]) for i in range(3))
+        for p, q in ((sh, el), (el, wr)):
+            d.line((p, q), fill=(24, 24, 28), width=17)
+            d.line((p, q), fill=col, width=13)
+        d.ellipse((wr[0] - 9, wr[1] - 9, wr[0] + 9, wr[1] + 9), fill=(235, 195, 165), outline=(24, 24, 28))
+
+    b, t = project(base), project(tip)
+    # steel blade with dark outline
+    d.line((b, t), fill=(22, 24, 30), width=11)
+    d.line((b, t), fill=(210, 220, 230), width=7)
+    d.ellipse((b[0] - 6, b[1] - 6, b[0] + 6, b[1] + 6), fill=(180, 140, 70), outline=(24, 24, 28))
+    # guard crossbar
+    dx, dy = t[0] - b[0], t[1] - b[1]
+    L = max((dx * dx + dy * dy) ** 0.5, 1.0)
+    nx, ny = -dy / L * 11, dx / L * 11
+    d.line((b[0] - nx, b[1] - ny, b[0] + nx, b[1] + ny), fill=(170, 140, 80), width=4)
+
+    flags = ("SIDE-CLAMP " if f["hits"] & 1 else "") + ("LOW-CLAMP" if f["hits"] & 2 else "")
+    d.text((8, 8), f"{f['clip']} {f['state']} f{f['frame']}", fill=(240, 240, 240))
+    d.text((8, 24), f"side {side:+.2f}  low {low:+.2f}  d {depth:.2f}", fill=(190, 200, 215))
+    if flags:
+        d.text((8, 40), flags, fill=(255, 120, 100))
     return im
 
 
@@ -51,16 +89,18 @@ def main():
         "-o", binary,
     ])
     all_frames = list(frames(binary))
-    images = []
-    recent = {"light": [], "heavy": []}
+    images, trail = [], {"light": [], "heavy": []}
     for f in all_frames:
-        images.append(draw(f, recent[f[0]]))
-        recent[f[0]].append((f[3], f[4]))
-        if len(recent[f[0]]) > 8:
-            recent[f[0]].pop(0)
+        b = (f["side"], f["low"], -f["depth"])
+        t = tuple(b[i] + f["axis"][i] for i in range(3))
+        images.append(draw(f, trail[f["clip"]]))
+        trail[f["clip"]].append((b, t))
+        if len(trail[f["clip"]]) > 6:
+            trail[f["clip"]].pop(0)
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     images[0].save(out, save_all=True, append_images=images[1:], duration=33, loop=0)
-    print("wrote", out, len(images), "frames")
+    clamped = sum(1 for f in all_frames if f["hits"])
+    print("wrote", out, len(images), "frames;", clamped, "clamped frames")
 
 
 if __name__ == "__main__":

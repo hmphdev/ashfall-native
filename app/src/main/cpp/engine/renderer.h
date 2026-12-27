@@ -7,6 +7,7 @@
 #include "aurora.h"
 #include "combat.h"
 #include "platform.h"
+#include "viewmodel_map.h"
 #include "world.h"
 
 namespace ash {
@@ -149,9 +150,8 @@ struct FrameParams {
     // One duel. World-space base-to-tip spans from swordPose(); radius 0 hides a blade.
     Capsule playerBlade{}, enemyBlade{};
     float playerDraw = -1.f;  // -1 hides the equipment, 0 seated in the scabbard, 1 ready
-    // First-person swing feel, derived per frame from the live blade (see swipeInfo in
-    // renderer.cpp). The vertical drop contributes to hilt sway.
-    struct SwipeInfo { float lagX = 0, lagY = 0, drop = 0; bool active = false; };
+    // First-person swing feel, derived per frame from the live blade (see viewmodel_map.h).
+    using SwipeInfo = viewmodel_map::SwipeInfo;
     // slash echoes: the recent blade spans of a live swing, newest first (world space; the
     // player's are pulled through the first-person viewmodel mapping when drawn). Age counts
     // down from 10 ticks; 0 marks an empty slot. Radius 0 hides an echo.
