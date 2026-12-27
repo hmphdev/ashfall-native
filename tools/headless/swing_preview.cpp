@@ -28,18 +28,10 @@ int main() {
             const Capsule blade = swordPose(f);
             const Vec3 camPos = f.feet + Vec3{0, 1.60f, 0};
             const Vec3 b = blade.base - camPos, t = blade.tip - camPos;
-            const auto& atk = attackFrames(strike);
-            const int off = f.current_state == CombatState::WindingUp ? 0
-                          : f.current_state == CombatState::Active ? atk.windup
-                                                                  : atk.windup + atk.active;
-            const int total = atk.windup + atk.active + atk.recovery;
-            const viewmodel_map::SwingVisual sv{
-                int(strike), clampf(float(off + f.frame) / float(total), 0.f, 1.f),
-                smoothstep(0.f, 3.f, float(off + f.frame)) *
-                    smoothstep(0.f, 4.f, float(total - off - f.frame))};
             const viewmodel_map::ViewModelSpan vm = viewmodel_map::viewModelMap(
-                camPos, camRight, camUp, back, projX, blade, &sv);
+                camPos, camRight, camUp, back, projX, blade);
             const Mat4 grip = viewmodel_map::bladeFrame(normalize(vm.axis), 1.f);
+            const auto& atk = attackFrames(strike);
             const float second = (f.current_state == CombatState::Active ||
                                   f.current_state == CombatState::WindingUp &&
                                       f.frame >= atk.windup - 4)

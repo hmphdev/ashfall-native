@@ -151,7 +151,6 @@ struct FrameParams {
     Capsule playerBlade{}, enemyBlade{};
     float playerDraw = -1.f;  // -1 hides the equipment, 0 seated in the scabbard, 1 ready
     float playerSecondHand = 1.f;  // 1 = off-hand on the hilt, 0 = released for a one-hand swing
-    viewmodel_map::SwingVisual playerSwing{};
     // First-person swing feel, derived per frame from the live blade (see viewmodel_map.h).
     using SwipeInfo = viewmodel_map::SwipeInfo;
     // slash echoes: the recent blade spans of a live swing, newest first (world space; the

@@ -2142,8 +2142,7 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
     const float settle = smoothstep(.60f, 1.f, f.playerDraw);
     if (player) {
         const viewmodel_map::ViewModelSpan vm = viewmodel_map::viewModelMap(
-            f.camPos, f.camRight, f.camUp, Vec3{f.view.m[2], f.view.m[6], f.view.m[10]}, f.proj.m[0],
-            blade, player ? &f.playerSwing : nullptr);
+            f.camPos, f.camRight, f.camUp, Vec3{f.view.m[2], f.view.m[6], f.view.m[10]}, f.proj.m[0], blade);
         const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
         Mat4 toWorld = Mat4::translation(f.camPos);
         toWorld.m[0] = f.camRight.x; toWorld.m[1] = f.camRight.y; toWorld.m[2] = f.camRight.z;
@@ -2252,8 +2251,7 @@ static void pushEcho(std::vector<LineVertex>& out, const FrameParams::SlashEcho&
             // the viewmodel blade runs base + toWorld*axis (|axis| is the span length), exactly
             // like drawSword's model matrix: alignY(axis) is the rotation, len the scale
             const viewmodel_map::ViewModelSpan vm = viewmodel_map::viewModelMap(
-                f.camPos, f.camRight, f.camUp, Vec3{f.view.m[2], f.view.m[6], f.view.m[10]}, f.proj.m[0],
-                echo.span[i], player ? &f.playerSwing : nullptr);
+                f.camPos, f.camRight, f.camUp, Vec3{f.view.m[2], f.view.m[6], f.view.m[10]}, f.proj.m[0], echo.span[i]);
             const Vec3 back{f.view.m[2], f.view.m[6], f.view.m[10]};
             b = vm.base;
             t = b + f.camRight * vm.axis.x + f.camUp * vm.axis.y + back * vm.axis.z;

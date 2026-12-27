@@ -3514,16 +3514,6 @@ FrameParams Engine::frameParams() {
                                   cb.frame >= atk.windup - 4)
                                  ? 0.f
                                  : smoothstep(0.f, 6.f, float(cb.frame));
-        if (cb.current_state == CombatState::WindingUp || cb.current_state == CombatState::Active ||
-            cb.current_state == CombatState::Recovery) {
-            const int off = cb.current_state == CombatState::WindingUp ? 0
-                          : cb.current_state == CombatState::Active ? atk.windup
-                                                                    : atk.windup + atk.active;
-            const int total = atk.windup + atk.active + atk.recovery;
-            f.playerSwing = {int(cb.strike), clampf(float(off + cb.frame) / float(total), 0.f, 1.f),
-                             smoothstep(0.f, 3.f, float(off + cb.frame)) *
-                                 smoothstep(0.f, 4.f, float(total - off - cb.frame))};
-        }
         Combatant visual = playerCombat_;
         visual.feet = {player_.x, camPos_.y - kEye, player_.z};
         visual.yaw = player_.yaw;
