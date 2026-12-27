@@ -237,9 +237,9 @@ DuelPose mixPose(const DuelPose& a, const DuelPose& b, float t) {
 // raised overhead chop, and a low chamber that drives straight through the centre.
 struct AttackClip { DuelPose chamber, contact, finish; };
 constexpr AttackClip clips[] = {
-    {{{.41f,1.29f,.25f}, 1.42f,.48f, -.62f,-.50f,.31f},
-     {{.04f,1.17f,.56f}, .00f,.11f,   .82f,.12f,.22f},
-     {{-.21f,1.05f,.44f},-1.22f,-.15f,.90f,.57f,.32f}},
+    {{{.36f,1.42f,.22f}, .95f,.82f,  -.62f,-.50f,.31f},
+     {{.06f,1.20f,.56f},-.18f,-.20f,  .82f,.12f,.22f},
+     {{-.26f,.98f,.42f},-1.05f,-.72f, .90f,.57f,.32f}},
     {{{.19f,1.64f,.20f}, .35f,1.78f, -.72f,-.21f,.09f},
      {{.16f,1.23f,.54f}, .12f,.30f,   .90f,.09f,.25f},
      {{.08f,.91f,.48f}, -.11f,-.77f, 1.00f,.26f,.58f}},
