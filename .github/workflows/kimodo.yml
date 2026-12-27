@@ -46,8 +46,9 @@ jobs:
       - name: Source and pinned GGML
         run: |
           git clone --depth 1 https://github.com/localai-org/kimodo.cpp.git "$RUNNER_TEMP/kimodo"
-          git clone --depth 1 https://github.com/ggml-org/ggml.git "$RUNNER_TEMP/ggml"
-          git -C "$RUNNER_TEMP/ggml" checkout 8c63e70982c95ceb862e3a1073a2c1beef75d60a
+          git clone --filter=blob:none --no-checkout https://github.com/ggml-org/ggml.git "$RUNNER_TEMP/ggml"
+          git -C "$RUNNER_TEMP/ggml" fetch --depth 1 origin 8c63e70982c95ceb862e3a1073a2c1beef75d60a
+          git -C "$RUNNER_TEMP/ggml" checkout FETCH_HEAD
 
       - name: Cache GGUF weights
         uses: actions/cache@v4
