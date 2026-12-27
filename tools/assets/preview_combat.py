@@ -91,7 +91,7 @@ def make_gifs(prefix, names):
         for f in range(len(R)):
             items = character_items(built, names, slots, R[f], root[f], base[f], tip[f])
             p = f"{HERE}/_tmp_row.png"
-            render([items], p, tile_w * len(names), tile_h,
+            render(items, p, tile_w * len(names), tile_h,
                    cam_eye=(1.7, 1.15, 3.4), cam_tgt=(0, 1.0, .15), fov=34)
             im = Image.open(p).convert("RGB")
             os.remove(p)
