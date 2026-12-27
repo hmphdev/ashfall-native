@@ -3,11 +3,10 @@
 rigid-part characters, with the sword drawn from the baked blade capsule.
 
     python3 tools/assets/preview_combat.py out.png [names...]   # default: mara tobin
-    python3 tools/assets/preview_combat.py --gif out [names...] # out_light.gif, out_heavy.gif
 
-Filmstrip rows = timeline frames (chamber, whip, contact, follow-through, settle).
-GIF mode = every frame of both clips, posed exactly as the engine would (rotations
-about pivots via rig.world, the same contract as preview_rig.py), plus the blade capsule.
+Rows = timeline frames (chamber, whip, contact, follow-through, settle); each row poses the
+characters side by side exactly as the engine would (rotations about pivots via rig.world,
+the same contract as preview_rig.py), plus the blade capsule in world space.
 """
 import os
 import sys
@@ -60,58 +59,8 @@ def sword_items(base, tip, part_of=None):
                  C=np.ones((len(P), 3)) * .8, outline=True, face=False, part=part)]
 
 
-def character_items(built, names, slots, R_f, root_f, base_f, tip_f):
-    """Pose each character on one frame exactly as the engine would."""
-    chars = []
-    for n in names:
-        mesh, layers, items = built[n]
-        rg = mesh.rig
-        name_to_idx = {nm: i for i, (nm, _) in enumerate(rg["parts"])}
-        local = {}
-        for si, sn in enumerate(slots):
-            if sn in name_to_idx:
-                local[sn] = R_f[si]
-        its, _ = pose_items(items, rg, local)
-        # root offset rides the whole body (the engine puts it in the body matrix)
-        its = [dict(i, P=i["P"] + root_f, N=i["N"]) for i in its]
-        chars.append(its + sword_items(base_f, tip_f, name_to_idx.get("hips", 0)))
-    return sum(chars, [])
-
-
-def make_gifs(prefix, names):
-    data = np.load(os.path.join(HERE, "combat_clips.npz"), allow_pickle=False)
-    slots = [str(s) for s in data["slots"]]
-    gen = Generator()
-    built = {n: gen.build(n, RECIPES[n]) for n in names}
-    tile_w, tile_h = 360, 400
-    for clip, suffix in (("light", ""), ("heavy", "_heavy")):
-        R, root, base, tip = (data[k + suffix] for k in ("R", "root", "base", "tip"))
-        seg = data["segments" + suffix]
-        frames = []
-        for f in range(len(R)):
-            items = character_items(built, names, slots, R[f], root[f], base[f], tip[f])
-            p = f"{HERE}/_tmp_row.png"
-            render(items, p, tile_w * len(names), tile_h,
-                   cam_eye=(1.7, 1.15, 3.4), cam_tgt=(0, 1.0, .15), fov=34)
-            im = Image.open(p).convert("RGB")
-            os.remove(p)
-            dr = ImageDraw.Draw(im)
-            state = "windup" if f < seg[1] else ("active" if f < seg[2] else "recovery")
-            dr.text((8, 8), f"{clip} {state} f{f}", fill=(255, 255, 255))
-            frames.append(im)
-        out = f"{prefix}_{clip}.gif"
-        frames[0].save(out, save_all=True, append_images=frames[1:], duration=33, loop=0)
-        print("wrote", out, f"({len(frames)} frames)")
-
-
 def main():
     args = [a for a in sys.argv[1:]]
-    gif = args and args[0] == "--gif"
-    if gif:
-        prefix = args[1] if len(args) > 1 else "combat"
-        names = args[2:] or ["mara"]
-        make_gifs(prefix, names)
-        return
     out = args[0] if args else "combat_preview.png"
     names = args[1:] or ["mara", "tobin"]
     data = np.load(os.path.join(HERE, "combat_clips.npz"), allow_pickle=False)
@@ -129,7 +78,20 @@ def main():
     labels = []
     for f in keyframes:
         state = "windup" if f < seg[1] else ("active" if f < seg[2] else "recovery")
-        rows.append([character_items(built, names, slots, R[f], root[f], base[f], tip[f])])
+        chars = []
+        for n in names:
+            mesh, layers, items = built[n]
+            rg = mesh.rig
+            name_to_idx = {nm: i for i, (nm, _) in enumerate(rg["parts"])}
+            local = {}
+            for si, sn in enumerate(slots):
+                if sn in name_to_idx:
+                    local[sn] = R[f, si]
+            its, _ = pose_items(items, rg, local)
+            # root offset rides the whole body (the engine puts it in the body matrix)
+            its = [dict(i, P=i["P"] + root[f], N=i["N"]) for i in its]
+            chars.append(its + sword_items(base[f], tip[f], name_to_idx.get("hips", 0)))
+        rows.append([sum(chars, [])])
         labels.append(f"{state} {f}")
 
     tile_w, tile_h = 420, 460
