@@ -31,18 +31,24 @@ int main() {
             const viewmodel_map::ViewModelSpan vm = viewmodel_map::viewModelMap(
                 camPos, camRight, camUp, back, projX, blade);
             const Mat4 grip = viewmodel_map::bladeFrame(normalize(vm.axis), 1.f);
+            const auto& atk = attackFrames(strike);
+            const float second = (f.current_state == CombatState::Active ||
+                                  f.current_state == CombatState::WindingUp &&
+                                      f.frame >= atk.windup - 4)
+                                     ? 0.f
+                                     : smoothstep(0.f, 6.f, float(f.frame));
             const sword_grip::Rig rig = sword_grip::solve(
                 Mat4::translation({vm.side, vm.low, -vm.depth}) * grip *
-                Mat4::scale({1, length(vm.axis), 1}), 1.f, projX, projY);
+                Mat4::scale({1, length(vm.axis), 1}), 1.f, projX, projY, second);
             const char* state = f.current_state == CombatState::WindingUp ? "windup"
                               : f.current_state == CombatState::Active ? "active" : "recovery";
             const float hi = .60f * vm.depth / projX;
             const int hits = (vm.side <= -.30f + .001f || vm.side >= hi - .001f) |
                              ((vm.low <= -1.05f + .001f || vm.low >= .28f - .001f) << 1);
-            std::printf("%s %s %d %d %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f",
+            std::printf("%s %s %d %d %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f",
                         strike == Strike::Light ? "light" : "heavy", state, f.frame, hits,
                         vm.side, vm.low, vm.depth, vm.axis.x, vm.axis.y, vm.axis.z,
-                        b.x, b.y);
+                        b.x, b.y, b.z, second);
             for (int a = 0; a < 2; ++a) {
                 const Vec3 wrist = rig.arms[a].hand.point(sword_grip::wrist);
                 const Vec3 elbow = rig.arms[a].forearm.point({0, 1, 0});

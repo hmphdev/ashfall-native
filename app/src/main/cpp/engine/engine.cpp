@@ -3505,6 +3505,15 @@ FrameParams Engine::frameParams() {
     if (playerCombat_.current_state != CombatState::Dead && !riding_ &&
         probe_.waterDepth(player_.x, player_.z) < .65f) {
         f.playerDraw = swordCarry_.progress();
+        // One-handed through the fast part of a light cut: the off-hand leaves the hilt
+        // at the chamber and returns in recovery, instead of riding rigidly with it.
+        const auto& cb = playerCombat_;
+        const auto& atk = attackFrames(cb.strike);
+        f.playerSecondHand = (cb.current_state == CombatState::Active ||
+                              cb.current_state == CombatState::WindingUp &&
+                                  cb.frame >= atk.windup - 4)
+                                 ? 0.f
+                                 : smoothstep(0.f, 6.f, float(cb.frame));
         Combatant visual = playerCombat_;
         visual.feet = {player_.x, camPos_.y - kEye, player_.z};
         visual.yaw = player_.yaw;

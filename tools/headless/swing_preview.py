@@ -23,8 +23,9 @@ def frames(binary):
         p = line.split()
         v = [float(x) for x in p[4:]]
         yield dict(clip=p[0], state=p[1], frame=int(p[2]), hits=int(p[3]),
-                   side=v[0], low=v[1], depth=v[2], axis=v[3:6], world_base=v[6:8],
-                   arms=[list(v[8 + 9 * a: 17 + 9 * a]) for a in range(2)])
+                   side=v[0], low=v[1], depth=v[2], axis=v[3:6], world_base=v[6:9],
+                   second=v[9], arms=[list(v[10 + 9 * a: 10 + 9 * (a + 1)]) for a in range(2)])
+
 
 
 def project(p):
@@ -53,9 +54,12 @@ def draw(f, trail):
         c = 110 + int(100 * (k + 1) / max(len(trail), 1))
         d.line((project(b0), project(t0)), fill=(c, int(c * .62), int(c * .62)), width=2)
 
-    # both arms: shoulder -> elbow -> wrist, drawn thick with ink outline
+    # both arms: shoulder -> elbow -> wrist; the off-hand drops out when released
     for a, col in enumerate(((226, 184, 158), (210, 168, 142))):
         sh, el, wr = (project(f["arms"][a][i * 3:i * 3 + 3]) for i in range(3))
+        if a == 1 and f["second"] <= 0.0:
+            wr = (sh[0] * .7 + W * .15, sh[1] + 110)
+            el = ((sh[0] + wr[0]) * .5, (sh[1] + wr[1]) * .5 + 20)
         for p, q in ((sh, el), (el, wr)):
             d.line((p, q), fill=(24, 24, 28), width=17)
             d.line((p, q), fill=col, width=13)

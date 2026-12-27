@@ -45,7 +45,7 @@ inline Mat4 bone(Vec3 start, Vec3 end, Vec3 normal) {
     return m;
 }
 
-inline Rig solve(const Mat4& sword, float draw, float projX, float projY) {
+inline Rig solve(const Mat4& sword, float draw, float projX, float projY, float secondHand = 1.f) {
     Rig rig;
     // Lower hand wraps the same hilt from the far side: rotate 180 deg around the blade
     // axis instead of mirroring (a negative scale flips handedness and turns the glove).
@@ -53,6 +53,7 @@ inline Rig solve(const Mat4& sword, float draw, float projX, float projY) {
     // One uniform scale about the eye preserves the projection of both blade
     // endpoints, the scabbard and the slash trail, including during extraction.
     for (int i = 0; i < 2; ++i) {
+        if (i == 1 && secondHand <= 0.f) continue;
         const Vec3 center = grips[i].point({0,wrist.y,0});
         rig.scale = std::min(rig.scale, reachScale(center, shoulder(i ? -1.f : 1.f)));
     }
@@ -61,7 +62,8 @@ inline Rig solve(const Mat4& sword, float draw, float projX, float projY) {
         const float side = i ? -1.f : 1.f;
         const Vec3 root = shoulder(side);
         const Mat4 grip = Mat4::scale({s,s,s}) * grips[i];
-        const float reach = i ? smoothstep(.60f, .94f, draw) : smoothstep(0.f, .16f, draw);
+        const float reach = i ? smoothstep(.60f, .94f, draw) * secondHand
+                              : smoothstep(0.f, .16f, draw);
         const Vec3 start{side * std::min(.50f, .34f/projX), -.62f/projY - .25f, -.62f};
         // Turn the palm around the handle toward the elbow, limited to 40 degrees.
         // Solve again at the rotated socket so the glove never slips off the grip.

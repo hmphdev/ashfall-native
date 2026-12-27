@@ -32,7 +32,19 @@ inline ViewModelSpan viewModelMap(Vec3 camPos, Vec3 camRight, Vec3 camUp, Vec3 b
     vm.axis = Vec3{dot(span, levelRight), span.y, dot(span, levelBack)};
     const float lowCut = smoothstep(.42f, .95f, -vm.axis.y);
     const float highCut = smoothstep(.75f, 1.15f, vm.axis.y);
-    const float fwdPull = smoothstep(.75f, 1.15f, std::max(-vm.axis.z, 0.f));
+    // When the world blade points near the eye, its camera-space Z collapses. Keep the
+    // viewmodel's screen length instead: minimum axis Z, and roll the foreshortened part
+    // into screen X so the cut sweeps across the view rather than into a stub.
+    const float len = length(span);
+    const float flat = std::sqrt(std::max(0.f, vm.axis.x * vm.axis.x + vm.axis.y * vm.axis.y));
+    const float minFlat = .72f * len;
+    if (flat < minFlat) {
+        const float stretch = minFlat / std::max(flat, 1e-4f);
+        vm.axis.x *= stretch;
+        vm.axis.y *= stretch;
+    }
+    vm.axis.z = std::max(vm.axis.z, -.55f * len);
+    const float fwdPull = smoothstep(.75f, 1.15f, std::max(-dot(span, levelBack), 0.f));
     vm.depth = std::max(1.38f - .40f * dot(rel, levelBack), .76f + std::max(vm.axis.z, 0.f)) +
                .42f * lowCut + .45f * fwdPull;
     vm.side = clampf(.18f + .95f * dot(rel, levelRight) + .08f * highCut, -.30f, .60f * vm.depth / projX);

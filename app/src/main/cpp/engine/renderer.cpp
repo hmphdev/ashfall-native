@@ -2160,7 +2160,7 @@ void Renderer::drawSword(const FrameParams& f, const Mat4& viewProj, const Capsu
         const Mat4 grip = viewmodel_map::bladeFrame(lerp(sheathAxis, normalize(vm.axis), settle), settle);
         const Mat4 localSword = Mat4::translation(swordBase) * grip;
         rig = sword_grip::solve(localSword * Mat4::scale({1, len, 1}), f.playerDraw,
-                                f.proj.m[0], f.proj.m[5]);
+                                f.proj.m[0], f.proj.m[5], f.playerSecondHand);
         const float s = rig.scale;
         const Mat4 equipment = toWorld * Mat4::scale({s,s,s});
         swordPose = equipment * localSword;
