@@ -2,7 +2,6 @@
 // drawn by scaling local Y to the existing combat span (not vice versa).
 #include "sword_model.h"
 #include "sword_grip.h"
-#include "combat_clips.h"
 
 #include <array>
 #include <cmath>
@@ -79,24 +78,9 @@ void checkGrip(const Mat4& sword, float draw) {
     }
 }
 
-template<size_t N>
-void checkSwing(const CombatClipFrameData (&frames)[N]) {
-    for (const auto& frame : frames) {
-        const auto& b = frame.blade;
-        Vec3 axis{b[3]-b[0], b[4]-b[1], b[2]-b[5]};
-        checkGrip(Mat4::translation({b[0], b[1]-1.6f, -1.5f}) *
-                  Mat4::alignY(axis) * Mat4::scale({1, length(axis), 1}), 1.f);
-    }
-}
 }  // namespace
 
 int main() {
-    checkSwing(kClipLightWindup);
-    checkSwing(kClipLightActive);
-    checkSwing(kClipLightRecovery);
-    checkSwing(kClipHeavyWindup);
-    checkSwing(kClipHeavyActive);
-    checkSwing(kClipHeavyRecovery);
     for (int i = 0; i <= 100; ++i)
         checkGrip(Mat4::translation({.35f,-.15f,-1.5f}) * Mat4::scale({1,1.28f,1}), i / 100.f);
     // A far, cross-body grip must move both hands and the weapon together.
