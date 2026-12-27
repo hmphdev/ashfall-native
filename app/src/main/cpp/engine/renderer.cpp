@@ -2269,7 +2269,7 @@ static void pushEcho(std::vector<LineVertex>& out, const FrameParams::SlashEcho&
     // at the base, widest and brightest just off the blade - the slash reads as a cut
     // through the air, not a swept band of constant width.
     for (int k = 1; k < count; ++k) {
-        const float young = clampf((echo.age[live[k]] + echo.age[live[k - 1]]) * .5f / 6.f, 0.f, 1.f);
+        const float young = clampf((echo.age[live[k]] + echo.age[live[k - 1]]) * .5f / 12.f, 0.f, 1.f);
         const float body = young * .34f, core = young * .55f;
         const Vec3* b0 = &base[k - 1]; const Vec3* t0 = &tip[k - 1];
         const Vec3* b1 = &base[k];   const Vec3* t1 = &tip[k];

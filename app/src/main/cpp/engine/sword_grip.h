@@ -25,7 +25,7 @@ inline Vec3 elbowFor(Vec3 root, Vec3 joint, float side) {
     const Vec3 axis = normalize(delta);
     // The pole keeps the elbow out and down. Bias toward the camera so
     // the forearm leads the upper arm as the hands rise.
-    const Vec3 pole{side * .68f, -1.f, .32f};
+    const Vec3 pole{side * .38f, -.72f, .55f};
     Vec3 bend = pole - axis * dot(pole, axis);
     if (dot(bend,bend) < 1e-6f) bend = cross(axis, Vec3{1,0,0});
     const float along = (distance*distance + upperLength*upperLength - foreLength*foreLength)
@@ -47,7 +47,9 @@ inline Mat4 bone(Vec3 start, Vec3 end, Vec3 normal) {
 
 inline Rig solve(const Mat4& sword, float draw, float projX, float projY) {
     Rig rig;
-    const Mat4 grips[] = {sword, sword * Mat4::translation({0,-.13f,0}) * Mat4::scale({-1,1,1})};
+    // Lower hand wraps the same hilt from the far side: rotate 180 deg around the blade
+    // axis instead of mirroring (a negative scale flips handedness and turns the glove).
+    const Mat4 grips[] = {sword, sword * Mat4::translation({0,-.13f,0}) * Mat4::rotY(PI)};
     // One uniform scale about the eye preserves the projection of both blade
     // endpoints, the scabbard and the slash trail, including during extraction.
     for (int i = 0; i < 2; ++i) {

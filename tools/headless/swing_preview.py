@@ -48,9 +48,10 @@ def draw(f, trail):
     base = (side, low, -depth)
     tip = tuple(base[i] + f["axis"][i] for i in range(3))
 
-    # slash echo trail: last few camera-space blades
-    for b0, t0 in trail:
-        d.line((project(b0), project(t0)), fill=(180, 120, 120), width=2)
+    # slash echo trail: last 12 camera-space blades, fading with age
+    for k, (b0, t0) in enumerate(trail):
+        c = 110 + int(100 * (k + 1) / max(len(trail), 1))
+        d.line((project(b0), project(t0)), fill=(c, int(c * .62), int(c * .62)), width=2)
 
     # both arms: shoulder -> elbow -> wrist, drawn thick with ink outline
     for a, col in enumerate(((226, 184, 158), (210, 168, 142))):
@@ -95,7 +96,7 @@ def main():
         t = tuple(b[i] + f["axis"][i] for i in range(3))
         images.append(draw(f, trail[f["clip"]]))
         trail[f["clip"]].append((b, t))
-        if len(trail[f["clip"]]) > 6:
+        if len(trail[f["clip"]]) > 12:
             trail[f["clip"]].pop(0)
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     images[0].save(out, save_all=True, append_images=images[1:], duration=33, loop=0)

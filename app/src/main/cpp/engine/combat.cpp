@@ -320,17 +320,20 @@ bool sweptBladeHits(const Capsule& from, const Capsule& to, const Capsule& targe
 CombatEvent resolveCombat(Combatant& a, Combatant& b, bool reachable) {
     const bool activeA = a.current_state == S::Active, activeB = b.current_state == S::Active;
     const Capsule ac = activeA ? swordPose(a) : Capsule{}, bc = activeB ? swordPose(b) : Capsule{};
-    // Damage is once per swing, but the visible echo keeps following the blade after contact.
+    // Damage is once per swing, but the visible echo keeps following the blade through
+    // the follow-through so a 7-9 tick cut reads as a full arc on screen.
     for (Combatant* f : {&a, &b}) {
-        const bool live = (f == &a ? activeA : activeB) && f->frame > 0;
-        const Capsule& c = f == &a ? ac : bc;
+        const bool active = f == &a ? activeA : activeB;
+        const bool live = (active || (f->current_state == S::Recovery && f->finishedSwing &&
+                                     f->frame < 6)) && f->frame > 0;
+        const Capsule c = active ? (f == &a ? ac : bc) : swordPose(*f);
         if (live && length(c.tip - c.base) > .01f) {
             for (int i = Combatant::kTrailSamples - 1; i > 0; --i) {
                 f->trail[i] = f->trail[i - 1];
                 f->trailAge[i] = f->trailAge[i - 1];
             }
             f->trail[0] = c;
-            f->trailAge[0] = 10.f;
+            f->trailAge[0] = 16.f;
         }
     }
     const Capsule ap = (a.frame == 0 || a.weapon_hitbox.radius == 0) ? ac : a.weapon_hitbox;

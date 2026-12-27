@@ -55,7 +55,7 @@ struct Combatant {
     bool finishedSwing = false;  // recovery may instead start from a parry, hit, or blade lock
     // slash-echo history: the last kTrailSamples blade spans, young[0] newest. resolveCombat
     // pushes while a swing is live; advanceCombat ages/fades it outside the strike.
-    static constexpr int kTrailSamples = 8;
+    static constexpr int kTrailSamples = 12;
     Capsule trail[kTrailSamples]{};
     float trailAge[kTrailSamples]{};
 };
