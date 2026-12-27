@@ -5,7 +5,7 @@ on:
   pull_request:
 
 permissions:
-  contents: read
+  contents: write  # publish the CPU-only swing preview to the rolling per-branch release
 
 jobs:
   combat:
@@ -30,3 +30,20 @@ jobs:
             tools/headless/sword_model_test.cpp app/src/main/cpp/engine/{sword_model,mesh}.cpp \
             -o "$RUNNER_TEMP/sword_model_test"
           "$RUNNER_TEMP/sword_model_test"
+
+      - name: Render CPU-only swing preview
+        run: |
+          python3 -m pip install --quiet Pillow
+          mkdir -p out
+          python3 tools/headless/swing_preview.py out/swing.gif
+
+      - name: Publish swing preview to the rolling release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="ci-${GITHUB_REF_NAME}"
+          gh release view "$tag" >/dev/null 2>&1 ||
+            gh release create "$tag" --title "CI ${GITHUB_REF_NAME}" \
+              --notes "Automatic build of ${GITHUB_SHA}."
+          gh release upload "$tag" out/swing.gif --clobber
