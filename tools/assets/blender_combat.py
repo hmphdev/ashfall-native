@@ -1,24 +1,26 @@
 #!/usr/bin/env python3
-"""Hand-keyframed sword swings — pose keys per joint, evaluated by plain FK.
+"""Hand-keyframed sword swings with a solved off-hand grip.
 
-Replaces the old solver (grip/dir tracks + 2-bone IK + monotone cubics) with the
-way a human animator works: you pose every joint at breakdown frames, Blender
-Bezier-interpolates between the keys, and we bake the result frame by frame.
+The sword arm, torso, legs and root are hand-keyed per joint (Euler XYZ degrees
+at breakdown frames, smoothstep-eased in the plain-python bake, real Bezier
+keys in the .blend). The off-hand is solved onto the handle during the grip
+window: two circles (upper-arm + forearm lengths) place the elbow, the palm
+wraps to oppose the sword palm with anti-parallel thumblines, and the solved
+pose blends into the authored drop keys on slide-on / release.
 
 How to work with this file:
   * KEYS below are (frame, [x, y, z]) Euler degrees per bone (extrinsic XYZ,
     the rig's convention — see rxyz). Edit a number = move that joint's key.
-    Between keys the plain-python bake uses smoothstep easing (an approximation
-    of Blender's auto-handle Bezier); the .blend itself keeps real Bezier keys.
-  * ROOT keys are the hips/root translation keys (character space).
+  * GRIP_OFF / grip_weight / the two-circle solver control the off-hand.
   * Everything else (armature build, blade mesh, export to combat_clips.h /
-    npz / txt) is unchanged plumbing from the old blender_combat.py.
+    npz / txt) is unchanged plumbing.
 
 Runs in CI only (never locally):
     blender -b --factory-startup --python-exit-code 1 -P tools/assets/blender_combat.py -- \
         --blend out/combat_light.blend
-Export-only (plain python3, no Blender needed — used to check the header):
+Export-only / verify committed clips (plain python3, no Blender needed):
     python3 tools/assets/blender_combat.py --export-only
+    python3 tools/assets/blender_combat.py --verify
 
 TIMELINE (60 fps, same as combat.cpp attackFrames):
   light: windup 13 (f0-12), active 7 (f13-19), recovery 17 (f20-36)  -> 37 frames
@@ -218,6 +220,16 @@ _DOWN = norm(sub(PIVOT["hand_R"], PIVOT["forearm_R"]))
 _REST_PALM = frame(_DOWN, (0, 0, 1))
 GRIP_LOCAL = mul(col(_REST_PALM, 0), _PALM_LEN)
 DIR_LOCAL = mul(col(_REST_PALM, 2), -1.0)
+
+# Off-hand grip: left palm sits GRIP_OFF below the sword palm along the blade.
+_REST_PALM_L = frame(norm(sub(PIVOT["hand_L"], PIVOT["forearm_L"])), (0, 0, 1))
+GRIP_LOCAL_L = mul(col(_REST_PALM_L, 0), _PALM_LEN)
+DIR_LOCAL_L = mul(col(_REST_PALM_L, 2), -1.0)
+GRIP_OFF = .16
+_U1 = norm(sub(PIVOT["forearm_L"], PIVOT["upperarm_L"]))
+_U2 = norm(sub(PIVOT["hand_L"], PIVOT["forearm_L"]))
+_L1 = length(sub(PIVOT["forearm_L"], PIVOT["upperarm_L"]))
+_L2 = length(sub(PIVOT["hand_L"], PIVOT["forearm_L"]))
 
 # READY guard in character space (fighter guard (.31,1.32,.28) mirrored; yaw .56 pitch .78).
 READY_GUARD = (-.31, 1.32, .28)
@@ -546,21 +558,120 @@ CLIPS = {
     "heavy": dict(windup=25, active=9, recovery=27, body=HEAVY_BODY, root=HEAVY_ROOT, n=61),
 }
 
+# Off-hand slide-on / release: full grip through light f8-16 and heavy f16-26,
+# blending into the authored drop keys on either side of those windows.
+GRIP_WINDOWS = {
+    "light": (2, 6, 16, 3),
+    "heavy": (3, 13, 26, 4),
+}
+
+
+def _smooth(t):
+    t = max(0.0, min(1.0, t))
+    return t * t * (3 - 2 * t)
+
+
+def grip_weight(clip, f):
+    a, b, c, d = GRIP_WINDOWS[clip]
+    return _smooth((f - a) / b) * (1 - _smooth((f - c) / d))
+
+
+def _align(a, b):
+    """Smallest world-space rotation taking direction a to direction b."""
+    a, b = norm(a), norm(b)
+    c = cross(a, b)
+    s, d = length(c), dot(a, b)
+    if s < 1e-8:
+        return I3 if d > 0 else rmat((0, 1, 0), 180.0)
+    return rmat(c, math.degrees(math.atan2(s, d)))
+
+
+def _euler_of(R):
+    """Inverse of rxyz() (extrinsic XYZ degrees)."""
+    sb = max(-1.0, min(1.0, -R[2][0]))
+    beta = math.asin(sb)
+    if abs(math.cos(beta)) > 1e-6:
+        alpha, gamma = math.atan2(R[2][1], R[2][2]), math.atan2(R[1][0], R[0][0])
+    else:
+        alpha, gamma = math.atan2(-R[1][2], R[1][1]), 0.0
+    return tuple(math.degrees(v) for v in (alpha, beta, gamma))
+
+
+def solve_off_hand(clip, f, R_local, root):
+    """Place the left palm on the handle by intersecting two circles around the
+    shoulder (upper-arm length) and the target wrist (forearm length), then wrap
+    the wrist to oppose the sword palm. Returns updated R_local and diagnostics."""
+    w = grip_weight(clip, f)
+    R_w, p_w = fk(R_local, root)
+    diag = dict(gripWeight=w, seatDist=0.0, palmOpp=0.0, thumb=0.0,
+                leftReach=0.0, rightReach=0.0)
+    if w > 0:
+        d = norm(mv(R_w["hand_R"], DIR_LOCAL))
+        grip = add(p_w["hand_R"], mv(R_w["hand_R"], GRIP_LOCAL))
+        seat = sub(grip, mul(d, GRIP_OFF))
+        pR = norm(mv(R_w["hand_R"], col(_REST_PALM, 0)))
+        # Left palm faces the same way as the sword palm (opposed palms, anti-parallel
+        # thumblines) and its thumb line runs against the blade.
+        z = norm(d)
+        x = norm(sub(pR, mul(z, dot(pR, z))))
+        y = cross(z, x)
+        P = ((x[0], y[0], z[0]), (x[1], y[1], z[1]), (x[2], y[2], z[2]))
+        H_L = mm(P, mt(_REST_PALM_L))
+        wrist_t = sub(seat, mv(H_L, GRIP_LOCAL_L))
+        S = p_w["upperarm_L"]
+        v = sub(wrist_t, S)
+        dist = length(v)
+        u = norm(v)
+        diag["leftReach"] = max(0.0, dist - (_L1 + _L2))
+        dd = min(max(dist, abs(_L1 - _L2) + 1e-4), _L1 + _L2 - 1e-4)
+        along = (dd * dd + _L1 * _L1 - _L2 * _L2) / (2 * dd)
+        h = math.sqrt(max(0.0, _L1 * _L1 - along * along))
+        # Bend plane follows the authored elbow so "elbow down/out" stays continuous.
+        pole = sub(p_w["forearm_L"], S)
+        pole = sub(pole, mul(u, dot(pole, u)))
+        pole = norm(pole) if length(pole) > 1e-5 else (.4, -.55, .8)
+        E = add(add(S, mul(u, along)), mul(pole, h))
+        R_ua = mm(_align(mv(R_w["upperarm_L"], _U1), sub(E, S)), R_w["upperarm_L"])
+        R_fa = mm(_align(mv(R_w["forearm_L"], _U2), sub(wrist_t, E)), R_w["forearm_L"])
+        solved = {
+            "upperarm_L": mm(mt(R_w["torso"]), R_ua),
+            "forearm_L": mm(mt(R_ua), R_fa),
+            "hand_L": mm(mt(R_fa), H_L),
+        }
+        for name, R in solved.items():
+            R_local[name] = R_of(slerp(quat_of(R_local[name]), quat_of(R), w))
+    diag.update(grip_diag(R_local, root))
+    return R_local, diag
+
+
+def grip_diag(R_local, root):
+    """Measure the off-hand's seat distance, palm opposition and thumb alignment."""
+    R_w, p_w = fk(R_local, root)
+    d = norm(mv(R_w["hand_R"], DIR_LOCAL))
+    grip = add(p_w["hand_R"], mv(R_w["hand_R"], GRIP_LOCAL))
+    seat = sub(grip, mul(d, GRIP_OFF))
+    palm = add(p_w["hand_L"], mv(R_w["hand_L"], GRIP_LOCAL_L))
+    pL = norm(mv(R_w["hand_L"], col(_REST_PALM_L, 0)))
+    pR = norm(mv(R_w["hand_R"], col(_REST_PALM, 0)))
+    tL = norm(mv(R_w["hand_L"], DIR_LOCAL_L))
+    return dict(seatDist=length(sub(palm, seat)), palmOpp=dot(pL, pR), thumb=-dot(tL, d))
+
 
 def sample(f, clip="light"):
     """Full-timeline frame f -> (R_local per slot, root, blade base/tip char space, diagnostics).
-    Plain forward kinematics over the hand-posed keys — no IK, no solver."""
+    Hand-posed sword arm/body + solved off-hand grip, evaluated by forward kinematics."""
     spec = CLIPS[clip]
     n = spec["n"]
     keys = _keys_with(f, spec["body"], n - 1)
     R_local = {slot: _bezier(keys[slot], f) for slot in SLOTS}
     root = _root_at(spec["root"], f)
+    R_local, diag = solve_off_hand(clip, f, R_local, root)
     R_w, p_w = fk(R_local, root)
     hand_R, hand_p = R_w["hand_R"], p_w["hand_R"]
     grip = add(hand_p, mv(hand_R, GRIP_LOCAL))
     base = add(grip, mul(norm(mv(hand_R, DIR_LOCAL)), GRIP_TO_BASE))
     tip = add(base, mul(norm(mv(hand_R, DIR_LOCAL)), BLADE_LEN))
-    diag = dict(wrist=hand_p, base=base, tip=tip, leftReach=0.0, rightReach=0.0)
+    diag.update(wrist=hand_p, base=base, tip=tip)
     return R_local, root, base, tip, diag
 
 
@@ -600,7 +711,7 @@ def write_header(all_frames, path):
         return [float(R[r][c]) for c in range(3) for r in range(3)]
 
     lines = [
-        "// GENERATED by tools/assets/blender_combat.py - hand-keyframed poses there, not here.",
+        "// GENERATED by tools/assets/blender_combat.py - hand-keyed sword arm, solved off-hand.",
         "// Baked attack clips for the rigid-part rigs: per frame, 15 slot rotations (9 floats each,",
         "// column-major 3x3 world rotation in character space, matching evalRig's loc[] contract),",
         "#pragma once",
@@ -739,7 +850,7 @@ def report(frames, clip="light"):
     total = w + a + r
     at, rt = w, w + a
     print(f"\n-- blade diagnostics ({clip}, character space) --")
-    print(" f  state     tip                       |tip|  tipY   speed  Rgap   Lgap   elbow_L")
+    print(" f  state     tip                       |tip|  tipY   speed  Rgap   Lgap   seat   opp   thumb  elbow_L")
     prev = prev_elbow = None
     for f in range(total):
         R_local, root, base, tip, diag = frames[f]
@@ -749,7 +860,8 @@ def report(frames, clip="light"):
         sp = length(sub(tip, prev)) if prev is not None else 0
         sp_e = length(sub(eL, prev_elbow)) if prev_elbow is not None else 0
         prev, prev_elbow = tip, eL
-        print(f"{f:2d}  {state:8s} ({tip[0]:6.2f},{tip[1]:5.2f},{tip[2]:5.2f})  {length(tip):5.2f}  {tip[1]:5.2f}  {sp:5.2f}  {diag['rightReach']:.3f}  {diag['leftReach']:.3f}   ({eL[0]:5.2f},{eL[1]:5.2f},{eL[2]:5.2f}) {sp_e:.2f}")
+        print(f"{f:2d}  {state:8s} ({tip[0]:6.2f},{tip[1]:5.2f},{tip[2]:5.2f})  {length(tip):5.2f}  {tip[1]:5.2f}  {sp:5.2f}  {diag['rightReach']:.3f}  {diag['leftReach']:.3f}  "
+              f"{diag['seatDist']:.3f} {diag['palmOpp']:+.2f} {diag['thumb']:+.2f}   ({eL[0]:5.2f},{eL[1]:5.2f},{eL[2]:5.2f}) {sp_e:.2f}")
     for x, y in ((at - 1, at), (rt - 1, rt)):
         d = length(sub(frames[y][3], frames[x][3]))
         print(f"boundary f{x}->f{y}: tip delta {d:.4f}")
@@ -838,13 +950,19 @@ def build_blender_scene(all_frames, blend_path):
         rig_action = _anim(arm_obj, f"{clip.capitalize()}SwingRig")
         blade_action = _anim(blade, f"{clip.capitalize()}SwingBlade")
 
-        # hand pose keys: every bone, quaternion keys at the authored frames
+        # hand pose keys for the sword arm/body; the off-hand gets one solved key
+        # per grip frame so the .blend replays the baked pose exactly.
+        solved_bones = ("upperarm_L", "forearm_L", "hand_L")
         for name in SLOTS:
-            for fr, eul in keys[name]:
-                R = rxyz(eul)
+            by_f = {fr: rxyz(eul) for fr, eul in keys[name]}
+            if name in solved_bones:
+                for fi, frame in enumerate(frames):
+                    if grip_weight(clip, fi) > 0:
+                        by_f[fi] = frame[0][name]
+            pb = arm_obj.pose.bones[name]
+            pb.rotation_mode = 'QUATERNION'
+            for fr, R in sorted(by_f.items()):
                 q = quat_of(R)
-                pb = arm_obj.pose.bones[name]
-                pb.rotation_mode = 'QUATERNION'
                 pb.rotation_quaternion = (q[0], q[1], q[2], q[3])
                 pb.keyframe_insert("rotation_quaternion", frame=offset + fr + 1)
         # root travel keys on the armature object
@@ -910,6 +1028,108 @@ def build_blender_scene(all_frames, blend_path):
     print("wrote", blend_path)
 
 
+def _rot_angle(A, B):
+    tr = sum(A[i][j] * B[i][j] for i in range(3) for j in range(3))
+    return math.degrees(math.acos(max(-1.0, min(1.0, (tr - 1.0) / 2.0))))
+
+
+def verify(all_frames):
+    """Hard numeric checks on the baked off-hand grip and pose continuity.
+    Fails (exit 1) instead of trusting the solver by eye."""
+    problems = []
+    for clip in ("light", "heavy"):
+        frames = all_frames[clip]
+        n = CLIPS[clip]["n"]
+        assert len(frames) == n, (clip, len(frames), n)
+        grip_f = max_seat = max_elbow = max_rot = 0
+        min_opp = min_thumb = 1.0
+        prev_elbow = prev_R = None
+        for f, (R_local, root, base, tip, diag) in enumerate(frames):
+            R_w, p_w = fk(R_local, root)
+            grip = diag.get("gripWeight", grip_weight(clip, f))
+            gd = grip_diag(R_local, root)
+            seat, opp, thumb = gd["seatDist"], gd["palmOpp"], gd["thumb"]
+            eL = p_w["forearm_L"]
+            if prev_elbow is not None:
+                step = length(sub(eL, prev_elbow))
+                max_elbow = max(max_elbow, step)
+                if step > .32:
+                    problems.append(f"{clip} f{f}: elbow jumped {step:.3f} m")
+            if prev_R is not None:
+                for name in ("upperarm_L", "forearm_L", "hand_L"):
+                    ang = _rot_angle(prev_R[name], R_local[name])
+                    max_rot = max(max_rot, ang)
+                    if ang > 145.0:
+                        problems.append(f"{clip} f{f}: {name} rotated {ang:.1f} deg in one frame")
+            prev_elbow, prev_R = eL, R_local
+            for name in SLOTS:
+                R = R_local[name]
+                for c in range(3):
+                    col_v = col(R, c)
+                    if abs(length(col_v) - 1.0) > .002 or abs(dot(col_v, col(R, (c + 1) % 3))) > .002:
+                        problems.append(f"{clip} f{f}: {name} is not a pure rotation")
+            if abs(length(sub(tip, base)) - BLADE_LEN) > 1e-4:
+                problems.append(f"{clip} f{f}: blade length {length(sub(tip, base)):.5f}")
+            if f in (0, n - 1):
+                for name in SLOTS:
+                    if _rot_angle(R_local[name], rxyz(READY[name][1])) > .01:
+                        problems.append(f"{clip} f{f}: {name} is not in the READY pose")
+            if grip >= .999:
+                grip_f += 1
+                max_seat = max(max_seat, seat)
+                min_opp = min(min_opp, opp)
+                min_thumb = min(min_thumb, thumb)
+                # If the right hand itself is past arm reach, the left hand can only
+                # get as close as the reach deficit — never accept a bigger gap.
+                limit = max(.030, diag.get("leftReach", 0.0) + .005)
+                if seat > limit:
+                    problems.append(f"{clip} f{f}: off-hand {seat:.3f} m off the seat (limit {limit:.3f})")
+                if opp < .95:
+                    problems.append(f"{clip} f{f}: palms not opposed ({opp:+.3f})")
+                if thumb < .95:
+                    problems.append(f"{clip} f{f}: thumblines not anti-parallel ({thumb:+.3f})")
+        print(f"verify {clip}: {grip_f} grip frames, worst seat {max_seat:.4f} m, "
+              f"min palmOpp {min_opp:+.3f}, min thumb {min_thumb:+.3f}, "
+              f"max elbow step {max_elbow:.3f} m, max joint step {max_rot:.1f} deg")
+    if problems:
+        for p in problems[:30]:
+            print("FAIL:", p, file=sys.stderr)
+        if len(problems) > 30:
+            print(f"FAIL: ... and {len(problems) - 30} more", file=sys.stderr)
+        raise SystemExit(1)
+    print("verify ok")
+
+
+def _read_npz_frames(path):
+    """Read the checked-in baked arrays with stdlib only (no numpy inside Blender)."""
+    def npy(name):
+        with zipfile.ZipFile(path) as z:
+            raw = z.read(name + ".npy")
+        assert raw[:6] == b"\x93NUMPY" and raw[6] == 1, name
+        hlen = struct.unpack("<H", raw[8:10])[0]
+        hdr = raw[10:10 + hlen].decode("latin1")
+        shape = tuple(int(x) for x in hdr.split("'shape': (")[1].split(")")[0].split(",") if x.strip())
+        count = 1
+        for d in shape:
+            count *= d
+        vals = struct.unpack("<%dd" % count, raw[10 + hlen:])
+        out, k = [], 0
+        def build(dims):
+            nonlocal k
+            if len(dims) == 1:
+                r = list(vals[k:k + dims[0]])
+                k += dims[0]
+                return r
+            return [build(dims[1:]) for _ in range(dims[0])]
+        return build(shape)
+
+    def frames_for(suffix):
+        R, root, base, tip = (npy(n + suffix) for n in ("R", "root", "base", "tip"))
+        return [({slot: tuple(tuple(row) for row in R[f][i]) for i, slot in enumerate(SLOTS)},
+                 tuple(root[f]), tuple(base[f]), tuple(tip[f]), {}) for f in range(len(R))]
+    return {"light": frames_for(""), "heavy": frames_for("_heavy")}
+
+
 def main():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     ap = argparse.ArgumentParser()
@@ -920,9 +1140,16 @@ def main():
                     help="bake + write header/npz/txt without Blender (plain python3)")
     ap.add_argument("--skip-export", action="store_true",
                     help="build the .blend only, do not touch the checked-in data files")
+    ap.add_argument("--verify", action="store_true",
+                    help="check the checked-in baked clips only (do not rewrite)")
     args = ap.parse_args(argv)
 
+    if args.verify:
+        verify(_read_npz_frames(args.npz))
+        return
+
     all_frames = bake_all()
+    verify(all_frames)
     if not args.skip_export:
         write_header(all_frames, args.header)
         write_npz_txt(all_frames, args.npz)

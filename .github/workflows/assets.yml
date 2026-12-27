@@ -96,10 +96,13 @@ jobs:
           blender -b --factory-startup --python-exit-code 1 -P tools/assets/blender_combat.py -- --blend out/combat_light.blend
           git diff --exit-code -- app/src/main/cpp/engine/combat_clips.h ||
             { echo "::error::combat_clips.h is stale — run the blender_combat.py bake and commit the result"; git diff -- app/src/main/cpp/engine/combat_clips.h | head -40; exit 1; }
-      - name: Toon filmstrip of the light clip
+      - name: Verify off-hand grip in the committed clips
+        run: python3 tools/assets/blender_combat.py --verify
+      - name: Toon filmstrip and GIFs of the combat clips
         run: |
           mkdir -p out
           python tools/assets/preview_combat.py out/combat_light.png mara tobin
+          python tools/assets/preview_combat.py --gif out/combat mara
       - name: Publish combat previews to the rolling release
         if: github.event_name == 'push'
         env:
@@ -109,7 +112,7 @@ jobs:
           gh release view "$tag" >/dev/null 2>&1 ||
             gh release create "$tag" --title "CI ${GITHUB_REF_NAME}" \
               --notes "Automatic build of ${GITHUB_SHA}."
-          gh release upload "$tag" out/combat_light.png out/combat_light.blend --clobber
+          gh release upload "$tag" out/combat_light.png out/combat_light.gif out/combat_heavy.gif out/combat_light.blend --clobber
 
   headless:
     runs-on: ubuntu-latest
